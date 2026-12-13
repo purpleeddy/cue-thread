@@ -799,7 +799,7 @@ impl Decoder {
         }
         if !self.hypothesis.is_empty() {
             if finish {
-                if crate::topic_change(&self.hypothesis).is_some() {
+                if crate::translation::topic_change(&self.hypothesis).is_some() {
                     self.recent.clear();
                 }
                 if self.recent.len() >= 6 {

@@ -260,8 +260,54 @@ class Store:
             atomic_json(self.invalid_marker(key, folder), True)
             raise
 
+    def repair_paths(self, key):
+        target = self.root / "components" / key
+        backup = target.with_name(f".{key}.previous")
+        check(not backup.is_symlink() and (not backup.exists() or backup.is_dir()))
+        return target, backup
+
+    def recover_repair(self, key):
+        # Only writers holding the model lock recover interrupted renames.
+        # Scans remain read-only and never expose a backup as an installed model.
+        target, backup = self.repair_paths(key)
+        if not backup.exists():
+            return
+        if target.exists():
+            if not self.invalid_marker(key, target).exists():
+                # Publication committed before cleanup was interrupted.
+                shutil.rmtree(backup)
+                return
+            # The old invalid marker still applies. Save the replacement for
+            # re-verification on resume before putting the old folder back.
+            partial = self.root / "partial" / key
+            check(not partial.exists())
+            partial.parent.mkdir(exist_ok=True)
+            target.rename(partial)
+        backup.rename(target)
+
+    def publish(self, key, partial):
+        target, backup = self.repair_paths(key)
+        target.parent.mkdir(exist_ok=True)
+        marker = self.invalid_marker(key, target)
+        if not target.exists():
+            # A removed component may have left a stale marker.
+            marker.unlink(missing_ok=True)
+            partial.rename(target)
+            return
+        check(target.is_dir() and not backup.exists())
+        target.rename(backup)
+        try:
+            partial.rename(target)
+            marker.unlink(missing_ok=True)
+        except OSError:
+            self.recover_repair(key)
+            raise
+        shutil.rmtree(backup)
+
     def install(self, ident):
         keys = self.keys(ident)
+        for key in keys:
+            self.recover_repair(key)
         status = self.status(ident)
         check(
             shutil.disk_usage(self.root).free >= status["required_bytes"],
@@ -306,20 +352,18 @@ class Store:
             staged.append((key, partial))
 
         for key, partial in staged:
-            target = self.root / "components" / key
-            target.parent.mkdir(exist_ok=True)
-            if target.exists():
-                shutil.rmtree(target)
-            partial.rename(target)
-            self.invalid_marker(key, target).unlink(missing_ok=True)
+            self.publish(key, partial)
 
     def run(self, action, ident, protected):
         if action == "scan":
             return
         keys = self.keys(ident)
         if action == "install":
-            self.install(ident)
-        elif action == "verify":
+            return self.install(ident)
+        if action in ("verify", "remove", "cancel"):
+            for key in keys:
+                self.recover_repair(key)
+        if action == "verify":
             for k in keys:
                 self.verify(k, self.location(k))
         elif action in ("remove", "cancel"):

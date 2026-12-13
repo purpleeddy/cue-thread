@@ -24,7 +24,8 @@ use crate::{
     captions::{CaptionStatus, Captions, ContextTurn, EvaluationCaption, TranslationDiagnostics},
     live::{self, AsrCommand, AsrEvent, InputSource},
     models::Models,
-    speakers, translate_checked, translation_context,
+    speakers,
+    translation::{translate_checked, translation_context},
 };
 
 const RATE: usize = 16_000;
@@ -563,7 +564,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     {
         let (events, active, done) = (events.clone(), Arc::clone(&active), done.clone());
         thread::spawn(move || {
-            crate::translate(translation_models, translation_jobs, events, active);
+            crate::translation::translate(translation_models, translation_jobs, events, active);
             let _ = done.send(());
         });
     }

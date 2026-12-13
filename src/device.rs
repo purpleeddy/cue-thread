@@ -251,6 +251,7 @@ impl Device {
             profiles.iter().any(|p| {
                 p["id"] == id
                     && p["available"] == true
+                    && p["slow"] != true
                     && p["suitability"] != "unsupported"
                     && (p["installed"] == true
                         || p["required_bytes"].as_u64().is_some_and(|n| n <= free))
@@ -279,10 +280,7 @@ impl Device {
                 "efficient" | "balanced" => &["light"],
                 _ => &[],
             };
-            let acceptable = |id: &&str| {
-                eligible(id) && profiles.iter().any(|p| p["id"] == *id && p["slow"] != true)
-            };
-            if let Some(id) = lighter.iter().filter(|id| acceptable(id)).find(|id| {
+            if let Some(id) = lighter.iter().filter(|id| eligible(id)).find(|id| {
                 profiles
                     .iter()
                     .any(|p| p["id"] == **id && p["installed"] == true && p["slow"] == false)
@@ -292,14 +290,14 @@ impl Device {
                     "이 기기의 샘플 검사에서 지연이 적었던 구성입니다.".into(),
                 );
             }
-            if let Some(id) = lighter.iter().find(|id| acceptable(id)) {
+            if let Some(id) = lighter.iter().find(|id| eligible(id)) {
                 return (
                     id.to_string(),
                     "샘플에서 자막이 밀렸습니다. 더 가벼운 구성으로 바꿔 보세요.".into(),
                 );
             }
             return (
-                active.into(),
+                String::new(),
                 "다른 앱을 닫은 뒤 성능을 다시 측정하세요.".into(),
             );
         }

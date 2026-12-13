@@ -363,7 +363,7 @@ fn live_translation_selects_two_turns_from_six_candidates() {
         .find(|w| w.text == dialogue[7])
         .unwrap();
     assert_eq!(last.context.len(), 6);
-    let selected = crate::translation_context(&last.text, &last.context, true, "");
+    let selected = crate::translation::translation_context(&last.text, &last.context, true, "");
     assert_eq!(
         selected
             .iter()

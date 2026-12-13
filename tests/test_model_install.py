@@ -122,6 +122,93 @@ class OfflineInstaller(unittest.TestCase):
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(hy.read_bytes(), b"hy18q8")
 
+    def test_failed_repair_restores_original_and_resumes_without_network(self):
+        store = self.store()
+        store.install("accurate")
+        target = self.root / "components/hy18q8"
+        original = target / "hy18q8.bin"
+        original.write_bytes(b"broken")
+        with self.assertRaises(ValueError):
+            store.run("verify", "accurate", [])
+        partial = self.root / "partial/hy18q8"
+        rename = Path.rename
+
+        def fail_publication(source, destination):
+            if source == partial:
+                raise PermissionError
+            return rename(source, destination)
+
+        with patch.object(Path, "rename", fail_publication), self.assertRaises(PermissionError):
+            store.install("accurate")
+        self.assertEqual(original.read_bytes(), b"broken")
+        self.assertEqual((partial / original.name).read_bytes(), b"hy18q8")
+        self.assertFalse(store.status("accurate")["installed"])
+        self.requests.clear()
+        self.store().install("accurate")
+        self.assertEqual(original.read_bytes(), b"hy18q8")
+        self.assertTrue(store.status("accurate")["installed"])
+        self.assertFalse(self.requests)
+
+    def test_interrupted_repair_before_publish_recovers_on_cancel(self):
+        store = self.store()
+        store.install("speaker")
+        target = self.root / "components/speaker"
+        backup = target.rename(target.with_name(".speaker.previous"))
+        partial = self.root / "partial/speaker"
+        partial.mkdir()
+        self.assertFalse(self.store().scan()["speaker"]["installed"])
+        self.assertTrue(backup.exists())
+        self.store().run("cancel", "speaker", [])
+        self.assertTrue(store.status("speaker")["installed"])
+        self.assertFalse(backup.exists())
+        self.assertFalse(partial.exists())
+
+    def test_interrupted_repair_after_publish_rechecks_before_clearing_marker(self):
+        store = self.store()
+        store.install("speaker")
+        target = self.root / "components/speaker"
+        backup = target.with_name(".speaker.previous")
+        backup.mkdir()
+        (backup / "speaker.bin").write_bytes(b"broken")
+        marker = self.root / "speaker.invalid"
+        marker.touch()
+        (target / "speaker.bin").write_bytes(b"corrupt")
+        self.requests.clear()
+        with self.assertRaisesRegex(ValueError, "무결성"):
+            self.store().install("speaker")
+        self.assertTrue(marker.exists())
+        self.assertEqual((target / "speaker.bin").read_bytes(), b"broken")
+        self.assertFalse(self.requests)
+        self.store().install("speaker")
+        self.assertFalse(marker.exists())
+        self.assertFalse(backup.exists())
+        self.assertTrue(store.status("speaker")["installed"])
+
+    def test_interrupted_cleanup_keeps_published_component(self):
+        store = self.store()
+        store.install("speaker")
+        target = self.root / "components/speaker"
+        backup = target.with_name(".speaker.previous")
+        backup.mkdir()
+        (backup / "speaker.bin").write_bytes(b"old")
+        self.requests.clear()
+        self.store().run("verify", "speaker", [])
+        self.assertFalse(backup.exists())
+        self.assertEqual((target / "speaker.bin").read_bytes(), b"speaker")
+        self.assertFalse(self.requests)
+
+    def test_recovery_rejects_symlink_backup(self):
+        outside = self.root.parent / "unrelated"
+        outside.mkdir()
+        backup = self.root / "components/.speaker.previous"
+        backup.parent.mkdir()
+        backup.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.store().install("speaker")
+        self.assertTrue(backup.is_symlink())
+        self.assertTrue(outside.exists())
+        self.assertFalse(self.requests)
+
     def test_ignored_or_invalid_range(self):
         target = self.root / "part"
         target.write_bytes(b"ab")

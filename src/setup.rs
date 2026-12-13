@@ -8,6 +8,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fs,
+    hash::{DefaultHasher, Hash, Hasher},
     io::Write,
     path::Path,
     process::Stdio,
@@ -52,6 +53,47 @@ fn read_json(path: &Path) -> Value {
 fn selection(root: &Path) -> Value {
     read_json(&root.join("selection.json"))
 }
+
+// Bump when pacing, inference settings or latency thresholds change.
+const BENCHMARK_REVISION: u32 = 1;
+
+// This local cache key never substitutes for SHA-256 file verification.
+fn measurement_key(catalog: &Value, id: &str, sample: &[u8], revision: u32) -> Option<String> {
+    let profile = catalog["profiles"]
+        .as_array()?
+        .iter()
+        .find(|p| p["id"] == id)?;
+    let mut hash = DefaultHasher::new();
+    (
+        revision,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        sample,
+    )
+        .hash(&mut hash);
+    for kind in ["qwen", "hy"] {
+        let key = profile[kind].as_str()?;
+        key.hash(&mut hash);
+        for file in catalog["components"][key]["files"].as_array()? {
+            (file["path"].as_str()?, file["sha256"].as_str()?).hash(&mut hash);
+        }
+    }
+    Some(format!("{:016x}", hash.finish()))
+}
+
+fn retain_current_measurements(state: &mut Value, catalog: &Value) {
+    let Some(records) = state["measurements"].as_object_mut() else {
+        state["measurements"] = json!({});
+        return;
+    };
+    records.retain(|id, stats| {
+        stats["slow"].is_boolean()
+            && stats["final_ms"].is_u64()
+            && measurement_key(catalog, id, SAMPLE, BENCHMARK_REVISION)
+                .is_some_and(|key| stats["key"] == key)
+    });
+}
+
 fn active_id<'a>(scan: &Value, state: &'a Value) -> &'a str {
     for key in ["active", "previous"] {
         if let Some(id) = state[key]["id"].as_str()
@@ -223,7 +265,10 @@ impl Task<'_> {
                     let paths = &scan["paths"][self.id];
                     let mut models = Models::for_candidate(root, paths)?;
                     models.set_cancellation(self.signal.clone(), 0);
-                    let stats = benchmark(&mut models)?;
+                    let mut stats = benchmark(&mut models)?;
+                    let key = measurement_key(&catalog()?, self.id, SAMPLE, BENCHMARK_REVISION)
+                        .ok_or("모델 구성을 확인할 수 없습니다.")?;
+                    stats["key"] = json!(key);
                     if self.signal.load(Ordering::Acquire) != 0 {
                         return Err("작업 중단".into());
                     }
@@ -280,9 +325,7 @@ impl Task<'_> {
         if !state.is_object() {
             state = json!({});
         }
-        if !state["measurements"].is_object() {
-            state["measurements"] = json!({});
-        }
+        retain_current_measurements(&mut state, &catalog()?);
         let pending = root.join("pending.json");
         if action == "install" {
             fs::create_dir_all(root).map_err(|_| "모델 폴더를 만들 수 없습니다.")?;
@@ -439,7 +482,7 @@ fn samples() -> Vec<i16> {
 fn benchmark(models: &mut Models) -> Result<Value> {
     let pcm = samples();
     models.stream_start()?;
-    crate::korean(models.translate("Please start the meeting.", &[]))?;
+    crate::translation::korean(models.translate("Please start the meeting.", &[]))?;
     let mut compute = Duration::ZERO;
     let mut english = None;
     let mut first = None;
@@ -456,7 +499,7 @@ fn benchmark(models: &mut Models) -> Result<Value> {
             english.get_or_insert(start.elapsed().as_millis());
             text = update.text;
             if first.is_none() && !last && text.split_whitespace().count() >= 3 {
-                crate::korean(models.translate(&text, &[]))?;
+                crate::translation::korean(models.translate(&text, &[]))?;
                 first = Some(start.elapsed().as_millis());
             }
         }
@@ -464,7 +507,7 @@ fn benchmark(models: &mut Models) -> Result<Value> {
     if text.is_empty() {
         return Err("내장 음성을 인식하지 못했습니다. 모델을 재검사하세요.".into());
     }
-    crate::korean(models.translate(&text, &[]))?;
+    crate::translation::korean(models.translate(&text, &[]))?;
     let duration = pcm.len() as f64 / 16000.;
     let ratio = compute.as_secs_f64() / duration;
     let lag = (start.elapsed().as_secs_f64() - duration).max(0.);
@@ -476,6 +519,38 @@ fn benchmark(models: &mut Models) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measurements_follow_sample_method_and_component_pins() {
+        let mut catalog = catalog().unwrap();
+        let key = |id| measurement_key(&catalog, id, SAMPLE, BENCHMARK_REVISION).unwrap();
+        let light = key("light");
+        assert_ne!(
+            measurement_key(&catalog, "light", b"new", BENCHMARK_REVISION).unwrap(),
+            light
+        );
+        assert_ne!(
+            measurement_key(&catalog, "light", SAMPLE, BENCHMARK_REVISION + 1).unwrap(),
+            light
+        );
+        let mut state = json!({
+            "active":{"id":"light"}, "previous":{"id":"accurate"},
+            "measurements":{
+                "light":{"key":light, "slow":true, "final_ms":2300},
+                "accurate":{"key":key("accurate"), "slow":false, "final_ms":300},
+                "balanced":{"slow":false, "final_ms":300},
+                "efficient":{"key":key("efficient"), "slow":true}
+            }
+        });
+        retain_current_measurements(&mut state, &catalog);
+        assert_eq!(state["measurements"].as_object().unwrap().len(), 2);
+        catalog["components"]["hy18q4"]["files"][0]["sha256"] = json!("changed");
+        retain_current_measurements(&mut state, &catalog);
+        assert!(state["measurements"]["light"].is_null());
+        assert_eq!(state["measurements"]["accurate"]["final_ms"], 300);
+        assert_eq!(state["active"]["id"], "light");
+        assert_eq!(state["previous"]["id"], "accurate");
+    }
 
     #[test]
     fn invalid_selection_cannot_override_validated_inventory() {

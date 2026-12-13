@@ -92,11 +92,38 @@ fn existing_setup_survives_and_measured_lag_changes_advice() {
     d.hot = true;
     assert_eq!(d.recommend(&p, "accurate", false, 0).0, "accurate");
     assert_eq!(d.recommend(&p, "accurate", true, 10).0, "balanced");
-    assert_eq!(d.recommend(&p, "light", true, 10).0, "light");
     p[1]["slow"] = json!(true);
     p[0]["slow"] = json!(false);
     p[0]["installed"] = json!(true);
     assert_eq!(d.recommend(&p, "accurate", true, 10).0, "light");
+}
+
+#[test]
+fn measured_lag_with_no_lighter_option_gives_only_retest_advice() {
+    let d = machine();
+    let mut p = profiles();
+    p[0]["installed"] = json!(true);
+    p[0]["slow"] = json!(true);
+    for active in ["light", "balanced"] {
+        let (id, reason) = d.recommend(&p, active, true, 10);
+        assert!(id.is_empty());
+        assert!(reason.contains("다시 측정"));
+    }
+}
+
+#[test]
+fn estimates_skip_slow_profiles_even_after_deselection_or_removal() {
+    let d = machine();
+    let mut p = profiles();
+    p[3]["slow"] = json!(true);
+    for installed in [true, false] {
+        p[3]["installed"] = json!(installed);
+        assert_eq!(d.recommend(&p, "", false, 10).0, "efficient");
+    }
+    for profile in &mut p {
+        profile["slow"] = json!(true);
+    }
+    assert!(d.recommend(&p, "", false, 10).0.is_empty());
 }
 
 #[test]

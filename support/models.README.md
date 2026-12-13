@@ -14,6 +14,10 @@ The packager reads developer releases from LocalModels and SpeakerModels or abso
 
 `~/Library/Application Support/CueThread/LocalModels` holds components, partial transfers and the selection. Use an absolute `CUETHREAD_MODEL_HOME` to isolate an evaluation. Legacy version 1 releases remain read-only. Inventory checks sizes and legacy manifests. Explicit verification checks all hashes and excludes damaged files. Workers resolve IDs using a fresh inventory when opening a changed selection. Activation is an atomic update of `selection.json` after real inference. Failed model switches preserve the prior usable selection.
 
+Repairs stage verified files before replacing a component. The next locked operation on that component resolves any interrupted swap. Inventory scans never modify files.
+
+Cached timings depend on the sample, platform, component file hashes and benchmark revision. Bump `BENCHMARK_REVISION` in `src/setup.rs` when inference or timing rules change. Missing or stale keys invalidate timings without changing the active profile.
+
 `--model-report` prints the local recommendation and inventory. `--activate-installed <profile-id>` verifies and benchmarks an already present profile and makes it active. It does not download weights. Valid translation profiles are light, balanced, efficient and accurate. The separate speaker check uses speaker.
 
 Inference uses local absolute model paths and no model updates. Audio stays as
