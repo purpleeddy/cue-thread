@@ -1,0 +1,339 @@
+use super::*;
+
+fn piece(id: u64, start: i64, end: i64, final_input: bool, text: &str) -> Piece {
+    Piece {
+        id,
+        start_ms: start,
+        end_ms: end,
+        is_final: final_input,
+        text: text.into(),
+    }
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn slow_cpu_preview_waits_for_the_complete_transcript() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    assembler.push(piece(1, 0, 1000, false, "The train leaves."), now);
+    let later = now + Duration::from_secs(5);
+    assert!(assembler.flush_due(later).is_none());
+    let final_piece = piece(1, 0, 3500, true, "The train leaves at eight.");
+    assert_eq!(assembler.push(final_piece.clone(), later), [final_piece]);
+    assert!(assembler.flush().is_none());
+}
+
+#[test]
+fn my_name_is_waits_for_teresa_under_the_original_id() {
+    // Synthetic ASR events using the user's reported words, not an audio replay.
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    assert!(
+        assembler
+            .push(piece(1, 33_000, 34_500, false, "My name is"), now)
+            .is_empty()
+    );
+    assert!(
+        assembler
+            .push(piece(1, 33_000, 34_500, true, "My name is"), now)
+            .is_empty()
+    );
+    let joined = assembler.push(
+        piece(2, 35_000, 35_300, true, "Teresa"),
+        now + Duration::from_millis(700),
+    );
+    assert_eq!(
+        joined,
+        [piece(1, 33_000, 35_300, true, "My name is Teresa.")]
+    );
+    assert!(assembler.flush_due(now + Duration::from_secs(10)).is_none());
+}
+
+#[test]
+fn a_new_tail_id_updates_the_same_outer_sentence_until_final() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    assembler.push(piece(1, 0, 500, true, "My name is."), now);
+    let partial = assembler.push(piece(2, 550, 700, false, "Ter"), now);
+    assert_eq!(partial[0].id, 1);
+    assert_eq!(partial[0].text, "My name is Ter");
+    let complete = assembler.push(piece(2, 550, 900, true, "Teresa"), now);
+    assert_eq!(complete, [piece(1, 0, 900, true, "My name is Teresa.")]);
+    assert!(
+        assembler
+            .push(piece(2, 550, 950, false, "Ter"), now)
+            .is_empty()
+    );
+    assert!(
+        assembler
+            .push(piece(2, 550, 900, true, "Teresa"), now)
+            .is_empty()
+    );
+    assert!(
+        assembler
+            .push(piece(2, 550, 700, true, "Terri"), now)
+            .is_empty()
+    );
+}
+
+#[test]
+fn unrelated_short_sentences_and_overlaps_do_not_join() {
+    for independent in [
+        "I agree.",
+        "This is fine.",
+        "Hello.",
+        "Stop.",
+        "Teresa arrived.",
+        "The video ended.",
+        "I'm fine.",
+        "It’s fine.",
+    ] {
+        let mut assembler = SentenceAssembler::default();
+        let now = Instant::now();
+        assembler.push(piece(1, 0, 900, true, "My name is"), now);
+        let output = assembler.push(piece(2, 850, 1200, true, independent), now);
+        assert_eq!(output.len(), 2, "{independent}");
+        assert_eq!(output[0].text, "My name is");
+        assert_eq!(output[1].id, 2);
+        assert_eq!(output[1].text, independent);
+    }
+}
+
+#[test]
+fn an_incomplete_final_has_a_deadline_and_delayed_names_stay_separate() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    assembler.push(piece(1, 0, 500, true, "My name is"), now);
+    assert!(
+        assembler
+            .flush_due(now + COMPLEMENT_WAIT - Duration::from_millis(1))
+            .is_none()
+    );
+    assert_eq!(
+        assembler.flush_due(now + COMPLEMENT_WAIT).unwrap().text,
+        "My name is"
+    );
+    assert!(assembler.flush_due(now + Duration::from_secs(5)).is_none());
+    let later = assembler.push(
+        piece(2, 700, 1000, true, "Teresa"),
+        now + Duration::from_secs(2),
+    );
+    assert_eq!(later, [piece(2, 700, 1000, true, "Teresa.")]);
+    assert!(
+        assembler
+            .push(piece(1, 0, 500, true, "My name is"), now)
+            .is_empty()
+    );
+}
+
+#[test]
+fn timestamp_distance_is_required_even_before_the_wall_clock_deadline() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    assembler.push(piece(1, 0, 500, true, "My name is"), now);
+    let output = assembler.push(piece(2, 5000, 5500, true, "Teresa"), now);
+    assert_eq!(output.len(), 2);
+    assert_eq!(output[1].id, 2);
+}
+
+#[test]
+fn complete_clauses_keep_streaming_and_their_final_is_not_duplicated() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    let first = assembler.push(piece(7, 0, 500, false, "This is a story"), now);
+    assert_eq!(first, [piece(7, 0, 500, false, "This is a story")]);
+    let growing = assembler.push(piece(7, 0, 900, false, "This is a story about Teresa"), now);
+    assert_eq!(growing[0].text, "This is a story about Teresa");
+    let final_piece = piece(7, 0, 1100, true, "This is a story about Teresa.");
+    assert_eq!(
+        assembler.push(final_piece.clone(), now).as_slice(),
+        std::slice::from_ref(&final_piece)
+    );
+    assert!(assembler.push(final_piece, now).is_empty());
+    assert!(assembler.flush().is_none());
+}
+
+#[test]
+fn prepositions_and_conjunctions_wait_but_stopping_can_flush() {
+    for text in [
+        "I went to",
+        "This is the",
+        "I stayed because",
+        "The author of",
+        "A woman whose",
+        "I agree but",
+    ] {
+        let mut assembler = SentenceAssembler::default();
+        let now = Instant::now();
+        assert!(
+            assembler.push(piece(1, 0, 500, true, text), now).is_empty(),
+            "{text}"
+        );
+        assert_eq!(assembler.flush().unwrap().text, text);
+        assert!(assembler.flush().is_none());
+    }
+}
+
+#[test]
+fn finalized_direct_questions_get_a_question_mark() {
+    for input in [
+        "Where are you",
+        "Where is the file.",
+        "What is your name.",
+        "What is the time.",
+        "Why is the sky blue.",
+        "How old are you.",
+        "How many people are coming.",
+        "Which model is better.",
+        "Who knows the answer.",
+        "What happened.",
+        "What do you do.",
+        "What can we do.",
+        "Who are you talking to.",
+        "Can you help me.",
+        "Is it ready.",
+        "Is the server online.",
+        "Is Alice a doctor.",
+        "Are the tests passing.",
+        "Do the models work.",
+        "Did Alice call.",
+        "Have you seen the file.",
+        "The tests passed, didn't they.",
+        "It is ready isn't it.",
+        "You can see it, right.",
+        "I have a question. Where is the file.",
+    ] {
+        let mut assembler = SentenceAssembler::default();
+        let output = assembler.push(piece(1, 0, 1000, true, input), Instant::now());
+        assert_eq!(output.len(), 1, "{input}");
+        assert_eq!(output[0].text, with_question_mark(input), "{input}");
+    }
+}
+
+#[test]
+fn declarations_commands_fragments_and_uncertain_tails_are_not_questions() {
+    for input in [
+        "What we want to search for is not quite agreed on.",
+        "What we need is clear.",
+        "What the model is doing is clear.",
+        "What is needed is more time.",
+        "I wonder when the meeting starts.",
+        "We need to know if you",
+        "Do not use this.",
+        "Do not run the tests.",
+        "Don't run and check the logs.",
+        "Do the dishes tonight.",
+        "Do the homework today.",
+        "Do the work right.",
+        "Have fun.",
+        "Have the forms printed.",
+        "Can you",
+        "Could you tell me where",
+        "Where did",
+        "What did you",
+        "Where are you t",
+        "Who ready",
+        "Is the new model",
+        "Are you ready...",
+        "Are you ready…",
+        "Are you ready!",
+        "The system works right.",
+        "Right, right.",
+        "You finished the work.",
+        "Where are you? I am here.",
+    ] {
+        assert!(!direct_question(input), "{input}");
+        let mut assembler = SentenceAssembler::default();
+        let mut output = assembler.push(piece(1, 0, 1000, true, input), Instant::now());
+        output.extend(assembler.flush());
+        assert_eq!(output.len(), 1, "{input}");
+        assert!(!has_question_ending(&output[0].text), "{input}");
+    }
+}
+
+#[test]
+fn inferred_question_punctuation_waits_for_final_input() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    let partial = assembler.push(piece(1, 0, 500, false, "Where is the file"), now);
+    assert_eq!(partial, [piece(1, 0, 500, false, "Where is the file")]);
+    let final_piece = assembler.push(piece(1, 0, 1000, true, "Where is the file."), now);
+    assert_eq!(final_piece, [piece(1, 0, 1000, true, "Where is the file?")]);
+    assert!(
+        assembler
+            .push(piece(1, 0, 1000, true, "Where is the file?"), now)
+            .is_empty()
+    );
+}
+
+#[test]
+fn explicit_short_questions_are_complete_and_never_absorb_a_reply() {
+    for input in ["Who?", "What?", "Why?", "How?", "Who?\"", "What?”"] {
+        let mut assembler = SentenceAssembler::default();
+        let now = Instant::now();
+        assert_eq!(
+            assembler.push(piece(1, 0, 500, true, input), now)[0].text,
+            input
+        );
+        assert_eq!(
+            assembler.push(piece(2, 600, 900, true, "Teresa."), now),
+            [piece(2, 600, 900, true, "Teresa.")]
+        );
+    }
+}
+
+#[test]
+fn final_punctuation_only_corrections_update_the_original_id() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    assembler.push(piece(4, 0, 1000, true, "You finished."), now);
+    let corrected = assembler.push(piece(4, 0, 1000, true, "You finished?"), now);
+    assert_eq!(corrected, [piece(4, 0, 1000, true, "You finished?")]);
+    assert!(
+        assembler
+            .push(piece(4, 0, 1000, true, "You finished?"), now)
+            .is_empty()
+    );
+    assert!(
+        assembler
+            .push(piece(4, 0, 1000, true, "You finished."), now)
+            .is_empty()
+    );
+    assert!(
+        assembler
+            .push(piece(4, 0, 1000, false, "You finished."), now)
+            .is_empty()
+    );
+}
+
+#[test]
+fn question_punctuation_stays_inside_closing_quotes_without_duplicates() {
+    for (input, expected) in [
+        ("\"Where are you.\"", "\"Where are you?\""),
+        ("“Can you help me.”", "“Can you help me?”"),
+        ("Where are you?\"", "Where are you?\""),
+        ("Really?!”", "Really?!”"),
+        ("괜찮나요。”", "괜찮나요?”"),
+        ("괜찮나요!”", "괜찮나요!?”"),
+        ("괜찮나요…", "괜찮나요…?"),
+    ] {
+        assert_eq!(with_question_mark(input), expected);
+    }
+    let mut assembler = SentenceAssembler::default();
+    assert_eq!(
+        assembler.push(
+            piece(1, 0, 1000, true, "\"Where are you.\""),
+            Instant::now()
+        )[0]
+        .text,
+        "\"Where are you?\""
+    );
+    assert_eq!(
+        assembler.push(
+            piece(2, 1100, 2000, true, "“This is ready.”"),
+            Instant::now()
+        )[0]
+        .text,
+        "“This is ready.”"
+    );
+}

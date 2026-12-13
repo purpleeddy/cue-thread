@@ -1,0 +1,152 @@
+use super::*;
+
+#[test]
+fn translation_trace_distinguishes_initial_and_corrective_context() {
+    let context = [ContextTurn {
+        english: "Return the parcel to the front desk.".into(),
+        korean: "소포를 안내 데스크에 맡겨 주세요.".into(),
+    }];
+    let source = "Lunch starts after the inspection.";
+    let trace = TranslationDiagnostics {
+        echo_detected: true,
+        no_context_retry_attempted: true,
+        no_context_correction_used: true,
+        unresolved_echo: false,
+    };
+    let input = translation_input(source, &context, true, &trace);
+    assert_eq!(input["initial_context_turns"], 1);
+    assert_eq!(input["selected_context_turns"], 0);
+    assert_ne!(
+        input["initial_context_fingerprint"],
+        input["selected_context_fingerprint"]
+    );
+    let unresolved = translation_input(
+        source,
+        &context,
+        true,
+        &TranslationDiagnostics {
+            unresolved_echo: true,
+            ..trace
+        },
+    );
+    assert!(unresolved["selected_context_turns"].is_null());
+    assert!(unresolved["selected_context_fingerprint"].is_null());
+}
+
+#[test]
+fn journal_keeps_latest_state_when_a_caption_leaves_the_visible_list() {
+    let directory = std::env::temp_dir().join(format!(
+        "cuethread-journal-test-{}-{}",
+        std::process::id(),
+        unix_ms(),
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let options = Options::parse(vec![
+        "sample.wav".into(),
+        "--out".into(),
+        directory.to_str().unwrap().into(),
+        "--start-ms".into(),
+        "250".into(),
+    ])
+    .unwrap();
+    let now = Instant::now();
+    let mut journal = Journal::open(&options, now).unwrap();
+    let mut captions = Captions::default();
+    let id = 9_007_199_254_740_993;
+    captions.ingest(
+        id,
+        0,
+        900,
+        true,
+        "The proposal is ready.",
+        vec![],
+        false,
+        now,
+    );
+
+    journal.captions(&captions, 900, false).unwrap();
+    journal.captions(&captions, 900, false).unwrap();
+    let work = captions.next_translation(now).unwrap();
+    assert!(captions.translated(&work, Ok("제안이 준비됐습니다.".into())));
+    journal.captions(&captions, 1000, false).unwrap();
+    journal.captions(&Captions::default(), 1100, true).unwrap();
+    journal.flush().unwrap();
+    let saved = directory.join("captions.jsonl");
+    journal.final_captions(&saved).unwrap();
+
+    let events: Vec<Value> = std::fs::read_to_string(directory.join("events.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["id"], id.to_string());
+    assert_eq!(events[1]["korean"], "제안이 준비됐습니다.");
+    assert_eq!(events[2]["event"], "caption_removed");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(saved).unwrap()).unwrap();
+    assert_eq!(saved["source_ids"], json!([id.to_string()]));
+    assert_eq!(saved["source_start_ms"], 250);
+    assert_eq!(saved["source_end_ms"], 1150);
+    assert_eq!(saved["status"], "final");
+    assert_eq!(saved["timing"], events[1]["timing"]);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn clock_is_derived_from_total_samples_without_per_frame_drift() {
+    assert_eq!(sample_duration(1_280), Duration::from_millis(80));
+    assert_eq!(
+        sample_duration(16_000 * 65 * 60),
+        Duration::from_secs(65 * 60)
+    );
+    assert_eq!(sample_duration(1), Duration::from_nanos(62_500));
+}
+#[test]
+fn ring_preserves_ranges_and_reports_real_overwrite() {
+    let mut ring = Ring::default();
+    ring.append(&vec![7; RING_SAMPLES], Duration::ZERO);
+    assert_eq!(ring.read(0, 80), vec![7; 1_280]);
+    ring.append(&vec![9; 1_280], Duration::ZERO);
+    assert_eq!(ring.overwritten_unconsumed_samples, 0);
+    ring.append(&vec![9; 1_280], Duration::ZERO);
+    assert_eq!(ring.overwritten_unconsumed_samples, 1_280);
+    assert!(ring.read(0, 80).is_empty());
+    assert_eq!(ring.unavailable_reads, 1);
+    assert_eq!(ring.read(60_000, 60_080), vec![9; 1_280]);
+}
+#[test]
+fn clip_options_are_explicit_and_pacing_cannot_be_accelerated() {
+    let options = Options::parse(
+        [
+            "input.mp4",
+            "--out",
+            "result",
+            "--start-ms",
+            "250",
+            "--duration-ms",
+            "1200",
+            "--qwen-model",
+            "/model/checkpoint",
+            "--hy-model",
+            "/model/translation.gguf",
+        ]
+        .map(String::from)
+        .into(),
+    )
+    .unwrap();
+    assert_eq!(options.start_ms, 250);
+    assert_eq!(options.duration_ms, Some(1_200));
+    assert_eq!(options.qwen_model, Some(PathBuf::from("/model/checkpoint")));
+    assert_eq!(
+        options.hy_model,
+        Some(PathBuf::from("/model/translation.gguf"))
+    );
+    assert!(
+        Options::parse(
+            ["input.mp4", "--out", "result", "--speed", "2"]
+                .map(String::from)
+                .into()
+        )
+        .is_err()
+    );
+}

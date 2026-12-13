@@ -1,0 +1,1099 @@
+//! Paced, headless replay through the production App and its three workers.
+//! This adapter is installed only by --eval-meeting; normal capture is native.
+use crate::storage::{private_dir, private_file_options};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs::File,
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Sender},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use serde_json::{Value, json};
+
+use crate::{
+    App, AudioEvent, Event, Phase, TICK,
+    captions::{CaptionStatus, Captions, ContextTurn, EvaluationCaption, TranslationDiagnostics},
+    live::{self, AsrCommand, AsrEvent, InputSource},
+    models::Models,
+    speakers, translate_checked, translation_context,
+};
+
+const RATE: usize = 16_000;
+const FRAME_SAMPLES: usize = 1_280;
+const RING_SAMPLES: usize = RATE * 60;
+const SCHEMA: u32 = 1;
+
+pub(super) fn translation_input(
+    source: &str,
+    context: &[ContextTurn],
+    is_final: bool,
+    diagnostics: &TranslationDiagnostics,
+) -> Value {
+    let experiment = std::env::var("CUETHREAD_EXPERIMENT_TRANSLATION").unwrap_or_default();
+    let initial = translation_context(source, context, is_final, &experiment);
+    let english: Vec<_> = initial.iter().map(|turn| turn.english.as_str()).collect();
+    let initial_fingerprint = fingerprint(&english);
+    let selected = if diagnostics.unresolved_echo {
+        None
+    } else if diagnostics.no_context_correction_used {
+        Some((fingerprint(&Vec::<&str>::new()), 0))
+    } else {
+        Some((initial_fingerprint.clone(), initial.len()))
+    };
+    json!({
+        "source_fingerprint":fingerprint(source),
+        "initial_context_fingerprint":initial_fingerprint,
+        "initial_context_turns":initial.len(),
+        "selected_context_fingerprint":selected.as_ref().map(|(fingerprint, _)| fingerprint),
+        "selected_context_turns":selected.as_ref().map(|(_, turns)| turns),
+        "echo_reference_fingerprint":fingerprint(&initial.iter()
+            .map(|turn| (&turn.english, &turn.korean)).collect::<Vec<_>>()),
+        "diagnostics":diagnostics,
+    })
+}
+
+// Sequential probes have no live caption buffer. Apply the same per-turn
+// expiration as live capture, even across a chain of short gaps.
+#[derive(Default)]
+pub(super) struct TranslationHistory(Vec<(i64, ContextTurn)>);
+
+impl TranslationHistory {
+    pub(super) fn recent(&self, start: i64) -> Vec<ContextTurn> {
+        self.0
+            .iter()
+            .filter(|(end, _)| start.abs_diff(*end) <= crate::captions::MAX_CONTEXT_GAP_MS as u64)
+            .map(|(_, turn)| turn.clone())
+            .collect()
+    }
+
+    pub(super) fn push(&mut self, end: i64, turn: ContextTurn) {
+        self.0.push((end, turn));
+        if self.0.len() > crate::captions::CONTEXT_CANDIDATES {
+            self.0.remove(0);
+        }
+    }
+}
+
+pub fn translate_reference(args: Vec<String>) -> Result<(), String> {
+    let (input, out, hy_path) = match args.as_slice() {
+        [input, option, out] if option == "--out" => (input, out, None),
+        [input, option, out, model, path] if option == "--out" && model == "--hy-model" =>
+            (input, out, Some(PathBuf::from(path))),
+        _ => return Err("Usage: CueThread --eval-translate <input.jsonl> --out <new.jsonl> [--hy-model <absolute GGUF path>]".into()),
+    };
+    let file = File::open(input).map_err(|error| error.to_string())?;
+    if file.metadata().map_err(|error| error.to_string())?.len() > 16_000_000 {
+        return Err("The input JSONL file must be 16 MB or smaller.".into());
+    }
+    let mut models = Models::new().with_translation_evaluation_model(hy_path.as_deref())?;
+    let mut writer = BufWriter::new(private_file(Path::new(out))?);
+    let mut history = TranslationHistory::default();
+    for (index, line) in BufReader::new(file).lines().enumerate() {
+        let line = line.map_err(|error| error.to_string())?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let row: Value = serde_json::from_str(&line)
+            .map_err(|_| format!("Invalid JSON on input line {}.", index + 1))?;
+        let english = row["text"]
+            .as_str()
+            .ok_or("Expected a string in the text field.")?;
+        let start = row["start_ms"]
+            .as_u64()
+            .ok_or("Expected a nonnegative integer in the start_ms field.")?;
+        let end = row["end_ms"]
+            .as_u64()
+            .filter(|end| *end > start)
+            .ok_or("Expected an integer end_ms greater than start_ms.")?;
+        let context = history.recent(start as i64);
+        let started = Instant::now();
+        let (result, diagnostics) = translate_checked(&mut models, english, &context, true);
+        let item = json!({"start_ms":start, "end_ms":end, "korean":result.as_ref().ok(),
+            "error":result.as_ref().err(), "translation_ms":started.elapsed().as_millis(),
+            "input":translation_input(english, &context, true, &diagnostics)});
+        serde_json::to_writer(&mut writer, &item).map_err(|error| error.to_string())?;
+        writeln!(writer).map_err(|error| error.to_string())?;
+        history.push(
+            end as i64,
+            ContextTurn {
+                english: english.to_owned(),
+                korean: result.unwrap_or_default(),
+            },
+        );
+    }
+    writer.flush().map_err(|error| error.to_string())
+}
+
+struct Options {
+    media: PathBuf,
+    microphone: Option<PathBuf>,
+    loop_microphone: bool,
+    qwen_model: Option<PathBuf>,
+    hy_model: Option<PathBuf>,
+    out: PathBuf,
+    start_ms: u64,
+    duration_ms: Option<u64>,
+    drain: Duration,
+    stop_at_eof: bool,
+}
+
+impl Options {
+    fn parse(args: Vec<String>) -> Result<Self, String> {
+        let usage = concat!(
+            "Usage: CueThread --eval-meeting <mp4> --out <new directory> ",
+            "[--mic-track <file>] [--loop-mic] [--qwen-model <absolute directory path>] ",
+            "[--hy-model <absolute GGUF path>] [--start-ms N] [--duration-ms N] ",
+            "[--drain-seconds N] [--stop-at-eof]"
+        );
+        let mut args = args.into_iter();
+        let media = args.next().ok_or(usage)?.into();
+        let mut out = None;
+        let mut start_ms = 0;
+        let mut duration_ms = None;
+        let mut drain = Duration::from_secs(180);
+        let mut stop_at_eof = false;
+        let mut microphone = None;
+        let mut loop_microphone = false;
+        let mut qwen_model = None;
+        let mut hy_model = None;
+        while let Some(flag) = args.next() {
+            if flag == "--stop-at-eof" {
+                stop_at_eof = true;
+                continue;
+            }
+            if flag == "--loop-mic" {
+                loop_microphone = true;
+                continue;
+            }
+            let value = args.next().ok_or(usage)?;
+            match flag.as_str() {
+                "--out" => out = Some(PathBuf::from(value)),
+                "--mic-track" => microphone = Some(PathBuf::from(value)),
+                "--qwen-model" => qwen_model = Some(PathBuf::from(value)),
+                "--hy-model" => hy_model = Some(PathBuf::from(value)),
+                "--start-ms" => start_ms = value.parse().map_err(|_| usage)?,
+                "--duration-ms" => {
+                    let value = value.parse::<u64>().map_err(|_| usage)?;
+                    if value == 0 {
+                        return Err(usage.into());
+                    }
+                    duration_ms = Some(value);
+                }
+                "--drain-seconds" => {
+                    let seconds = value.parse::<u64>().map_err(|_| usage)?;
+                    if !(1..=3_600).contains(&seconds) {
+                        return Err(usage.into());
+                    }
+                    drain = Duration::from_secs(seconds);
+                }
+                _ => return Err(usage.into()),
+            }
+        }
+        if loop_microphone && (microphone.is_none() || duration_ms.is_none()) {
+            return Err("--loop-mic requires both --mic-track and --duration-ms.".into());
+        }
+        Ok(Self {
+            media,
+            microphone,
+            loop_microphone,
+            qwen_model,
+            hy_model,
+            out: out.ok_or(usage)?,
+            start_ms,
+            duration_ms,
+            drain,
+            stop_at_eof,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Ring {
+    samples: Vec<i16>,
+    total: u64,
+    consumed: u64,
+    max_lag_samples: u64,
+    overwritten_unconsumed_samples: u64,
+    unavailable_reads: u64,
+    unavailable_samples: u64,
+    max_pacing_late_us: u64,
+    session: u64,
+    epoch: u64,
+}
+
+impl Ring {
+    fn append(&mut self, pcm: &[i16], late: Duration) {
+        if self.samples.is_empty() {
+            self.samples.resize(RING_SAMPLES, 0);
+        }
+        let previous_floor = self.total.saturating_sub(RING_SAMPLES as u64);
+        for sample in pcm {
+            self.samples[self.total as usize % RING_SAMPLES] = *sample;
+            self.total += 1;
+        }
+        let floor = self.total.saturating_sub(RING_SAMPLES as u64);
+        self.overwritten_unconsumed_samples +=
+            floor.saturating_sub(previous_floor.max(self.consumed));
+        self.max_lag_samples = self
+            .max_lag_samples
+            .max(self.total.saturating_sub(self.consumed));
+        self.max_pacing_late_us = self.max_pacing_late_us.max(late.as_micros() as u64);
+    }
+
+    fn read(&mut self, start_ms: i64, end_ms: i64) -> Vec<i16> {
+        let first = start_ms.max(0) as u64 * 16;
+        let last = end_ms.max(0) as u64 * 16;
+        let count = last.saturating_sub(first);
+        if start_ms < 0
+            || end_ms <= start_ms
+            || count > RING_SAMPLES as u64
+            || first < self.total.saturating_sub(RING_SAMPLES as u64)
+            || last > self.total
+        {
+            self.unavailable_reads += 1;
+            self.unavailable_samples += count;
+            return Vec::new();
+        }
+        // Only the ASR worker asks for <=80 ms. Speaker reads are >=1.3 s.
+        if count <= FRAME_SAMPLES as u64 {
+            self.consumed = self.consumed.max(last);
+        }
+        (first..last)
+            .map(|index| self.samples[index as usize % RING_SAMPLES])
+            .collect()
+    }
+
+    fn stats(&self) -> Value {
+        json!({
+            "produced_samples": self.total, "consumed_samples": self.consumed,
+            "retained_start_ms": self.total.saturating_sub(RING_SAMPLES as u64) / 16,
+            "retained_end_ms": self.total / 16,
+            "lag_ms": self.total.saturating_sub(self.consumed) / 16,
+            "max_lag_ms": self.max_lag_samples / 16,
+            "overwritten_unconsumed_samples": self.overwritten_unconsumed_samples,
+            "unavailable_reads": self.unavailable_reads,
+            "unavailable_requested_samples": self.unavailable_samples,
+            "max_pacing_late_ms": self.max_pacing_late_us as f64 / 1_000.0,
+        })
+    }
+}
+
+struct Capture {
+    rings: [Arc<Mutex<Ring>>; 2],
+    events: Sender<Event>,
+}
+
+static CAPTURE: OnceLock<Capture> = OnceLock::new();
+
+pub(crate) fn is_active() -> bool {
+    CAPTURE.get().is_some()
+}
+
+pub(crate) fn start_audio(session: u64, source: InputSource, epoch: u64) -> bool {
+    let Some(capture) = CAPTURE.get() else {
+        return false;
+    };
+    let mut ring = capture.rings[source.index()].lock().unwrap();
+    ring.session = session;
+    ring.epoch = epoch;
+    let _ = capture.events.send(Event::Audio {
+        session,
+        source,
+        epoch,
+        event: AudioEvent::Ready,
+    });
+    true
+}
+
+pub(crate) fn read_audio(
+    session: u64,
+    source: InputSource,
+    epoch: u64,
+    start: i64,
+    end: i64,
+) -> Option<Vec<i16>> {
+    let capture = CAPTURE.get()?;
+    let mut ring = capture.rings[source.index()].lock().unwrap();
+    Some(if session == ring.session && epoch == ring.epoch {
+        ring.read(start, end)
+    } else {
+        Vec::new()
+    })
+}
+
+pub(crate) enum Signal {
+    Eof {
+        source: InputSource,
+        samples: u64,
+        padding_samples: usize,
+        result: Result<(), String>,
+    },
+}
+
+struct Journal {
+    file: BufWriter<File>,
+    origin: Instant,
+    unix_origin_ms: u64,
+    source_start_ms: u64,
+    latest: BTreeMap<u64, EvaluationCaption<'static>>,
+    visible: HashSet<u64>,
+    times: HashMap<u64, Value>,
+}
+
+impl Journal {
+    fn open(options: &Options, origin: Instant) -> Result<Self, String> {
+        Ok(Self {
+            file: BufWriter::new(private_file(&options.out.join("events.jsonl"))?),
+            origin,
+            unix_origin_ms: unix_ms(),
+            source_start_ms: options.start_ms,
+            latest: BTreeMap::new(),
+            visible: HashSet::new(),
+            times: HashMap::new(),
+        })
+    }
+
+    fn write(&mut self, mut value: Value, source_ms: u64) -> Result<(), String> {
+        let wall = self.origin.elapsed().as_millis() as u64;
+        let object = value.as_object_mut().expect("journal events are objects");
+        object.insert("schema_version".into(), json!(SCHEMA));
+        object.insert("session".into(), json!(1));
+        object.insert("wall_ms".into(), json!(wall));
+        object.insert("unix_ms".into(), json!(self.unix_origin_ms + wall));
+        object.insert(
+            "source_media_ms".into(),
+            json!(self.source_start_ms + source_ms),
+        );
+        serde_json::to_writer(&mut self.file, &value).map_err(|error| error.to_string())?;
+        self.file
+            .write_all(b"\n")
+            .map_err(|error| error.to_string())
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
+        self.file.flush().map_err(|error| error.to_string())
+    }
+
+    fn captions(
+        &mut self,
+        captions: &Captions,
+        source_ms: u64,
+        final_scan: bool,
+    ) -> Result<(), String> {
+        let wall = self.origin.elapsed().as_millis() as u64;
+        let mut visible = HashSet::new();
+        for caption in captions.evaluation_snapshot() {
+            let id = caption.id;
+            visible.insert(id);
+            if self.latest.get(&id) == Some(&caption) {
+                continue;
+            }
+            let timing = self
+                .times
+                .entry(id)
+                .or_insert_with(|| json!({"first_seen_wall_ms": wall}));
+            let timing = timing.as_object_mut().unwrap();
+            if !caption.english.is_empty() {
+                timing.entry("first_english_wall_ms").or_insert(json!(wall));
+            }
+            if !caption.korean.is_empty() {
+                timing.entry("first_korean_wall_ms").or_insert(json!(wall));
+            }
+            if caption.status == CaptionStatus::Final {
+                timing.entry("first_final_wall_ms").or_insert(json!(wall));
+            }
+            let start = caption.start_ms.max(0) as u64;
+            let end = caption.end_ms.max(0) as u64;
+            let mut state = caption.json();
+            let object = state.as_object_mut().unwrap();
+            object.insert("event".into(), json!("caption"));
+            object.insert(
+                "source_start_ms".into(),
+                json!(self.source_start_ms + start),
+            );
+            object.insert("source_end_ms".into(), json!(self.source_start_ms + end));
+            object.insert(
+                "visibility".into(),
+                json!(if final_scan { "drain" } else { "ui_tick" }),
+            );
+            object.insert("timing".into(), self.times[&id].clone());
+            self.write(state, source_ms)?;
+            self.latest.insert(id, caption.into_owned());
+        }
+        let removed = self
+            .visible
+            .difference(&visible)
+            .copied()
+            .collect::<Vec<_>>();
+        for id in removed {
+            self.write(
+                json!({"event":"caption_removed", "id": id.to_string()}),
+                source_ms,
+            )?;
+        }
+        self.visible = visible;
+        Ok(())
+    }
+
+    fn final_captions(&self, path: &Path) -> Result<(), String> {
+        let mut output = BufWriter::new(private_file(path)?);
+        let mut captions = self.latest.values().collect::<Vec<_>>();
+        captions.sort_by_cached_key(|caption| (caption.start_ms, caption.id.to_string()));
+        for caption in captions {
+            let start = caption.start_ms.max(0) as u64;
+            let end = caption.end_ms.max(0) as u64;
+            let mut entry = caption.json();
+            let object = entry.as_object_mut().unwrap();
+            object.insert("schema_version".into(), json!(SCHEMA));
+            object.insert(
+                "source_start_ms".into(),
+                json!(self.source_start_ms + start),
+            );
+            object.insert("source_end_ms".into(), json!(self.source_start_ms + end));
+            object.insert("timing".into(), self.times[&caption.id].clone());
+            serde_json::to_writer(&mut output, &entry).map_err(|error| error.to_string())?;
+            output.write_all(b"\n").map_err(|error| error.to_string())?;
+        }
+        output.flush().map_err(|error| error.to_string())
+    }
+}
+
+pub fn run(args: Vec<String>) -> Result<(), String> {
+    let options = Options::parse(args)?;
+    if !options.media.is_file() {
+        return Err("Input media file not found.".into());
+    }
+    let model_probe = Models::new();
+    let asr_models = model_probe
+        .worker_models()
+        .with_asr_evaluation_model(options.qwen_model.as_deref())?;
+    let translation_models = model_probe
+        .worker_models()
+        .with_translation_evaluation_model(options.hy_model.as_deref())?;
+    if model_probe.capabilities() != (true, true) {
+        return Err("Install Qwen3-ASR and Hy-MT3 before running the evaluation.".into());
+    }
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-of",
+            "json",
+        ])
+        .arg(&options.media)
+        .output()
+        .map_err(|error| format!("Could not start ffprobe: {error}"))?;
+    if !probe.status.success() {
+        return Err("ffprobe could not read the input file.".into());
+    }
+    let probe: Value = serde_json::from_slice(&probe.stdout).map_err(|error| error.to_string())?;
+    if !probe["streams"]
+        .as_array()
+        .is_some_and(|streams| streams.iter().any(|stream| stream["codec_type"] == "audio"))
+    {
+        return Err("The input file has no audio stream.".into());
+    }
+    // Refuse reuse, so previous evaluation evidence is never overwritten.
+    private_dir()
+        .create(&options.out)
+        .map_err(|error| format!("Could not create the output directory: {error}"))?;
+    let origin = Instant::now();
+    let mut journal = Journal::open(&options, origin)?;
+    journal.write(
+        json!({
+            "event":"metadata", "app_version":env!("CARGO_PKG_VERSION"), "baseline":"0.1.6",
+            "speaker_experiment":std::env::var("CUETHREAD_EXPERIMENT_SPEAKER").ok(),
+            "translation_experiment":std::env::var("CUETHREAD_EXPERIMENT_TRANSLATION").ok(),
+            "preview_experiment":std::env::var("CUETHREAD_EXPERIMENT_PREVIEWS").ok(),
+            "audio_wake_experiment":std::env::var("CUETHREAD_EXPERIMENT_AUDIO_WAKE").ok(),
+            "asr_cadence_experiment":std::env::var("CUETHREAD_EXPERIMENT_ASR_CADENCE").ok(),
+            "measurement":"production_path_paced", "speed":1.0, "sample_rate":RATE,
+            "channels":1, "sample_format":"s16le", "frame_samples":FRAME_SAMPLES,
+            "frame_ms":80, "ui_tick_ms":40, "ring_ms":60_000,
+            "clip_start_ms":options.start_ms, "requested_duration_ms":options.duration_ms,
+            "stop_at_eof":options.stop_at_eof,
+            "microphone_track":options.microphone,"microphone_looped":options.loop_microphone,
+            "speaker_timeline_enabled":crate::speaker_engine::timeline_models().is_some(),
+            "drain_limit_ms":options.drain.as_millis(), "source_path":options.media,
+            "source_probe":probe, "model_start":"cold_process", "os_cache":"uncontrolled",
+            "asr":"Qwen3-ASR", "translation":"Hy-MT3", "speaker":"production_detector",
+            "evaluation_qwen_model":options.qwen_model,
+            "evaluation_hy_model":options.hy_model,
+            "pipeline":"App/start/handle/pump + live::run + translate + speakers::run",
+        }),
+        0,
+    )?;
+    journal.flush()?;
+
+    let (events, inbox) = mpsc::channel();
+    let rings = [
+        Arc::new(Mutex::new(Ring::default())),
+        Arc::new(Mutex::new(Ring::default())),
+    ];
+    let ring = Arc::clone(&rings[0]);
+    CAPTURE
+        .set(Capture {
+            rings: rings.clone(),
+            events: events.clone(),
+        })
+        .map_err(|_| "Only one evaluation can run per process.".to_owned())?;
+    let (asr, asr_jobs) = mpsc::channel();
+    let (translator, translation_jobs) = mpsc::channel();
+    let (speaker, speaker_jobs) = mpsc::sync_channel(6);
+    let active = Arc::new(AtomicU64::new(0));
+    let (done, workers_done) = mpsc::channel();
+    {
+        let (events, active, done) = (events.clone(), Arc::clone(&active), done.clone());
+        thread::spawn(move || {
+            live::run(asr_models, asr_jobs, events, active, true);
+            let _ = done.send(());
+        });
+    }
+    {
+        let (events, active, done) = (events.clone(), Arc::clone(&active), done.clone());
+        thread::spawn(move || {
+            crate::translate(translation_models, translation_jobs, events, active);
+            let _ = done.send(());
+        });
+    }
+    {
+        let (events, active, done) = (events.clone(), Arc::clone(&active), done.clone());
+        thread::spawn(move || {
+            speakers::run(speaker_jobs, events, active);
+            let _ = done.send(());
+        });
+    }
+    drop(done);
+    let mut app = App::new(Arc::clone(&active), asr, translator, speaker);
+    app.model_probe = model_probe;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let result = (|| -> Result<(), String> {
+        let two_inputs = options.microphone.is_some();
+        app.inputs[1].enabled = two_inputs;
+        app.start(origin);
+        if app.phase != Phase::Starting {
+            return Err("Could not start the evaluation session.".into());
+        }
+        // The synthetic capture origin is exactly media sample zero; model loading
+        // still runs concurrently and can fall behind this same 60-second ring.
+        let mut producers = Vec::new();
+        for source in InputSource::ALL {
+            let index = source.index();
+            let path = if index == 0 {
+                Some(&options.media)
+            } else {
+                options.microphone.as_ref()
+            };
+            let Some(path) = path else {
+                continue;
+            };
+            let epoch = app.inputs[index].epoch;
+            app.handle(
+                Event::Audio {
+                    session: app.session,
+                    source,
+                    epoch,
+                    event: AudioEvent::Ready,
+                },
+                &events,
+                origin,
+            );
+            producers.push(spawn_decoder(
+                &options,
+                ReplayInput {
+                    source,
+                    epoch,
+                    ring: Arc::clone(&rings[index]),
+                    path,
+                },
+                events.clone(),
+                Arc::clone(&cancel),
+                origin,
+                app.session,
+            )?);
+        }
+        let mut eof_at = None;
+        let mut decoded_samples = 0;
+        let mut padding = 0;
+        let mut decode_error = None;
+        let mut drained = [false, !two_inputs];
+        let mut input_ended = [false, !two_inputs];
+        let mut microphone_samples = 0;
+        let mut error_seen = false;
+        let mut settled_at = None;
+        let mut last_ui = origin - TICK;
+        let mut last_health = origin;
+        let mut warm_asr_ms = None;
+        let mut warm_translation_ms = None;
+        let completed;
+        loop {
+            let event = match inbox.recv_timeout(TICK) {
+                Ok(event) => Some(event),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(error) => return Err(error.to_string()),
+            };
+            let now = Instant::now();
+            let source_ms = ring.lock().unwrap().total / 16;
+            if let Some(event) = event {
+                record_event(&mut journal, &event, source_ms)?;
+                match &event {
+                    Event::Asr {
+                        event: AsrEvent::Warm,
+                        ..
+                    } => warm_asr_ms = Some(origin.elapsed().as_millis()),
+                    Event::Translation {
+                        work: None, result, ..
+                    } if result.is_ok() => warm_translation_ms = Some(origin.elapsed().as_millis()),
+                    Event::Asr {
+                        event: AsrEvent::Error { .. },
+                        ..
+                    } => error_seen = true,
+                    Event::Asr {
+                        event: AsrEvent::Drained { source, .. },
+                        ..
+                    } => {
+                        drained[source.index()] = true;
+                        if !options.stop_at_eof
+                            && let Some(piece) = app.inputs[source.index()].sentences.flush()
+                        {
+                            app.add_caption(*source, piece, now);
+                        }
+                    }
+                    Event::Evaluation(Signal::Eof {
+                        source,
+                        samples,
+                        padding_samples,
+                        result,
+                    }) => {
+                        let index = source.index();
+                        if index == 0 {
+                            decoded_samples = *samples;
+                            padding = *padding_samples;
+                        } else {
+                            microphone_samples = *samples;
+                        }
+                        if let Err(error) = result {
+                            decode_error.get_or_insert_with(|| error.clone());
+                        }
+                        input_ended[index] = true;
+                        app.inputs[index].speaker.eof = true;
+                        if input_ended.iter().all(|&ended| ended) {
+                            eof_at = Some(now);
+                            if options.stop_at_eof {
+                                app.handle(Event::Ui(crate::Request::Stop), &events, now);
+                            }
+                        }
+                        if !options.stop_at_eof {
+                            let _ = app.asr.send(AsrCommand::Finish {
+                                session: app.session,
+                                source: *source,
+                                epoch: app.inputs[index].epoch,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+                app.handle(event, &events, now);
+            }
+            if let Some(dispatched) = app.pump(now) {
+                journal.write(
+                    json!({
+                        "event": "translation_dispatch",
+                        "id": dispatched.id.to_string(), "revision": dispatched.revision,
+                        "is_final": dispatched.is_final, "source_bytes": dispatched.source_bytes,
+                        "queued_context_turns": dispatched.context_turns,
+                    }),
+                    source_ms,
+                )?;
+            }
+            if app.dirty && now.duration_since(last_ui) >= TICK {
+                journal.captions(&app.captions, source_ms, false)?;
+                app.dirty = false;
+                last_ui = now;
+            }
+            if now.duration_since(last_health) >= Duration::from_secs(1) {
+                let (translations, speakers) = app.captions.evaluation_pending();
+                journal.write(
+                    json!({"event":"health", "audio":ring.lock().unwrap().stats(),
+                    "microphone_audio":two_inputs.then(|| rings[1].lock().unwrap().stats()),
+                    "caption_dropped":app.captions.dropped,"pending_translations":translations,
+                    "pending_speakers":speakers,"asr_warm":warm_asr_ms.is_some(),
+                    "translation_warm":app.translation_warm,"speaker_notice":app.speaker_notice,
+                    "phase":app.phase,"status":app.status}),
+                    source_ms,
+                )?;
+                journal.flush()?;
+                last_health = now;
+            }
+            if let Some(eof) = eof_at {
+                let all_drained = drained.iter().all(|&ended| ended);
+                if options.stop_at_eof && app.phase == Phase::Stopped {
+                    completed = all_drained && !app.stop_timed_out;
+                    break;
+                }
+                let (translations, speakers) = app.captions.evaluation_pending();
+                let settled = all_drained
+                    && translations == 0
+                    && app.translating.is_none()
+                    && !app.speaker_timeline_pending()
+                    && (speakers == 0 || !app.speaker_notice.is_empty());
+                if settled {
+                    let since = *settled_at.get_or_insert(now);
+                    if now.duration_since(since) >= Duration::from_secs(1) {
+                        completed = true;
+                        break;
+                    }
+                } else {
+                    settled_at = None;
+                }
+                if now.duration_since(eof) >= options.drain {
+                    completed = false;
+                    break;
+                }
+                // A failed ASR input has no lane left to drain. Translation and
+                // speaker jobs still get their full bounded completion period.
+                if error_seen
+                    && translations == 0
+                    && app.translating.is_none()
+                    && (speakers == 0 || !app.speaker_notice.is_empty())
+                    && now.duration_since(eof) >= Duration::from_secs(2)
+                {
+                    completed = false;
+                    break;
+                }
+            }
+        }
+        cancel.store(true, Ordering::Release);
+        for producer in producers {
+            let _ = producer.join();
+        }
+        let source_ms = decoded_samples / 16;
+        journal.captions(&app.captions, source_ms, true)?;
+        journal.final_captions(&options.out.join("captions.jsonl"))?;
+        let (pending_translations, pending_speakers) = app.captions.evaluation_pending();
+        let summary = json!({"event":"summary", "completed":completed && decode_error.is_none() && !error_seen
+                && decoded_samples > 0 && (!two_inputs || microphone_samples > 0),
+            "asr_drained":drained.iter().all(|&ended| ended),"decode_error":decode_error,"asr_error":error_seen,
+            "stop_timed_out": app.stop_timed_out,
+            "audio_samples":decoded_samples,"audio_ms":decoded_samples as f64/16.0,
+            "microphone_samples":two_inputs.then_some(microphone_samples),
+            "microphone_audio":two_inputs.then(|| rings[1].lock().unwrap().stats()),
+            "padding_samples":padding,"wall_ms":origin.elapsed().as_millis(),
+            "drain_wall_ms":eof_at.map(|eof:Instant| eof.elapsed().as_millis()),
+            "asr_warm_wall_ms":warm_asr_ms,"translation_warm_wall_ms":warm_translation_ms,
+            "caption_count":journal.latest.len(),"caption_dropped":app.captions.dropped,
+            "pending_translations":pending_translations,"pending_speakers":pending_speakers,
+            "speaker_notice":app.speaker_notice,"audio":ring.lock().unwrap().stats()});
+        journal.write(summary.clone(), source_ms)?;
+        journal.flush()?;
+        let mut summary_file = private_file(&options.out.join("summary.json"))?;
+        serde_json::to_writer_pretty(&mut summary_file, &summary)
+            .map_err(|error| error.to_string())?;
+        if summary["completed"] == true {
+            Ok(())
+        } else {
+            Err("Evaluation incomplete. See summary.json in the private output directory.".into())
+        }
+    })();
+    cancel.store(true, Ordering::Release);
+    app.end(Phase::Stopped, Instant::now());
+    drop(app.asr);
+    drop(app.translator);
+    drop(app.speaker_jobs);
+    // Cancellation is propagated to model RPCs; never make EOF cleanup unbounded.
+    for _ in 0..3 {
+        let _ = workers_done.recv_timeout(Duration::from_secs(2));
+    }
+    result
+}
+
+struct ReplayInput<'a> {
+    source: InputSource,
+    epoch: u64,
+    ring: Arc<Mutex<Ring>>,
+    path: &'a Path,
+}
+
+fn spawn_decoder(
+    options: &Options,
+    input: ReplayInput<'_>,
+    events: Sender<Event>,
+    cancel: Arc<AtomicBool>,
+    origin: Instant,
+    session: u64,
+) -> Result<thread::JoinHandle<()>, String> {
+    let ReplayInput {
+        source,
+        epoch,
+        ring,
+        path,
+    } = input;
+    let mut command = Command::new("ffmpeg");
+    command.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
+    if source == InputSource::Microphone && options.loop_microphone {
+        command.args(["-stream_loop", "-1"]);
+    }
+    if source == InputSource::System && options.start_ms > 0 {
+        command.args(["-ss", &format!("{:.3}", options.start_ms as f64 / 1_000.0)]);
+    }
+    command.arg("-i").arg(path);
+    if let Some(duration) = options.duration_ms {
+        command.args(["-t", &format!("{:.3}", duration as f64 / 1_000.0)]);
+    }
+    command
+        .args([
+            "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Could not start ffmpeg: {error}"))?;
+    let mut output = child.stdout.take().unwrap();
+    let mut errors = child.stderr.take().unwrap();
+    Ok(thread::spawn(move || {
+        let stderr = thread::spawn(move || {
+            let mut tail = Vec::new();
+            let mut bytes = [0; 4_096];
+            while let Ok(count) = errors.read(&mut bytes) {
+                if count == 0 {
+                    break;
+                }
+                if tail.len() < 65_536 {
+                    tail.extend_from_slice(&bytes[..count.min(65_536 - tail.len())]);
+                }
+            }
+            tail
+        });
+        let mut samples = 0_u64;
+        let mut padding = 0;
+        let result = (|| -> Result<(), String> {
+            loop {
+                let mut bytes = [0_u8; FRAME_SAMPLES * 2];
+                let mut length = 0;
+                while length < bytes.len() {
+                    match output.read(&mut bytes[length..]) {
+                        Ok(0) => break,
+                        Ok(count) => length += count,
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(error) => return Err(error.to_string()),
+                    }
+                }
+                if length == 0 {
+                    break;
+                }
+                if length % 2 != 0 {
+                    return Err("FFmpeg returned an incomplete S16LE sample.".into());
+                }
+                let mut pcm = bytes[..length]
+                    .chunks_exact(2)
+                    .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+                    .collect::<Vec<_>>();
+                samples += pcm.len() as u64;
+                let target = origin + sample_duration(samples);
+                while let Some(wait) = target.checked_duration_since(Instant::now()) {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err("Evaluation canceled.".into());
+                    }
+                    thread::sleep(wait.min(Duration::from_millis(20)));
+                }
+                if cancel.load(Ordering::Acquire) {
+                    return Err("Evaluation canceled.".into());
+                }
+                // Production timestamps have millisecond resolution. Preserve the
+                // final real samples by padding at most 15 zero samples (<1 ms).
+                if length < bytes.len() {
+                    padding = (16 - pcm.len() % 16) % 16;
+                    pcm.resize(pcm.len() + padding, 0);
+                }
+                let end_ms = {
+                    let mut ring = ring.lock().unwrap();
+                    ring.append(&pcm, Instant::now().saturating_duration_since(target));
+                    ring.total / 16
+                };
+                if events
+                    .send(Event::Audio {
+                        session,
+                        source,
+                        epoch,
+                        event: AudioEvent::Pcm {
+                            end_ms: end_ms as i64,
+                        },
+                    })
+                    .is_err()
+                {
+                    return Err("The evaluation receiver closed.".into());
+                }
+                if length < bytes.len() {
+                    break;
+                }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait();
+        let stderr = stderr.join().unwrap_or_default();
+        let result = result.and_then(|()| match status {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!(
+                "FFmpeg {status}: {}",
+                String::from_utf8_lossy(&stderr)
+            )),
+            Err(error) => Err(error.to_string()),
+        });
+        let _ = events.send(Event::Evaluation(Signal::Eof {
+            source,
+            samples,
+            padding_samples: padding,
+            result,
+        }));
+    }))
+}
+
+fn fingerprint<T: Hash + ?Sized>(value: &T) -> String {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn record_event(journal: &mut Journal, event: &Event, source_ms: u64) -> Result<(), String> {
+    let value = match event {
+        Event::Asr {
+            event:
+                AsrEvent::Transcript {
+                    source,
+                    epoch,
+                    id,
+                    start_ms,
+                    end_ms,
+                    is_final,
+                    text,
+                },
+            ..
+        } => json!({
+            "event":"asr","source":source,"epoch":epoch,"source_id":((epoch<<32)|id).to_string(),
+            "start_ms":start_ms,"end_ms":end_ms,"source_start_ms":journal.source_start_ms+(*start_ms).max(0) as u64,
+            "source_end_ms":journal.source_start_ms+(*end_ms).max(0) as u64,"is_final":is_final,"english":text}),
+        Event::Asr {
+            event:
+                AsrEvent::DecodeTiming {
+                    source,
+                    epoch,
+                    id,
+                    end_ms,
+                    samples,
+                    finalizing,
+                    decoded_chunks,
+                    elapsed,
+                },
+            ..
+        } => json!({
+            "event":"asr_decode","source":source,"epoch":epoch,"source_id":((epoch<<32)|id).to_string(),
+            "source_end_ms":journal.source_start_ms+(*end_ms).max(0) as u64,
+            "samples":samples,"finalizing":finalizing,"decoded_chunks":decoded_chunks,"decode_us":elapsed.as_micros()
+        }),
+        Event::Asr {
+            event: AsrEvent::Warm,
+            ..
+        } => json!({"event":"model_warm","model":"asr"}),
+        Event::Asr {
+            event:
+                AsrEvent::Activity {
+                    source,
+                    epoch,
+                    speaking,
+                },
+            ..
+        } => json!({"event":"activity","source":source,"epoch":epoch,"speaking":speaking}),
+        Event::Asr {
+            event:
+                AsrEvent::Drained {
+                    source,
+                    epoch,
+                    end_ms,
+                },
+            ..
+        } => json!({"event":"asr_drained","source":source,"epoch":epoch,"end_ms":end_ms}),
+        Event::Asr {
+            event:
+                AsrEvent::Error {
+                    source,
+                    epoch,
+                    message,
+                },
+            ..
+        } => {
+            json!({"event":"error","component":"asr","source":source,"epoch":epoch,"message":message})
+        }
+        Event::Translation { work, result, .. } => {
+            let input = work.as_ref().map(|work| {
+                translation_input(&work.text, &work.context, work.is_final, &work.diagnostics)
+            });
+            json!({"event":if work.is_some(){"translation_result"}else{"model_warm"},
+            "model":"translation","id":work.as_ref().map(|work|work.id.to_string()),"revision":work.as_ref().map(|work|work.revision),
+            "is_final":work.as_ref().map(|work|work.is_final),"input":input,"ok":result.is_ok(),"korean":result.as_ref().ok(),"error":result.as_ref().err()})
+        }
+        Event::Speaker {
+            id, stage, profile, ..
+        } => {
+            json!({"event":"speaker_result","id":id.to_string(),"stage":if *stage==speakers::Stage::Final{"final"}else{"preview"},"speaker":profile})
+        }
+        Event::SpeakerUnavailable { error, .. } => {
+            json!({"event":"error","component":"speaker","message":error})
+        }
+        Event::SpeakerTimeline {
+            source,
+            epoch,
+            through_ms,
+            spans,
+            ..
+        } => {
+            json!({"event":"speaker_timeline","source":source,"epoch":epoch,
+                "through_ms":through_ms,"spans":spans})
+        }
+        Event::Evaluation(Signal::Eof {
+            source,
+            samples,
+            padding_samples,
+            result,
+        }) => {
+            json!({"event":"source_eof","source":source,"samples":samples,"padding_samples":padding_samples,"ok":result.is_ok(),"error":result.as_ref().err()})
+        }
+        _ => return Ok(()),
+    };
+    journal.write(value, source_ms)
+}
+
+fn sample_duration(samples: u64) -> Duration {
+    Duration::from_nanos((samples as u128 * 1_000_000_000 / RATE as u128) as u64)
+}
+fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+fn private_file(path: &Path) -> Result<File, String> {
+    private_file_options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+#[path = "tests/eval_replay.rs"]
+mod tests;

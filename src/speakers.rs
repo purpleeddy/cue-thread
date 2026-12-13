@@ -1,0 +1,444 @@
+use std::{
+    collections::HashMap,
+    hash::{BuildHasher, RandomState},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender},
+    },
+    time::Duration,
+};
+
+use serde::Serialize;
+
+use crate::{Event, live::InputSource, speaker_engine::SpeakerEngine};
+
+const SAMPLES_PER_MS: usize = 16;
+pub const MIN_UTTERANCE_MS: i64 = 1_300;
+const EXPERIMENTAL_SHORT_MS: i64 = 900;
+pub const PREVIEW_UTTERANCE_MS: i64 = 4_000;
+const PROFILE_WINDOW: usize = 4_000 * SAMPLES_PER_MS;
+const MAX_PROFILES: usize = 32;
+const MATCH_THRESHOLD: f32 = 0.55;
+const NEW_SPEAKER_THRESHOLD: f32 = 0.40;
+const MIN_MARGIN: f32 = 0.09;
+
+/// An opt-in A/B experiment; matching thresholds and profile creation stay
+/// unchanged. The embedding runtime rejects anything below 900 milliseconds.
+pub fn minimum_utterance_ms() -> i64 {
+    minimum_for_policy(short_turns_enabled())
+}
+
+fn short_turns_enabled() -> bool {
+    std::env::var("CUETHREAD_EXPERIMENT_SPEAKER").is_ok_and(|value| value == "short")
+}
+
+fn minimum_for_policy(short_turns: bool) -> i64 {
+    if short_turns {
+        EXPERIMENTAL_SHORT_MS
+    } else {
+        MIN_UTTERANCE_MS
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, Serialize)]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub avatar: u8,
+    pub color: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    Preview,
+    Final,
+}
+
+pub struct Work {
+    pub session: u64,
+    pub id: u64,
+    pub stage: Stage,
+    pub pcm: Vec<i16>,
+}
+
+pub enum Command {
+    Analyze(Work),
+    Timeline(TimelineWork),
+    Reset,
+}
+
+pub(crate) struct TimelineWork {
+    pub session: u64,
+    pub source: InputSource,
+    pub epoch: u64,
+    pub read_from_ms: i64,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub lane_offset_ms: i64,
+    pub pcm: Vec<i16>,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct SpeechSpan {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub profile: Profile,
+}
+
+pub struct Detector {
+    engine: SpeakerEngine,
+    voices: Voices,
+    short_turns: bool,
+}
+
+impl Detector {
+    pub fn open() -> Result<Self, String> {
+        Ok(Self {
+            engine: SpeakerEngine::open()?,
+            voices: Voices::default(),
+            short_turns: short_turns_enabled(),
+        })
+    }
+
+    pub fn identify(&mut self, pcm: &[i16]) -> Result<Option<Profile>, String> {
+        if pcm.len() < minimum_for_policy(self.short_turns) as usize * SAMPLES_PER_MS {
+            return Ok(None);
+        }
+        let experimental_short =
+            self.short_turns && pcm.len() < MIN_UTTERANCE_MS as usize * SAMPLES_PER_MS;
+        let profile = if experimental_short {
+            if self.voices.profiles.is_empty() {
+                return Ok(None);
+            }
+            // A short acknowledgment can match an established voice, but it
+            // must never seed a speaker or pull an established centroid toward
+            // a noisy short sample. Confidence and ambiguity gates are intact.
+            embed(&mut self.engine, pcm)?
+                .and_then(|embedding| self.voices.classify_with_adaptation(embedding, None, false))
+        } else {
+            let fresh_cutoff = match pcm.len() / SAMPLES_PER_MS {
+                0..2_200 => None,
+                2_200..4_000 => Some(0.28),
+                _ => Some(NEW_SPEAKER_THRESHOLD),
+            };
+            embed(&mut self.engine, pcm)?
+                .and_then(|embedding| self.voices.classify(embedding, fresh_cutoff))
+        };
+        // Apply the optional gate after profile creation and centroid updates.
+        Ok(speech_supported_label(profile, || {
+            self.engine.speech_present(pcm)
+        }))
+    }
+}
+
+fn speech_supported_label(
+    profile: Option<Profile>,
+    speech: impl FnOnce() -> Option<bool>,
+) -> Option<Profile> {
+    profile.filter(|_| speech() != Some(false))
+}
+
+pub fn run(queue: Receiver<Command>, events: Sender<Event>, active: Arc<AtomicU64>) {
+    let mut detector: Option<Detector> = None;
+    let mut timeline_engine = None;
+    let mut session = 0;
+    let mut unavailable = false;
+    let mut timeline_profiles = HashMap::<(usize, u8), Profile>::new();
+    let mut timeline_voices = Voices::default();
+    loop {
+        let command = match queue.recv_timeout(Duration::from_millis(500)) {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) if session == active.load(Ordering::Acquire) => continue,
+            Err(RecvTimeoutError::Timeout) => Command::Reset,
+        };
+        let incoming = match &command {
+            Command::Analyze(work) => work.session,
+            Command::Timeline(work) => work.session,
+            Command::Reset => {
+                detector = None;
+                timeline_engine = None;
+                session = 0;
+                unavailable = false;
+                timeline_profiles.clear();
+                timeline_voices = Voices::default();
+                continue;
+            }
+        };
+        if incoming != active.load(Ordering::Acquire) {
+            continue;
+        }
+        if incoming != session {
+            detector = None;
+            timeline_engine = None;
+            session = incoming;
+            unavailable = false;
+            timeline_profiles.clear();
+            timeline_voices = Voices::default();
+        }
+        if let Command::Timeline(work) = command {
+            let result = (|| {
+                if timeline_engine.is_none() {
+                    timeline_engine = Some(SpeakerEngine::open_timeline()?);
+                }
+                let segments = timeline_engine.as_mut().unwrap().timeline(&work)?;
+                let source = work.source.index();
+                let spans = segments
+                    .into_iter()
+                    .filter_map(|(start_ms, end_ms, label)| {
+                        let key = (source, label);
+                        if !timeline_profiles.contains_key(&key)
+                            && timeline_voices.profiles.len() >= 64
+                        {
+                            return None;
+                        }
+                        let profile = timeline_profiles
+                            .entry(key)
+                            .or_insert_with(|| {
+                                let mut profile = timeline_voices.new_profile();
+                                profile.id.insert(0, 't');
+                                timeline_voices.profiles.push((profile.clone(), Vec::new()));
+                                profile
+                            })
+                            .clone();
+                        Some(SpeechSpan {
+                            start_ms: work.lane_offset_ms + start_ms,
+                            end_ms: work.lane_offset_ms + end_ms,
+                            profile,
+                        })
+                    })
+                    .collect();
+                Ok::<Vec<SpeechSpan>, String>(spans)
+            })();
+            if result.is_err() {
+                timeline_engine = None;
+            }
+            if active.load(Ordering::Acquire) == session
+                && events
+                    .send(Event::SpeakerTimeline {
+                        session,
+                        source: work.source,
+                        epoch: work.epoch,
+                        through_ms: work.lane_offset_ms + work.end_ms,
+                        spans: result.ok(),
+                    })
+                    .is_err()
+            {
+                break;
+            }
+            continue;
+        }
+        let Command::Analyze(work) = command else {
+            unreachable!()
+        };
+        if unavailable {
+            continue;
+        }
+        let result = match &mut detector {
+            Some(detector) => detector.identify(&work.pcm),
+            None => Detector::open().and_then(|mut next| {
+                let result = next.identify(&work.pcm);
+                detector = Some(next);
+                result
+            }),
+        };
+        let profile = match result {
+            Ok(profile) => profile,
+            Err(error) => {
+                detector = None;
+                unavailable = true;
+                let _ = events.send(Event::SpeakerUnavailable { session, error });
+                continue;
+            }
+        };
+        if work.session == active.load(Ordering::Acquire)
+            && events
+                .send(Event::Speaker {
+                    session,
+                    id: work.id,
+                    stage: work.stage,
+                    profile,
+                })
+                .is_err()
+        {
+            break;
+        }
+    }
+}
+
+pub(crate) fn dominant_profile(spans: &[SpeechSpan], start: i64, end: i64) -> Option<Profile> {
+    let mut totals = HashMap::<&str, (&Profile, i64)>::new();
+    for span in spans {
+        let covered = span.end_ms.min(end) - span.start_ms.max(start);
+        if covered > 0 {
+            totals
+                .entry(&span.profile.id)
+                .or_insert((&span.profile, 0))
+                .1 += covered;
+        }
+    }
+    let (profile, covered) = totals.values().max_by_key(|(_, covered)| covered)?;
+    let total: i64 = totals.values().map(|(_, covered)| covered).sum();
+    // A short clean answer can have a label. A mixed caption needs a clear
+    // majority and must include enough identified speech to avoid guessing.
+    (*covered >= 240 && *covered * 3 >= end - start && *covered * 5 >= total * 4)
+        .then(|| (*profile).clone())
+}
+
+fn embed(engine: &mut SpeakerEngine, pcm: &[i16]) -> Result<Option<Vec<f32>>, String> {
+    let first = &pcm[..pcm.len().min(PROFILE_WINDOW)];
+    let Some(first) = normalize(engine.embed(first)?) else {
+        return Ok(None);
+    };
+    if pcm.len() < PROFILE_WINDOW * 2 {
+        return Ok(Some(first));
+    }
+    // One caption can cover an uninterrupted handoff. Require both sections
+    // to support the same voice before attaching that caption to a profile.
+    let last = &pcm[pcm.len() - PROFILE_WINDOW..];
+    let Some(last) = normalize(engine.embed(last)?) else {
+        return Ok(None);
+    };
+    if similarity(&first, &last) < MATCH_THRESHOLD {
+        return Ok(None);
+    }
+    Ok(normalize(
+        first.into_iter().zip(last).map(|(a, b)| a + b).collect(),
+    ))
+}
+
+#[derive(Default)]
+struct Voices {
+    profiles: Vec<(Profile, Vec<f32>)>,
+    random: RandomState,
+}
+
+impl Voices {
+    fn classify(&mut self, embedding: Vec<f32>, fresh_cutoff: Option<f32>) -> Option<Profile> {
+        self.classify_with_adaptation(embedding, fresh_cutoff, true)
+    }
+
+    fn classify_with_adaptation(
+        &mut self,
+        embedding: Vec<f32>,
+        fresh_cutoff: Option<f32>,
+        adapt: bool,
+    ) -> Option<Profile> {
+        let mut best = (0, -1.0_f32);
+        let mut next = -1.0_f32;
+        for (index, (_, centroid)) in self.profiles.iter().enumerate() {
+            let score = similarity(centroid, &embedding);
+            if score > best.1 {
+                next = best.1;
+                best = (index, score);
+            } else if score > next {
+                next = score;
+            }
+        }
+        if best.1 >= MATCH_THRESHOLD && best.1 - next >= MIN_MARGIN {
+            let (profile, centroid) = &mut self.profiles[best.0];
+            if adapt {
+                let adapted = centroid
+                    .iter()
+                    .zip(&embedding)
+                    .map(|(previous, new)| previous * 0.85 + new * 0.15)
+                    .collect();
+                if let Some(adapted) = normalize(adapted) {
+                    *centroid = adapted;
+                }
+            }
+            return Some(profile.clone());
+        }
+        if fresh_cutoff.is_none_or(|cutoff| best.1 > cutoff) || self.profiles.len() == MAX_PROFILES
+        {
+            return None;
+        }
+        let profile = self.new_profile();
+        self.profiles.push((profile.clone(), embedding));
+        Some(profile)
+    }
+
+    fn new_profile(&self) -> Profile {
+        const ADJECTIVES: [&str; 16] = [
+            "맑은",
+            "푸른",
+            "은빛",
+            "느긋한",
+            "반짝이는",
+            "차분한",
+            "다정한",
+            "포근한",
+            "부지런한",
+            "산뜻한",
+            "넉넉한",
+            "싱그러운",
+            "온화한",
+            "자유로운",
+            "상냥한",
+            "활기찬",
+        ];
+        const SUBJECTS: [&str; 12] = [
+            "고양이",
+            "여우",
+            "토끼",
+            "곰",
+            "부엉이",
+            "새",
+            "고래",
+            "물고기",
+            "거북이",
+            "나뭇잎",
+            "별",
+            "달",
+        ];
+        let id = self.profiles.len() + 1;
+        let seed = self.random.hash_one(id) as usize;
+        let name_count = ADJECTIVES.len() * SUBJECTS.len();
+        for offset in 0..name_count {
+            let index = (seed % name_count + offset) % name_count;
+            let avatar = index % SUBJECTS.len();
+            let color = ((seed >> 16) + offset / SUBJECTS.len()) % 8;
+            let name = format!(
+                "{} {}",
+                ADJECTIVES[index / SUBJECTS.len()],
+                SUBJECTS[avatar]
+            );
+            if self.profiles.iter().all(|(profile, _)| {
+                profile.name != name
+                    && (profile.avatar as usize != avatar
+                        || (id > SUBJECTS.len() && profile.color as usize != color))
+            }) {
+                return Profile {
+                    id: id.to_string(),
+                    name,
+                    avatar: avatar as u8,
+                    color: color as u8,
+                };
+            }
+        }
+        unreachable!("profile count is smaller than the name pool")
+    }
+}
+
+fn normalize(mut vector: Vec<f32>) -> Option<Vec<f32>> {
+    let length = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
+    if !length.is_finite() || length < 1e-6 {
+        return None;
+    }
+    for value in &mut vector {
+        *value /= length;
+    }
+    Some(vector)
+}
+
+fn similarity(left: &[f32], right: &[f32]) -> f32 {
+    if left.len() != right.len() {
+        return -1.0;
+    }
+    left.iter().zip(right).map(|(a, b)| a * b).sum()
+}
+
+#[cfg(test)]
+#[path = "tests/speakers.rs"]
+mod tests;

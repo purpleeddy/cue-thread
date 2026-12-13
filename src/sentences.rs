@@ -1,0 +1,793 @@
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+const COMPLEMENT_WAIT: Duration = Duration::from_millis(1_800);
+const MAX_COMPLEMENT_GAP_MS: i64 = 1_800;
+const MAX_HISTORY: usize = 128;
+const MAX_PARTS: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub id: u64,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub is_final: bool,
+    pub text: String,
+}
+
+/// Joins a narrowly recognized unfinished phrase to a nearby complement.
+/// This is a bounded grammar heuristic; timestamps alone never authorize a join.
+#[derive(Default)]
+pub struct SentenceAssembler {
+    pending: Option<Sentence>,
+    history: VecDeque<Sentence>,
+}
+
+struct Sentence {
+    id: u64,
+    parts: Vec<Piece>,
+    deadline: Instant,
+    published: Option<(String, bool)>,
+}
+
+impl Sentence {
+    fn text(&self) -> String {
+        let mut text = String::new();
+        for part in &self.parts {
+            if !text.is_empty() {
+                // ASR may put a period on a grammatically unfinished final.
+                if unfinished(&text) {
+                    text = text
+                        .trim_end_matches(['.', '?', '!', ',', ';', ':'])
+                        .to_string();
+                }
+                text.push(' ');
+            }
+            text.push_str(part.text.trim());
+        }
+        text
+    }
+
+    fn end_ms(&self) -> i64 {
+        self.parts.iter().map(|part| part.end_ms).max().unwrap_or(0)
+    }
+
+    fn all_final(&self) -> bool {
+        self.parts.iter().all(|part| part.is_final)
+    }
+
+    fn publish(&mut self, force_final: bool) -> Option<Piece> {
+        let mut text = self.text();
+        let incomplete = unfinished(&text);
+        if incomplete && !force_final {
+            return None;
+        }
+        let is_final = force_final || self.all_final();
+        if is_final && !incomplete {
+            let (body, closing) = sentence_ending(&text);
+            if !body.ends_with(['!', '…']) && direct_question(&text) {
+                text = with_question_mark(&text);
+            } else if !body.ends_with(['.', '?', '!', '…', '？']) {
+                text = format!("{body}.{closing}");
+            }
+        }
+        if self.published.as_ref() == Some(&(text.clone(), is_final)) {
+            return None;
+        }
+        self.published = Some((text.clone(), is_final));
+        Some(Piece {
+            id: self.id,
+            start_ms: self
+                .parts
+                .iter()
+                .map(|part| part.start_ms)
+                .min()
+                .unwrap_or(0),
+            end_ms: self.end_ms(),
+            is_final,
+            text,
+        })
+    }
+
+    fn update(&mut self, piece: Piece, now: Instant) -> bool {
+        let Some(previous) = self.parts.iter_mut().find(|part| part.id == piece.id) else {
+            return false;
+        };
+        if piece.end_ms < previous.end_ms
+            || (previous.is_final && !piece.is_final)
+            || (previous.is_final
+                && piece.end_ms == previous.end_ms
+                && (words(&piece.text) != words(&previous.text)
+                    || (has_question_ending(&previous.text) && !has_question_ending(&piece.text))))
+        {
+            return false;
+        }
+        // A later final can correct only punctuation (notably '.' to '?').
+        let changed = piece.text != previous.text || piece.is_final != previous.is_final;
+        if !changed {
+            previous.end_ms = previous.end_ms.max(piece.end_ms);
+            return false;
+        }
+        *previous = piece;
+        self.deadline = now + COMPLEMENT_WAIT;
+        true
+    }
+
+    fn accepts_complement(&self, next: &Piece, now: Instant) -> bool {
+        let text = self.text();
+        let gap = next.start_ms.saturating_sub(self.end_ms());
+        now < self.deadline
+            && (-200..=MAX_COMPLEMENT_GAP_MS).contains(&gap)
+            && self.parts.len() < MAX_PARTS
+            && text.len() + next.text.len() < 4_096
+            && unfinished(&text)
+            && plausible_complement(&next.text)
+    }
+}
+
+impl SentenceAssembler {
+    pub fn push(&mut self, mut piece: Piece, now: Instant) -> Vec<Piece> {
+        let mut output = Vec::new();
+        if piece.text.trim().is_empty() || piece.start_ms < 0 || piece.end_ms < piece.start_ms {
+            return output;
+        }
+        piece.text = piece.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(expired) = self.flush_due(now) {
+            output.push(expired);
+        }
+
+        // Keep every constituent ID associated with its original outer sentence.
+        // A late partial cannot reopen a final or create a second name-only bubble.
+        if let Some(sentence) = self
+            .history
+            .iter_mut()
+            .find(|sentence| sentence.parts.iter().any(|part| part.id == piece.id))
+        {
+            if piece.is_final
+                && sentence.update(piece, now)
+                && let Some(corrected) = sentence.publish(true)
+            {
+                output.push(corrected);
+            }
+            return output;
+        }
+        if let Some(sentence) = self.pending.as_mut()
+            && sentence.parts.iter().any(|part| part.id == piece.id)
+        {
+            if sentence.update(piece, now) {
+                self.publish_ready(&mut output);
+            }
+            return output;
+        }
+
+        let joins = self
+            .pending
+            .as_ref()
+            .is_some_and(|sentence| sentence.accepts_complement(&piece, now));
+        if !joins && let Some(previous) = self.flush() {
+            output.push(previous);
+        }
+        if joins {
+            let sentence = self.pending.as_mut().unwrap();
+            sentence.parts.push(piece);
+            sentence.deadline = now + COMPLEMENT_WAIT;
+        } else {
+            self.pending = Some(Sentence {
+                id: piece.id,
+                parts: vec![piece],
+                deadline: now + COMPLEMENT_WAIT,
+                published: None,
+            });
+        }
+        self.publish_ready(&mut output);
+        output
+    }
+
+    pub fn flush_due(&mut self, now: Instant) -> Option<Piece> {
+        if self
+            .pending
+            .as_ref()
+            // CPU previews can legitimately be several seconds apart. The
+            // complement timeout must not finalize an in-progress utterance.
+            .is_some_and(|sentence| {
+                now >= sentence.deadline && (cfg!(target_os = "macos") || sentence.all_final())
+            })
+        {
+            self.flush()
+        } else {
+            None
+        }
+    }
+
+    /// Commit any remaining phrase when capture stops, even if its tail is incomplete.
+    pub fn flush(&mut self) -> Option<Piece> {
+        let mut sentence = self.pending.take()?;
+        let output = sentence.publish(true);
+        self.remember(sentence);
+        output
+    }
+
+    fn publish_ready(&mut self, output: &mut Vec<Piece>) {
+        let Some(sentence) = self.pending.as_mut() else {
+            return;
+        };
+        let complete = !unfinished(&sentence.text());
+        if let Some(piece) = sentence.publish(false) {
+            output.push(piece);
+        }
+        if complete && sentence.all_final() {
+            let sentence = self.pending.take().unwrap();
+            self.remember(sentence);
+        }
+    }
+
+    fn remember(&mut self, sentence: Sentence) {
+        self.history.push_back(sentence);
+        if self.history.len() > MAX_HISTORY {
+            self.history.pop_front();
+        }
+    }
+}
+
+fn sentence_ending(text: &str) -> (&str, &str) {
+    let text = text.trim_end();
+    let body = text.trim_end_matches(['"', '\'', '”', '’', '»', ')', ']', '}', '」', '』', '】']);
+    (body, &text[body.len()..])
+}
+
+pub fn has_question_ending(text: &str) -> bool {
+    let (body, _) = sentence_ending(text);
+    body.chars()
+        .rev()
+        .take_while(|ch| matches!(ch, '.' | '?' | '!' | '…' | '？'))
+        .any(|ch| matches!(ch, '?' | '？'))
+}
+
+/// Keep quotes and expressive punctuation while supplying a missing question mark.
+pub fn with_question_mark(text: &str) -> String {
+    if text.trim().is_empty() || has_question_ending(text) {
+        return text.to_string();
+    }
+    let (body, closing) = sentence_ending(text);
+    let body = if !body.ends_with("..")
+        && let Some(last) = body
+            .chars()
+            .next_back()
+            .filter(|ch| matches!(ch, '.' | '。' | '．'))
+    {
+        &body[..body.len() - last.len_utf8()]
+    } else {
+        body
+    };
+    format!("{body}?{closing}")
+}
+
+pub(crate) fn auxiliary(word: &str) -> bool {
+    matches!(
+        word,
+        "am" | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "do"
+            | "does"
+            | "did"
+            | "have"
+            | "has"
+            | "had"
+            | "can"
+            | "could"
+            | "will"
+            | "would"
+            | "shall"
+            | "should"
+            | "may"
+            | "might"
+            | "must"
+            | "cannot"
+            | "isn't"
+            | "aren't"
+            | "wasn't"
+            | "weren't"
+            | "don't"
+            | "doesn't"
+            | "didn't"
+            | "haven't"
+            | "hasn't"
+            | "hadn't"
+            | "can't"
+            | "couldn't"
+            | "won't"
+            | "wouldn't"
+            | "shouldn't"
+            | "mustn't"
+    )
+}
+
+fn question_subject(word: &str) -> bool {
+    matches!(
+        word,
+        "i" | "you"
+            | "he"
+            | "she"
+            | "it"
+            | "we"
+            | "they"
+            | "this"
+            | "that"
+            | "these"
+            | "those"
+            | "there"
+    )
+}
+
+fn question_verb(word: &str) -> bool {
+    (finite_verb(word) && !auxiliary(word))
+        || matches!(
+            word,
+            "happen"
+                | "happens"
+                | "happened"
+                | "know"
+                | "knows"
+                | "want"
+                | "wants"
+                | "need"
+                | "needs"
+                | "mean"
+                | "means"
+                | "help"
+                | "find"
+                | "get"
+                | "take"
+                | "make"
+                | "use"
+                | "see"
+                | "hear"
+                | "tell"
+                | "explain"
+                | "show"
+                | "check"
+                | "send"
+                | "try"
+                | "run"
+                | "finish"
+                | "call"
+                | "approve"
+                | "read"
+                | "write"
+                | "open"
+                | "close"
+                | "cost"
+                | "costs"
+                | "change"
+                | "improve"
+                | "be"
+        )
+}
+
+fn question_predicate(word: &str) -> bool {
+    question_verb(word)
+        || matches!(
+            word,
+            "ready"
+                | "available"
+                | "possible"
+                | "correct"
+                | "sure"
+                | "okay"
+                | "ok"
+                | "better"
+                | "best"
+                | "wrong"
+                | "right"
+                | "different"
+                | "same"
+                | "enough"
+                | "tomorrow"
+                | "today"
+                | "here"
+                | "there"
+        )
+        || word.ends_with("ing")
+}
+
+/// Infer only clear direct English questions, after the utterance is finalized.
+/// Pronoun-first WH clauses and intonation-only questions remain untouched.
+fn direct_question(text: &str) -> bool {
+    if has_question_ending(text) {
+        return true;
+    }
+    let (body, _) = sentence_ending(text);
+    if body.ends_with(['!', '…']) || body.ends_with("..") {
+        return false;
+    }
+    let body = body.trim_end_matches('.');
+    // A recognition window can contain several sentences. Only its final clause
+    // can authorize changing the final punctuation, never an earlier question.
+    let tail = body
+        .rmatch_indices(['.', '?', '!'])
+        .find(|(index, ch)| body[index + ch.len()..].starts_with(char::is_whitespace))
+        .map_or(body, |(index, ch)| &body[index + ch.len()..]);
+    let tokens = words(tail);
+    let Some(last) = tokens.last().map(String::as_str) else {
+        return false;
+    };
+    let wh_object = matches!(
+        tokens.first().map(String::as_str),
+        Some("what" | "who" | "which")
+    );
+    let stranded_complement = wh_object
+        && tokens.len() >= 4
+        && auxiliary(&tokens[1])
+        && question_subject(&tokens[2])
+        && (matches!(last, "do" | "have")
+            || (matches!(
+                last,
+                "to" | "for" | "with" | "about" | "at" | "from" | "of" | "in" | "on"
+            ) && tokens[3..tokens.len() - 1]
+                .iter()
+                .any(|word| question_predicate(word))));
+    if tokens.len() < 2
+        || (needs_complement(tail) && !stranded_complement)
+        || matches!(last, "what" | "where" | "why" | "how" | "not")
+        || (last.len() == 1 && last != "i" && !last.starts_with(|ch: char| ch.is_ascii_digit()))
+        || tokens.iter().any(|word| word.contains(['<', '>', '|']))
+    {
+        return false;
+    }
+    let first = tokens[0].as_str();
+    let second = tokens[1].as_str();
+    // A negative auxiliary plus pronoun is a strong question tag even when ASR
+    // misses its comma. Bare 'right' needs the comma to avoid 'it works right'.
+    if tokens.len() >= 4 {
+        let tag = &tokens[tokens.len() - 2..];
+        if auxiliary(&tag[0])
+            && question_subject(&tag[1])
+            && (tag[0].ends_with("n't") || tail.contains(','))
+        {
+            return true;
+        }
+    }
+    if tokens.len() >= 3 && matches!(last, "right" | "correct") && tail.rsplit_once(',').is_some_and(|(_, tag)| {
+        matches!(words(tag).as_slice(), [word] if matches!(word.as_str(), "right" | "correct"))
+    }) {
+        return true;
+    }
+    if auxiliary(first) {
+        if question_subject(second) {
+            return tokens.len() >= 3;
+        }
+        if second == "not" {
+            return false;
+        }
+        if matches!(
+            first,
+            "am" | "is" | "are" | "was" | "were" | "isn't" | "aren't" | "wasn't" | "weren't"
+        ) {
+            if matches!(
+                second,
+                "the" | "a" | "an" | "my" | "your" | "his" | "her" | "our" | "their"
+            ) {
+                let mut noun = 2;
+                while tokens.get(noun).is_some_and(|word| {
+                    matches!(
+                        word.as_str(),
+                        "new"
+                            | "old"
+                            | "next"
+                            | "other"
+                            | "first"
+                            | "last"
+                            | "big"
+                            | "small"
+                            | "very"
+                    )
+                }) {
+                    noun += 1;
+                }
+                return noun + 1 < tokens.len();
+            }
+            return tokens.iter().skip(2).any(|word| question_predicate(word))
+                || (matches!(tokens.get(2).map(String::as_str), Some("a" | "an"))
+                    && tokens.len() >= 4);
+        }
+        // 'Do the dishes' and 'Have fun' are commands, not inverted questions.
+        // A noun subject needs an identifiable predicate; have-commands remain
+        // ambiguous without a pronoun ('Have the forms printed').
+        return !matches!(first, "have" | "has" | "had")
+            && if matches!(
+                first,
+                "do" | "does" | "did" | "don't" | "doesn't" | "didn't"
+            ) {
+                (matches!(
+                    second,
+                    "the" | "a" | "an" | "my" | "your" | "his" | "her" | "our" | "their"
+                ) && tokens.get(3).is_some_and(|word| question_verb(word)))
+                    || (tail
+                        .split_whitespace()
+                        .nth(1)
+                        .is_some_and(|word| word.starts_with(char::is_uppercase))
+                        && tokens.get(2).is_some_and(|word| question_verb(word)))
+            } else {
+                tokens.iter().skip(2).any(|word| question_verb(word))
+            };
+    }
+    if !matches!(
+        first,
+        "who" | "what" | "which" | "where" | "when" | "why" | "how" | "whose"
+    ) {
+        return false;
+    }
+    // 'What we want ... is ...', 'How you do it ...', and 'What the model is
+    // doing ...' are embedded/free-relative clauses, without question inversion.
+    if question_subject(second)
+        || matches!(
+            second,
+            "a" | "an" | "the" | "my" | "your" | "his" | "her" | "our" | "their"
+        )
+    {
+        return false;
+    }
+    let Some(index) = tokens.iter().take(7).position(|word| auxiliary(word)) else {
+        // WH subject questions have no inversion: 'Who knows the answer'.
+        return matches!(first, "who" | "what")
+            && question_verb(second)
+            && !tokens.iter().skip(2).any(|word| auxiliary(word));
+    };
+    if index == 0
+        || index + 1 == tokens.len()
+        || tokens[1..index]
+            .iter()
+            .any(|word| question_subject(word) || finite_verb(word))
+    {
+        return false;
+    }
+    let after = tokens[index + 1].as_str();
+    if question_subject(after) {
+        return index + 2 < tokens.len()
+            || matches!(tokens[index].as_str(), "am" | "is" | "are" | "was" | "were");
+    }
+    if matches!(
+        after,
+        "a" | "an" | "the" | "my" | "your" | "his" | "her" | "our" | "their"
+    ) {
+        return index + 2 < tokens.len() && !tokens[index + 1..].iter().any(|word| auxiliary(word));
+    }
+    // Subject WH questions such as 'What is happening' / 'Which model is better'.
+    // A later copula instead indicates 'What is needed is ...'.
+    matches!(tokens[index].as_str(), "is" | "are" | "was" | "were")
+        && tokens[index + 1..]
+            .iter()
+            .any(|word| question_predicate(word))
+        && !tokens[index + 1..].iter().any(|word| auxiliary(word))
+}
+
+fn unfinished(text: &str) -> bool {
+    needs_complement(text) && !direct_question(text)
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|word| {
+            word.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '\'')
+                .to_lowercase()
+                .replace('’', "'")
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn needs_complement(text: &str) -> bool {
+    if has_question_ending(text) {
+        return false;
+    }
+    let tokens = words(text);
+    let Some(last) = tokens.last().map(String::as_str) else {
+        return true;
+    };
+    matches!(
+        last,
+        "a" | "an"
+            | "the"
+            | "my"
+            | "your"
+            | "his"
+            | "her"
+            | "our"
+            | "their"
+            | "to"
+            | "of"
+            | "for"
+            | "from"
+            | "with"
+            | "without"
+            | "at"
+            | "in"
+            | "on"
+            | "by"
+            | "into"
+            | "onto"
+            | "about"
+            | "than"
+            | "as"
+            | "between"
+            | "because"
+            | "whose"
+            | "who"
+            | "which"
+            | "that"
+            | "but"
+            | "and"
+            | "or"
+            | "if"
+            | "unless"
+            | "although"
+            | "while"
+            | "when"
+            | "whether"
+            | "am"
+            | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "be"
+            | "been"
+            | "being"
+            | "do"
+            | "does"
+            | "did"
+            | "can"
+            | "could"
+            | "will"
+            | "would"
+            | "shall"
+            | "should"
+            | "may"
+            | "might"
+            | "must"
+            | "have"
+            | "has"
+            | "had"
+    ) || (tokens.len() == 2
+        && last == "name"
+        && matches!(
+            tokens[0].as_str(),
+            "my" | "your" | "his" | "her" | "our" | "their"
+        ))
+}
+
+fn finite_verb(word: &str) -> bool {
+    matches!(
+        word,
+        "am" | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "do"
+            | "does"
+            | "did"
+            | "have"
+            | "has"
+            | "had"
+            | "can"
+            | "could"
+            | "will"
+            | "would"
+            | "should"
+            | "must"
+            | "may"
+            | "might"
+            | "agree"
+            | "know"
+            | "like"
+            | "love"
+            | "want"
+            | "need"
+            | "think"
+            | "feel"
+            | "go"
+            | "goes"
+            | "say"
+            | "says"
+            | "work"
+            | "works"
+            | "live"
+            | "lives"
+            | "start"
+            | "starts"
+            | "end"
+            | "ends"
+            | "arrived"
+            | "left"
+            | "went"
+            | "said"
+            | "seems"
+            | "looks"
+            | "sounds"
+    ) || word.ends_with("n't")
+        || word.ends_with("ed")
+}
+
+fn plausible_complement(text: &str) -> bool {
+    let tokens = words(text);
+    if tokens.is_empty() || tokens.len() > 8 {
+        return false;
+    }
+    let first = tokens[0].as_str();
+    let line = tokens.join(" ");
+    if matches!(
+        line.as_str(),
+        "hello"
+            | "hi"
+            | "thanks"
+            | "thank you"
+            | "good morning"
+            | "good evening"
+            | "good night"
+            | "goodbye"
+            | "yes"
+            | "no"
+            | "okay"
+            | "ok"
+            | "sorry"
+            | "the end"
+    ) || matches!(
+        first,
+        "please"
+            | "stop"
+            | "wait"
+            | "look"
+            | "listen"
+            | "run"
+            | "go"
+            | "i'm"
+            | "you're"
+            | "he's"
+            | "she's"
+            | "it's"
+            | "we're"
+            | "they're"
+            | "that's"
+            | "there's"
+            | "here's"
+            | "i've"
+            | "you've"
+            | "we've"
+            | "they've"
+            | "i'll"
+            | "you'll"
+            | "he'll"
+            | "she'll"
+            | "we'll"
+            | "they'll"
+    ) {
+        return false;
+    }
+    // A pronoun followed by a finite verb starts its own clause, however short.
+    if tokens.windows(2).any(|pair| {
+        matches!(
+            pair[0].as_str(),
+            "i" | "you" | "he" | "she" | "it" | "we" | "they" | "this" | "that" | "there" | "here"
+        ) && finite_verb(&pair[1])
+    }) {
+        return false;
+    }
+    let predicate_start = if matches!(
+        first,
+        "a" | "an" | "the" | "my" | "your" | "his" | "her" | "our" | "their"
+    ) {
+        2
+    } else {
+        1
+    };
+    // "Teresa Smith" is a complement; "Teresa arrived" is a new sentence.
+    !tokens
+        .iter()
+        .skip(predicate_start)
+        .any(|word| finite_verb(word))
+}
+
+#[cfg(test)]
+#[path = "tests/sentences.rs"]
+mod tests;

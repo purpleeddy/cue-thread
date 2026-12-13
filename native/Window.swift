@@ -1,0 +1,348 @@
+import AppKit
+import WebKit
+import AVFoundation
+
+private typealias CueCallback = @convention(c) (UnsafePointer<CChar>?) -> Void
+private var cueWindowController: CueWindowController?
+
+final class CueTitleDragView: NSView {
+    private static let windowButtons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+    private var viewport = NSSize.zero
+    private var headerBottom: CGFloat = 0
+    private var settingsButton = NSRect.zero
+
+    override var isFlipped: Bool { true }
+
+    func update(_ body: Any) {
+        headerBottom = 0
+        guard let layout = body as? [String: CGFloat],
+              let width = layout["width"], let height = layout["height"],
+              let bottom = layout["bottom"], let x = layout["settingsX"],
+              let y = layout["settingsY"], let w = layout["settingsWidth"],
+              let h = layout["settingsHeight"],
+              [width, height, bottom, x, y, w, h].allSatisfy(\.isFinite),
+              width > 0, height > 0, bottom > 0, bottom <= height,
+              x >= 0, y >= 0, w > 0, h > 0 else { return }
+        viewport = NSSize(width: width, height: height)
+        headerBottom = bottom
+        settingsButton = NSRect(x: x, y: y, width: w, height: h)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let window, window.isMovable, !window.styleMask.contains(.fullScreen),
+              abs(viewport.width - bounds.width) <= 1,
+              abs(viewport.height - bounds.height) <= 1 else { return nil }
+        let local = convert(point, from: superview)
+        // Leave the window edge to AppKit for resizing.
+        guard bounds.insetBy(dx: 4, dy: 4).contains(local), local.y < headerBottom,
+              !settingsButton.contains(local) else { return nil }
+        for kind in Self.windowButtons {
+            if let button = window.standardWindowButton(kind), !button.isHidden,
+               button.convert(button.bounds, to: self).contains(local) { return nil }
+        }
+        return self
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private final class CueWindowController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+    private let html: String
+    private let callback: CueCallback
+    private var window: NSWindow?
+    private var webView: WKWebView?
+    private var titleDragView: CueTitleDragView?
+    private let acceptedMessages: Set<String> = [
+        "ready", "start", "stop", "cancel_to_home", "toggle_system", "toggle_microphone",
+        "load_older_captions", "load_newer_captions", "pause_caption_follow", "show_latest_captions",
+        "install_models", "pause_install", "resume_install", "cancel_install", "verify_models",
+        "benchmark_models", "activate_profile", "remove_profile", "analyze_device", "set_theme",
+        "open_permissions", "open_microphone_permissions", "refresh", "retry_system", "retry_microphone",
+        "prepare_session", "open_library", "save_vocabulary", "save_session", "open_session", "reveal_session", "trash_session"
+    ]
+
+    private var theme: String {
+        let value = UserDefaults.standard.string(forKey: "CueThread.theme") ?? "dark"
+        return ["light", "system"].contains(value) ? value : "dark"
+    }
+
+    private func applyTheme(_ value: String) {
+        switch value {
+        case "system": window?.appearance = nil
+        case "light": window?.appearance = NSAppearance(named: .aqua)
+        default: window?.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
+    private func loadInterface() {
+        let source = html.replacingOccurrences(of: #"<html lang="ko" data-theme="dark""#, with: "<html lang=\"ko\" data-theme=\"\(theme)\"")
+        webView?.loadHTMLString(source, baseURL: nil)
+    }
+
+    init(html: String, callback: @escaping CueCallback) {
+        self.html = html
+        self.callback = callback
+        super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.add(self, name: "cue")
+        configuration.userContentController.add(self, name: "cueTitleBar")
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        view.allowsBackForwardNavigationGestures = false
+        view.underPageBackgroundColor = NSColor.windowBackgroundColor
+        view.autoresizingMask = [.width, .height]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 740), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.title = "CueThread"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.minSize = NSSize(width: 520, height: 560)
+        window.isReleasedWhenClosed = false
+        window.backgroundColor = NSColor.windowBackgroundColor
+        window.delegate = self
+        let content = NSView(frame: window.contentView?.bounds ?? .zero)
+        view.frame = content.bounds
+        let titleDragView = CueTitleDragView(frame: content.bounds)
+        titleDragView.autoresizingMask = [.width, .height]
+        content.addSubview(view)
+        content.addSubview(titleDragView)
+        window.contentView = content
+        window.center()
+        window.setFrameAutosaveName("CueThread.MainWindow")
+        self.window = window
+        self.webView = view
+        self.titleDragView = titleDragView
+        makeMenu()
+        applyTheme(theme)
+        loadInterface()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func makeMenu() {
+        let menu = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "CueThread")
+        appMenu.addItem(withTitle: "CueThread에 관하여", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        let settings = NSMenuItem(title: "설정…", action: #selector(openSettings), keyEquivalent: ",")
+        settings.target = self
+        appMenu.addItem(settings)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "CueThread 가리기", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = NSMenuItem(title: "기타 가리기", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(hideOthers)
+        appMenu.addItem(withTitle: "모두 보기", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "CueThread 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        menu.addItem(appItem)
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "편집")
+        editMenu.addItem(withTitle: "복사", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "전체 선택", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        menu.addItem(editItem)
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "윈도우")
+        windowMenu.addItem(withTitle: "최소화", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "확대/축소", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowItem.submenu = windowMenu
+        menu.addItem(windowItem)
+        NSApp.mainMenu = menu
+        NSApp.windowsMenu = windowMenu
+    }
+
+    @objc private func openSettings() {
+        webView?.evaluateJavaScript("document.getElementById('settings-button').click()", completionHandler: nil)
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame else { return }
+        if message.name == "cueTitleBar" {
+            titleDragView?.update(message.body)
+            return
+        }
+        guard message.name == "cue", let payload = message.body as? [String: Any], let type = payload["type"] as? String, acceptedMessages.contains(type) else { return }
+        if type == "ready" || type == "refresh" { updateMicrophoneAccess() }
+        var request: [String: Any] = ["type": type]
+        switch type {
+        case "set_theme":
+            guard let value = payload["theme"] as? String, ["dark", "light", "system"].contains(value) else { return }
+            UserDefaults.standard.set(value, forKey: "CueThread.theme")
+            applyTheme(value)
+            return
+        case "install_models", "pause_install", "resume_install", "cancel_install", "verify_models",
+             "benchmark_models", "activate_profile", "remove_profile":
+            guard let id = payload["id"] as? String,
+                  ["light", "balanced", "accurate", "efficient", "speaker"].contains(id) else { return }
+            request["id"] = id
+        case "open_session", "trash_session":
+            guard let id = payload["id"] as? String, id.utf8.count <= 64 else { return }
+            request["id"] = id
+        case "save_vocabulary":
+            guard let value = payload["vocabulary"] as? [String: Any],
+                  let enabled = value["enabled"] as? Bool,
+                  let terms = value["terms"] as? [[String]], terms.count <= 8,
+                  terms.allSatisfy({ $0.count == 2 && $0.allSatisfy { $0.utf8.count <= 256 } }) else { return }
+            request["vocabulary"] = ["enabled": enabled, "terms": terms] as [String: Any]
+        case "save_session":
+            guard let title = payload["title"] as? String, title.utf8.count <= 640 else { return }
+            request["title"] = title
+        default:
+            break
+        }
+        guard let encoded = try? JSONSerialization.data(withJSONObject: request), let string = String(data: encoded, encoding: .utf8) else { return }
+        string.withCString { callback($0) }
+    }
+
+    // Read-only. The capture lane alone requests access after explicit input selection.
+    private var lastMicrophoneState: String?
+    private func updateMicrophoneAccess() {
+        let status: String
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: status = "authorized"
+        case .denied: status = "denied"
+        case .restricted: status = "restricted"
+        case .notDetermined: status = "undetermined"
+        @unknown default: status = "unknown"
+        }
+        webView?.callAsyncJavaScript("window.cueMicrophoneAccess?.(status);",
+            arguments: ["status": status], in: nil, in: .page, completionHandler: nil)
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        updateMicrophoneAccess()
+    }
+
+    func send(_ json: String) {
+        guard let data = json.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data), let snapshot = object as? [String: Any] else { return }
+        if let inputs = snapshot["inputs"] as? [String: Any],
+           let mic = inputs["microphone"] as? [String: Any],
+           let state = mic["state"] as? String, state != lastMicrophoneState {
+            lastMicrophoneState = state
+            updateMicrophoneAccess()
+        }
+        // Arguments are passed as data, never interpolated into JavaScript source.
+        webView?.callAsyncJavaScript("if (typeof window.cueReceive === 'function') window.cueReceive(snapshot);", arguments: ["snapshot": snapshot], in: nil, in: .page, completionHandler: nil)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if navigationAction.navigationType == .other, navigationAction.request.url?.absoluteString == "about:blank" { decisionHandler(.allow) }
+        else { decisionHandler(.cancel) }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        titleDragView?.update(NSNull())
+        loadInterface()
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Return from AppKit's loop so Rust can stop capture and join its workers.
+        DispatchQueue.main.async {
+            sender.stop(nil)
+            if let wake = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {
+                sender.postEvent(wake, atStart: false)
+            }
+        }
+        return .terminateCancel
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { if !flag { window?.makeKeyAndOrderFront(nil) }; return true }
+
+    func close() {
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "cue")
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: "cueTitleBar")
+        webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
+        window?.delegate = nil
+        window?.close()
+        webView = nil
+        titleDragView = nil
+        window = nil
+    }
+}
+
+@_cdecl("ct_window_run")
+public func ct_window_run(_ html: UnsafePointer<CChar>?, _ callback: @escaping @convention(c) (UnsafePointer<CChar>?) -> Void) {
+    guard let html else { return }
+    precondition(Thread.isMainThread, "ct_window_run must run on the main thread")
+    let application = NSApplication.shared
+    application.setActivationPolicy(.regular)
+    let controller = CueWindowController(html: String(cString: html), callback: callback)
+    cueWindowController = controller
+    application.delegate = controller
+    application.run()
+    application.delegate = nil
+    controller.close()
+    cueWindowController = nil
+}
+
+@_cdecl("ct_window_send")
+public func ct_window_send(_ json: UnsafePointer<CChar>?) {
+    guard let json else { return }
+    let copy = String(cString: json)
+    DispatchQueue.main.async { cueWindowController?.send(copy) }
+}
+
+@_cdecl("ct_open_audio_settings")
+public func ct_open_audio_settings() {
+    DispatchQueue.main.async {
+        let candidates = ["x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]
+        for candidate in candidates {
+            if let url = URL(string: candidate), NSWorkspace.shared.open(url) { break }
+        }
+    }
+}
+
+@_cdecl("ct_open_microphone_settings")
+public func ct_open_microphone_settings() {
+    DispatchQueue.main.async {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+@_cdecl("ct_session_timestamp")
+public func ct_session_timestamp(_ epochMs: UInt64, _ output: UnsafeMutablePointer<CChar>?, _ capacity: Int) -> Int {
+    guard let output else { return 0 }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+    let bytes = Array(formatter.string(from: Date(timeIntervalSince1970: Double(epochMs) / 1000)).utf8)
+    guard bytes.count == 19, capacity >= bytes.count else { return 0 }
+    for (index, byte) in bytes.enumerated() { output[index] = CChar(bitPattern: byte) }
+    return bytes.count
+}
+
+@_cdecl("ct_reveal_record")
+public func ct_reveal_record(_ path: UnsafePointer<CChar>?) {
+    guard let path else { return }
+    let url = URL(fileURLWithPath: String(cString: path), isDirectory: true)
+    DispatchQueue.main.async { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+}
+
+@_cdecl("ct_trash_record")
+public func ct_trash_record(_ path: UnsafePointer<CChar>?) -> Int32 {
+    guard let path else { return 0 }
+    let url = URL(fileURLWithPath: String(cString: path), isDirectory: true)
+    do {
+        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        return 1
+    } catch {
+        return 0
+    }
+}

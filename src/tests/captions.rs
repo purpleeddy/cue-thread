@@ -1,0 +1,1229 @@
+use super::*;
+
+#[test]
+fn a_live_caption_gets_a_provisional_profile_without_replacing_its_input() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    for source in InputSource::ALL {
+        captions.ingest_from(
+            source,
+            source.index() as u64 + 1,
+            0,
+            4_000,
+            false,
+            "The train will leave from",
+            Vec::new(),
+            false,
+            now,
+        );
+    }
+    let profile = Profile {
+        id: "one".into(),
+        name: "첫 화자".into(),
+        avatar: 0,
+        color: 0,
+    };
+    let spans = [crate::speakers::SpeechSpan {
+        start_ms: 100,
+        end_ms: 1_300,
+        profile,
+    }];
+    captions.apply_speaker_timeline(InputSource::System, 0, 0, 1_300, &spans);
+    assert_eq!(
+        captions.entries[0]
+            .speaker
+            .as_ref()
+            .map(|profile| profile.id.as_str()),
+        Some("one")
+    );
+    assert!(captions.entries[1].speaker.is_none());
+}
+
+#[test]
+fn a_burst_of_confirmed_utterances_keeps_every_translation() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    let count = MAX_PENDING * 3;
+    for index in 0..count {
+        let start = index as i64 * 600;
+        captions.ingest(
+            index as u64 + 1,
+            start,
+            start + 500,
+            true,
+            &format!("We confirmed a different case numbered {index}."),
+            Vec::new(),
+            false,
+            now,
+        );
+    }
+    for index in 0..count {
+        let work = captions
+            .next_translation(now + Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(work.id, index as u64 + 1);
+        assert!(captions.translated(&work, Ok(format!("사례 {index}를 확인했습니다."))));
+    }
+    assert!(
+        captions
+            .next_translation(now + Duration::from_secs(1))
+            .is_none()
+    );
+    assert_eq!(captions.translation_omitted, 0);
+}
+
+#[test]
+fn an_idle_translation_queue_resumes_for_new_delayed_and_retried_work() {
+    let now = Instant::now();
+    let mut captions = Captions::default();
+    assert!(captions.next_translation(now).is_none());
+    assert!(captions.translation_queue_empty);
+
+    let english = "Where is the file?";
+    captions.ingest(1, 0, 2_000, false, english, vec![], false, now);
+    let ready = now + PREVIEW_INTERVAL;
+    assert!(captions.next_translation(now).is_none());
+    assert!(
+        captions
+            .next_translation_with_previews(ready, false, false)
+            .is_none()
+    );
+    let preview = captions.next_translation(ready).unwrap();
+    captions.ingest(1, 0, 2_000, true, english, vec![], false, ready);
+    assert!(captions.next_translation(ready).is_none());
+    assert!(captions.translation_queue_empty);
+
+    assert!(captions.translated(&preview, Err("일시적인 오류".into())));
+    let final_work = captions.next_translation(ready).unwrap();
+    assert!(final_work.is_final);
+    assert!(captions.translated(&final_work, Err("일시적인 오류".into())));
+    assert!(captions.next_translation(ready).is_none());
+    assert!(captions.translation_queue_empty);
+    captions.retry_failed_translations();
+    assert!(captions.next_translation(ready).unwrap().is_final);
+}
+
+#[test]
+fn speaker_backfill_requires_earlier_confirmed_matches() {
+    let source = InputSource::System;
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    let profile = |id: &str| Profile {
+        id: id.into(),
+        name: id.into(),
+        avatar: 0,
+        color: 0,
+    };
+    let mut spans = Vec::new();
+    for id in 1..=6 {
+        let start = (id as i64 - 1) * 3_000;
+        let end = start + 1_600;
+        captions.ingest_from(
+            source,
+            id,
+            start,
+            end,
+            true,
+            "A complete sentence.",
+            Vec::new(),
+            false,
+            now,
+        );
+        captions.queue_speaker(id, Stage::Final, || true);
+        if id != 4 {
+            let direct = match id {
+                2 | 3 => Some(profile("first")),
+                5 => Some(profile("other")),
+                _ => None,
+            };
+            assert!(captions.speaker_identified(id, Stage::Final, direct));
+        }
+        spans.push(crate::speakers::SpeechSpan {
+            start_ms: start,
+            end_ms: end,
+            profile: profile("track"),
+        });
+    }
+    captions.fill_missing_speakers(source, 0, 20_000, &spans);
+    assert!(captions.entries[3].speaker.is_none());
+    assert!(captions.speaker_identified(4, Stage::Final, None));
+    captions.fill_missing_speakers(source, 0, 20_000, &spans);
+    let labels: Vec<_> = captions
+        .entries
+        .iter()
+        .map(|entry| entry.speaker.as_ref().map(|profile| profile.id.as_str()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            None,
+            Some("first"),
+            Some("first"),
+            Some("first"),
+            Some("other"),
+            None
+        ]
+    );
+    assert!(captions.entries[3].speaker_filled);
+}
+
+#[test]
+fn capture_backlog_defers_previews_without_discarding_them() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        1,
+        0,
+        800,
+        false,
+        "The blue train is ready, and",
+        Vec::new(),
+        false,
+        now,
+    );
+    captions.ingest(
+        2,
+        1_000,
+        2_000,
+        true,
+        "The guard closed the gate.",
+        Vec::new(),
+        false,
+        now,
+    );
+    let time = now + Duration::from_secs(1);
+    let final_work = captions
+        .next_translation_with_previews(time, false, false)
+        .unwrap();
+    assert_eq!(final_work.id, 2);
+    assert!(
+        captions
+            .next_translation_with_previews(time, false, false)
+            .is_none()
+    );
+    assert_eq!(
+        captions
+            .next_translation_with_previews(time, true, false)
+            .unwrap()
+            .id,
+        1
+    );
+}
+
+#[test]
+fn a_fluent_translation_with_a_changed_quantity_requires_review() {
+    let english = "Show the 8 cards.";
+    assert!(translation_review(english, "카드 7장을 보여 주세요.").is_some());
+}
+
+#[test]
+fn older_history_keeps_its_anchor_while_live_captions_arrive() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    for id in 1..=360 {
+        captions.ingest(
+            id,
+            id as i64 * 1000,
+            id as i64 * 1000 + 700,
+            true,
+            "A spoken sentence.",
+            vec![],
+            false,
+            now,
+        );
+    }
+    let (latest, meta) = captions.history_page();
+    assert_eq!(latest.first().unwrap().id, "241");
+    assert_eq!(meta.older_count, 240);
+    for _ in 0..4 {
+        captions.navigate(HistoryAction::Older);
+    }
+    let (older, meta) = captions.history_page();
+    assert_eq!(older.first().unwrap().id, "1");
+    assert_eq!(meta.newer_count, 240);
+    captions.ingest(
+        361,
+        361_000,
+        361_700,
+        true,
+        "A spoken sentence.",
+        vec![],
+        false,
+        now,
+    );
+    let (older, meta) = captions.history_page();
+    assert_eq!(older.last().unwrap().id, "120");
+    assert_eq!(meta.newer_count, 241);
+    captions.navigate(HistoryAction::Newer);
+    assert_eq!(captions.history_page().0.last().unwrap().id, "180");
+    captions.navigate(HistoryAction::Latest);
+    assert_eq!(captions.history_page().0.last().unwrap().id, "361");
+    assert_eq!(captions.history_page().1.evicted, 0);
+}
+
+#[test]
+fn history_pages_match_time_order_for_interleaved_inputs() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    for id in 1..=320 {
+        let source = if id % 2 == 0 {
+            InputSource::Microphone
+        } else {
+            InputSource::System
+        };
+        let at = ((id * 79) % 160) as i64 * 1000;
+        captions.ingest_from(
+            source,
+            id,
+            at,
+            at + 750,
+            true,
+            "A complete statement.",
+            Vec::new(),
+            false,
+            now,
+        );
+    }
+    for action in [
+        HistoryAction::Latest,
+        HistoryAction::Pause,
+        HistoryAction::Older,
+        HistoryAction::Older,
+        HistoryAction::Newer,
+    ] {
+        captions.navigate(action);
+        let all = captions.ordered();
+        let end = captions.page_end(&all);
+        let start = end.saturating_sub(HISTORY_PAGE);
+        let expected: Vec<_> = all[start..end]
+            .iter()
+            .map(|caption| caption.id.to_string())
+            .collect();
+        let (actual, summary) = captions.history_page();
+        assert_eq!(
+            actual.into_iter().map(|row| row.id).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            (summary.older_count, summary.newer_count),
+            (start, all.len() - end)
+        );
+    }
+}
+
+// These are synthetic state-machine events using the reported screenshot words.
+// The screenshot gives a 00:24 label, not an ASR event log or reference audio.
+const STORY: &str = "This is the story of a young woman who married an older man for security, but unexpectedly found true love";
+
+#[test]
+fn late_preview_cannot_label_a_caption_when_the_final_job_was_skipped() {
+    let mut captions = Captions::default();
+    captions.ingest(1, 0, 4000, false, STORY, vec![], false, Instant::now());
+    captions.queue_speaker(1, Stage::Preview, || true);
+    let profile = Profile {
+        id: "1".into(),
+        name: "푸른 고양이".into(),
+        avatar: 0,
+        color: 1,
+    };
+    assert!(captions.speaker_identified(1, Stage::Preview, Some(profile.clone())));
+    captions.queue_speaker(1, Stage::Final, || false);
+    assert!(captions.views()[0].speaker.is_none());
+    assert!(!captions.speaker_identified(1, Stage::Preview, Some(profile)));
+}
+
+#[test]
+fn live_translation_selects_two_turns_from_six_candidates() {
+    let now = Instant::now();
+    let mut captions = Captions::default();
+    let dialogue = [
+        "This one is outside the six turn window.",
+        "I plugged in the keyboard.",
+        "Okay.",
+        "One moment.",
+        "The computer is ready.",
+        "I see.",
+        "All right.",
+        "The mouse is missing.",
+    ];
+    for (i, text) in dialogue.iter().enumerate() {
+        let start = i as i64 * 1500;
+        captions.ingest(
+            i as u64 + 1,
+            start,
+            start + 1200,
+            true,
+            text,
+            vec![],
+            false,
+            now,
+        );
+    }
+    let last = std::iter::from_fn(|| captions.next_translation(now))
+        .find(|w| w.text == dialogue[7])
+        .unwrap();
+    assert_eq!(last.context.len(), 6);
+    let selected = crate::translation_context(&last.text, &last.context, true, "");
+    assert_eq!(
+        selected
+            .iter()
+            .map(|x| x.english.as_str())
+            .collect::<Vec<_>>(),
+        [dialogue[1], dialogue[4]]
+    );
+}
+
+#[test]
+fn captions_keep_overlapping_inputs_and_translation_contexts_separate() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    let mut add = |source, id, start, end, is_final, text| {
+        captions.ingest_from(source, id, start, end, is_final, text, vec![], false, now);
+    };
+    add(
+        InputSource::System,
+        1,
+        0,
+        2300,
+        false,
+        "It was a wonderful feeling",
+    );
+    add(InputSource::Microphone, 2, 2000, 2300, true, "feeling.");
+    add(
+        InputSource::System,
+        1,
+        0,
+        2300,
+        true,
+        "It was a wonderful feeling.",
+    );
+    add(
+        InputSource::System,
+        4,
+        2400,
+        3600,
+        true,
+        "The discussion starts now.",
+    );
+    let views = captions.views();
+    assert_eq!(views.len(), 3);
+    assert_eq!(views[0].english, "It was a wonderful feeling.");
+    assert_eq!(views[1].english, "feeling.");
+    assert_eq!(views[1].source, InputSource::Microphone);
+    let first = captions.next_translation(now).unwrap();
+    assert_eq!(first.id, 1);
+    let next = captions.next_translation(now).unwrap();
+    assert_eq!(next.id, 4);
+    assert_eq!(next.context.len(), 1);
+    assert_eq!(next.context[0].english, "It was a wonderful feeling.");
+}
+
+#[test]
+fn replay_screenshot_words_offer_a_clause_before_the_utterance_finishes() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(24, 24_000, 24_300, true, "feeling.", vec![], false, now);
+    captions.ingest(25, 24_400, 30_000, false, STORY, vec![], false, now);
+    let fragment = captions
+        .next_translation(now + Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(fragment.text, "feeling.");
+    captions.translated(&fragment, Ok("느낌.".into()));
+    let clause = captions
+        .next_translation(now + Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(
+        clause.text,
+        "This is the story of a young woman who married an older man for security,"
+    );
+    assert_eq!(captions.views().len(), 2);
+}
+
+#[test]
+fn replay_growing_prefix_survives_repeated_model_round_trips() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    for (step, text) in [
+        "This is the story of a young woman",
+        "This is the story of a young woman who married",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        captions.ingest(
+            25,
+            24_400,
+            26_000 + step as i64 * 500,
+            false,
+            text,
+            vec![],
+            false,
+            now,
+        );
+    }
+    let first = captions
+        .next_translation(now + Duration::from_secs(1))
+        .unwrap();
+    captions.translated(&first, Ok("이것은 한 젊은 여성의 이야기입니다.".into()));
+    captions.ingest(
+        25,
+        24_400,
+        27_500,
+        false,
+        "This is the story of a young woman who married an older man",
+        vec![],
+        false,
+        now,
+    );
+    let second = captions
+        .next_translation(now + Duration::from_secs(2))
+        .unwrap();
+    captions.ingest(25, 24_400, 30_000, false, STORY, vec![], false, now);
+    assert!(captions.translated(
+        &second,
+        Ok("이것은 결혼한 한 젊은 여성의 이야기입니다.".into())
+    ));
+    assert_eq!(
+        captions.views()[0].korean,
+        "이것은 결혼한 한 젊은 여성의 이야기입니다."
+    );
+}
+
+#[test]
+fn replay_matching_final_suffix_preserves_the_same_utterances_prefix() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        24,
+        22_000,
+        24_300,
+        false,
+        "It was a wonderful feeling",
+        vec![],
+        false,
+        now,
+    );
+    captions.ingest(24, 24_000, 24_300, true, "feeling.", vec![], false, now);
+    assert_eq!(captions.views().len(), 1);
+    assert_eq!(captions.views()[0].english, "It was a wonderful feeling.");
+    assert!(captions.views()[0].reason.is_empty());
+}
+
+#[test]
+fn isolated_fragment_has_a_bounded_wait_and_an_actionable_failure() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(24, 24_000, 24_300, true, "feeling.", vec![], false, now);
+    assert!(
+        captions
+            .next_translation(now + FRAGMENT_GRACE - Duration::from_millis(1))
+            .is_none()
+    );
+    let work = captions.next_translation(now + FRAGMENT_GRACE).unwrap();
+    captions.translated(&work, Err("영한 언어팩이 필요합니다.".into()));
+    let view = &captions.views()[0];
+    assert_eq!(view.english, "feeling.");
+    assert!(view.korean.is_empty());
+    assert!(view.reason.contains("영한 언어팩"));
+    assert!(view.status == CaptionStatus::Untranslated);
+    assert!(
+        captions
+            .next_translation(now + Duration::from_secs(30))
+            .is_none()
+    );
+    captions.retry_failed_translations();
+    let retry = captions
+        .next_translation(now + Duration::from_secs(30))
+        .unwrap();
+    captions.translated(&retry, Ok("느낌.".into()));
+    assert_eq!(captions.views()[0].korean, "느낌.");
+    assert!(captions.views()[0].reason.is_empty());
+}
+
+#[test]
+fn final_suffix_requires_matching_characters_and_overlapping_audio() {
+    for (start, end, fragment) in [(2400, 2700, "feeling."), (2000, 2300, "nothing.")] {
+        let mut captions = Captions::default();
+        let now = Instant::now();
+        captions.ingest(
+            1,
+            0,
+            2300,
+            false,
+            "It was a wonderful feeling",
+            vec![],
+            false,
+            now,
+        );
+        captions.ingest(2, start, end, true, fragment, vec![], false, now);
+        assert_eq!(captions.views().len(), 2);
+        assert_eq!(captions.views()[0].english, "It was a wonderful feeling");
+        assert_eq!(captions.views()[1].english, fragment);
+    }
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        1,
+        0,
+        2300,
+        false,
+        "It was a wonderful feeling",
+        vec![],
+        false,
+        now,
+    );
+    captions.ingest(2, 2000, 2300, true, "feeling.", vec![], false, now);
+    assert_eq!(captions.views().len(), 1);
+    assert_eq!(captions.views()[0].english, "It was a wonderful feeling.");
+    // A later full-range final independently confirms the retained prefix.
+    captions.ingest(
+        2,
+        0,
+        2300,
+        true,
+        "It was a wonderful feeling.",
+        vec![],
+        false,
+        now,
+    );
+    assert!(captions.views()[0].reason.is_empty());
+}
+
+#[test]
+fn a_longer_translation_cannot_regress_to_an_older_prefix() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        1,
+        0,
+        2000,
+        false,
+        "The story begins here, as we listen",
+        vec![],
+        false,
+        now,
+    );
+    let first = captions.next_translation(now + PREVIEW_INTERVAL).unwrap();
+    captions.translated(&first, Ok("이야기는 여기서 시작합니다.".into()));
+    captions.ingest(
+        1,
+        0,
+        3000,
+        true,
+        "The story begins here, as we listen closely.",
+        vec![],
+        false,
+        now,
+    );
+    let full = captions
+        .next_translation(now + Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(full.revision, first.revision);
+    assert!(captions.source_has_work(&first));
+    captions.translated(
+        &full,
+        Ok("우리가 귀를 기울이며 이야기가 여기서 시작됩니다.".into()),
+    );
+    assert!(!captions.source_has_work(&first));
+    assert!(!captions.translated(&first, Ok("늦은 짧은 결과".into())));
+    let mut padded_prefix = first.clone();
+    padded_prefix.text.push_str(&"!".repeat(full.text.len()));
+    assert!(!captions.source_has_work(&padded_prefix));
+    assert!(!captions.translated(&padded_prefix, Ok("문장부호가 긴 짧은 결과".into())));
+    assert_eq!(
+        captions.views()[0].korean,
+        "우리가 귀를 기울이며 이야기가 여기서 시작됩니다."
+    );
+}
+
+#[test]
+fn a_risky_stable_clause_is_checked_while_the_utterance_grows() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        1,
+        0,
+        1800,
+        false,
+        "Set the limit to 15, and keep watching",
+        vec![],
+        true,
+        now,
+    );
+    let (check, _, _) = captions.next_check().unwrap();
+    assert_eq!(check.text, "Set the limit to 15,");
+    captions.ingest(
+        1,
+        0,
+        2600,
+        false,
+        "Set the limit to 15, and keep watching for changes",
+        vec![],
+        true,
+        now,
+    );
+    assert!(captions.checked(&check, Ok("Set the limit to 15, and keep watching".into())));
+    assert_eq!(
+        captions.views()[0].english,
+        "Set the limit to 15, and keep watching for changes"
+    );
+    let (next, _, _) = captions.next_check().unwrap();
+    captions.ingest(
+        1,
+        0,
+        2800,
+        true,
+        "Set the limit to 50, and keep watching for changes.",
+        vec![],
+        true,
+        now,
+    );
+    assert!(!captions.checked(&next, Ok("Set the limit to 15, and keep watching".into())));
+    let (corrected, _, _) = captions.next_check().unwrap();
+    assert!(corrected.text.contains("50"));
+}
+
+#[test]
+fn prefix_growth_does_not_hide_a_translation_backend_failure() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        1,
+        0,
+        1000,
+        false,
+        "The story starts here, and continues",
+        vec![],
+        false,
+        now,
+    );
+    let work = captions.next_translation(now + PREVIEW_INTERVAL).unwrap();
+    captions.translated(&work, Err("번역 서비스 연결 실패".into()));
+    captions.ingest(
+        1,
+        0,
+        2000,
+        false,
+        "The story starts here, and continues with a young woman",
+        vec![],
+        false,
+        now,
+    );
+    assert!(captions.views()[0].reason.contains("연결 실패"));
+    assert!(
+        captions
+            .next_translation(now + Duration::from_secs(2))
+            .is_none()
+    );
+    captions.retry_failed_translations();
+    assert!(
+        captions
+            .next_translation(now + Duration::from_secs(2))
+            .is_some()
+    );
+}
+
+#[test]
+fn stale_translation_cannot_replace_a_newer_final() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        4,
+        100,
+        1300,
+        false,
+        "Set the limit to 15.",
+        vec![],
+        true,
+        now,
+    );
+    let preview = captions
+        .next_translation(now + Duration::from_secs(1))
+        .unwrap();
+    captions.ingest(
+        4,
+        100,
+        1900,
+        true,
+        "Set the limit to 50.",
+        vec![],
+        true,
+        now,
+    );
+    assert!(!captions.translated(&preview, Ok("한도를 15로 설정하세요.".into())));
+    let final_work = captions.next_translation(now).unwrap();
+    assert!(captions.translated(&final_work, Ok("한도를 50으로 설정하세요.".into())));
+    let (check, _, _) = captions.next_check().unwrap();
+    assert!(captions.checked(&check, Ok("Set the limit to 15.".into())));
+    assert!(captions.views()[0].status == CaptionStatus::Uncertain);
+    assert_eq!(captions.views()[0].korean, "한도를 50으로 설정하세요.");
+}
+
+#[test]
+fn sign_and_decimal_disagreements_are_visible() {
+    assert_eq!(important_numbers("−15, +1,000.25%."), ["-15", "+1000.25"]);
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(1, 0, 800, true, "It was −15.", vec![], false, now);
+    let work = captions.next_translation(now).unwrap();
+    captions.translated(&work, Ok("15였습니다.".into()));
+    assert!(captions.views()[0].status == CaptionStatus::Uncertain);
+}
+
+#[test]
+fn final_caption_retries_a_failed_draft_once_in_either_order() {
+    for arrives_after_final in [false, true] {
+        for failure in [
+            Err("일시적인 연결 실패".into()),
+            Ok("상한을 50으로 두세요.".into()),
+        ] {
+            let mut captions = Captions::default();
+            let now = Instant::now();
+            let english = "Keep the limit at 15.";
+            captions.ingest(1, 0, 1900, false, english, vec![], false, now);
+            let ready = now + PREVIEW_INTERVAL;
+            let draft = captions.next_translation(ready).unwrap();
+            assert!(!draft.is_final);
+            if arrives_after_final {
+                captions.ingest(1, 0, 2050, true, english, vec![], false, ready);
+            }
+            assert!(captions.translated(&draft, failure));
+            if !arrives_after_final {
+                captions.ingest(1, 0, 2050, true, english, vec![], false, ready);
+            }
+            let final_work = captions.next_translation(ready).unwrap();
+            assert!(final_work.is_final);
+            assert_eq!(final_work.text, draft.text);
+            assert!(captions.translated(&final_work, Ok("상한을 15로 두세요.".into())));
+            assert!(captions.views()[0].status == CaptionStatus::Final);
+            assert_eq!(
+                captions
+                    .evaluation_snapshot()
+                    .next()
+                    .unwrap()
+                    .translation_was_final,
+                Some(true)
+            );
+            assert!(
+                captions
+                    .next_translation(ready + Duration::from_secs(3))
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_reused_draft_gains_the_final_question_mark_without_another_call() {
+    for arrives_after_final in [false, true] {
+        let mut captions = Captions::default();
+        let now = Instant::now();
+        let english = "Where is the file?";
+        captions.ingest(1, 0, 1900, false, english, vec![], false, now);
+        let ready = now + PREVIEW_INTERVAL;
+        let draft = captions.next_translation(ready).unwrap();
+        if arrives_after_final {
+            captions.ingest(1, 0, 2050, true, english, vec![], false, ready);
+        }
+        assert!(captions.translated(&draft, Ok("파일이 어디에 있나요.".into())));
+        if !arrives_after_final {
+            captions.ingest(1, 0, 2050, true, english, vec![], false, ready);
+        }
+        assert_eq!(captions.views()[0].korean, "파일이 어디에 있나요?");
+        assert_eq!(
+            captions
+                .evaluation_snapshot()
+                .next()
+                .unwrap()
+                .translation_was_final,
+            Some(false)
+        );
+        assert!(
+            captions
+                .next_translation(ready + Duration::from_secs(3))
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn preview_coalescing_preserves_first_translation_and_bounds_small_updates() {
+    for finalizes in [false, true] {
+        let mut captions = Captions::default();
+        let now = Instant::now();
+        let first_ready = now + PREVIEW_INTERVAL;
+        captions.ingest(
+            1,
+            0,
+            1200,
+            false,
+            "Moving quickly matters here.",
+            vec![],
+            false,
+            now,
+        );
+        let first = captions
+            .next_translation_with_previews(first_ready, true, true)
+            .unwrap();
+        captions.translated(&first, Ok("여기서는 빨리 움직이는 것이 중요해요.".into()));
+        let next_ready = first_ready + PREVIEW_INTERVAL;
+        let next = "Moving quickly matters here. This helps,";
+        captions.ingest(1, 0, 1800, false, next, vec![], false, next_ready);
+        assert!(
+            captions
+                .next_translation_with_previews(next_ready, true, true)
+                .is_none()
+        );
+        assert_eq!(
+            captions.views()[0].korean,
+            "여기서는 빨리 움직이는 것이 중요해요."
+        );
+        let later = if finalizes {
+            captions.ingest(1, 0, 1850, true, next, vec![], false, next_ready);
+            next_ready
+        } else {
+            next_ready + PREVIEW_INTERVAL
+        };
+        let work = captions
+            .next_translation_with_previews(later, true, true)
+            .unwrap();
+        assert_eq!(work.text, next);
+        assert_eq!(work.is_final, finalizes);
+    }
+}
+
+#[test]
+fn asr_corrections_keep_korean_through_failed_replacements_and_retries() {
+    for failure in [Err("연결 실패".into()), Ok("  ".into())] {
+        let mut captions = Captions::default();
+        let now = Instant::now();
+        captions.ingest(1, 0, 1500, true, "Set the limit to 15.", vec![], false, now);
+        let first = captions.next_translation(now).unwrap();
+        assert!(captions.translated(&first, Ok("한도를 15로 설정하세요.".into())));
+        captions.ingest(1, 0, 1500, true, "Set the limit to 50.", vec![], false, now);
+        assert_eq!(captions.views()[0].korean, "한도를 15로 설정하세요.");
+        assert_eq!(captions.entries[0].translated_source, first.text);
+        assert!(!captions.views()[0].revised);
+        assert!(captions.views()[0].status == CaptionStatus::Translating);
+        assert!(!captions.translated(&first, Ok("오래된 결과".into())));
+
+        let replacement = captions.next_translation(now).unwrap();
+        assert_eq!(replacement.text.len(), first.text.len());
+        assert!(captions.translated(&replacement, failure));
+        assert_eq!(captions.views()[0].korean, "한도를 15로 설정하세요.");
+        assert_eq!(captions.entries[0].translated_source, first.text);
+        assert!(captions.views()[0].status == CaptionStatus::Untranslated);
+
+        captions.retry_failed_translations();
+        assert_eq!(captions.views()[0].korean, "한도를 15로 설정하세요.");
+        assert_eq!(captions.entries[0].translated_source, first.text);
+        assert!(!captions.views()[0].revised);
+        let retry = captions.next_translation(now).unwrap();
+        assert!(!captions.translated(&replacement, Ok("늦게 온 교체 결과".into())));
+        assert!(captions.translated(&retry, Ok("한도를 50으로 설정하세요.".into())));
+        assert_eq!(captions.views()[0].korean, "한도를 50으로 설정하세요.");
+        assert_eq!(captions.entries[0].translated_source, retry.text);
+        assert!(captions.views()[0].status == CaptionStatus::Final);
+        assert!(captions.views()[0].revised);
+    }
+}
+
+#[test]
+fn a_corrected_shorter_prefix_can_replace_an_obsolete_longer_translation() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        1,
+        0,
+        2000,
+        false,
+        "The young woman married the older man, and felt secure",
+        vec![],
+        false,
+        now,
+    );
+    let first = captions.next_translation(now + PREVIEW_INTERVAL).unwrap();
+    captions.translated(
+        &first,
+        Ok("젊은 여성은 나이 든 남성과 결혼했습니다.".into()),
+    );
+    captions.ingest(
+        1,
+        0,
+        2500,
+        false,
+        "The young woman chose another path, and felt hopeful",
+        vec![],
+        false,
+        now,
+    );
+    assert_eq!(
+        captions.views()[0].korean,
+        "젊은 여성은 나이 든 남성과 결혼했습니다."
+    );
+    assert_eq!(captions.entries[0].translated_source, first.text);
+    assert!(!captions.views()[0].revised);
+    let replacement = captions
+        .next_translation(now + PREVIEW_INTERVAL * 2)
+        .unwrap();
+    assert!(replacement.text.split_whitespace().count() < first.text.split_whitespace().count());
+    assert!(captions.source_has_work(&replacement));
+    assert!(captions.translated(
+        &replacement,
+        Ok("젊은 여성은 다른 길을 선택했습니다.".into())
+    ));
+    assert!(!captions.translated(&first, Ok("늦은 이전 결과".into())));
+    assert_eq!(
+        captions.views()[0].korean,
+        "젊은 여성은 다른 길을 선택했습니다."
+    );
+    assert!(captions.views()[0].revised);
+}
+
+#[test]
+fn discarded_shorter_preview_releases_a_restored_final_translation() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    let first = "We will review the full configuration, and then we can continue.";
+    let shorter = "We will review the full configuration.";
+    let restored = "We will review the full configuration, and then we can continue, if needed.";
+    let korean = "전체 설정을 검토한 뒤 계속하겠습니다.";
+    captions.ingest(1, 0, 2000, false, first, vec![], false, now);
+    let initial = captions.next_translation(now + PREVIEW_INTERVAL).unwrap();
+    assert!(captions.translated(&initial, Ok(korean.into())));
+
+    captions.ingest(1, 0, 2200, false, shorter, vec![], false, now);
+    let preview = captions
+        .next_translation(now + PREVIEW_INTERVAL * 2)
+        .unwrap();
+    assert_eq!(preview.text, shorter);
+    assert!(captions.source_has_work(&preview));
+    captions.ingest(1, 0, 2500, true, restored, vec![], false, now);
+    assert!(!captions.source_has_work(&preview));
+    assert!(!captions.translated(&preview, Ok("전체 설정을 검토하겠습니다.".into())));
+    assert_eq!(captions.views()[0].korean, korean);
+
+    let final_work = captions
+        .next_translation(now + PREVIEW_INTERVAL * 3)
+        .unwrap();
+    assert_eq!(final_work.text, restored);
+    assert!(captions.translated(
+        &final_work,
+        Ok("전체 설정을 검토한 뒤 필요하면 계속하겠습니다.".into())
+    ));
+    assert_eq!(captions.evaluation_pending().0, 0);
+}
+
+#[test]
+fn prefix_matching_preserves_signed_values_and_unicode_case() {
+    let first = "Send ($20), to Kim at 3.5.";
+    let next = "send $20 to kim at 3.5 now";
+    assert!(source_prefix(first, next));
+    assert!(!source_prefix(first, "send $21 to kim at 3.5 now"));
+    assert!(!source_prefix("Use -20", "use 20"));
+    assert_eq!(stable_prefix(first, next), "send $20 to kim at 3.5");
+    assert_eq!(stable_prefix("say ΟΣ next", "SAY  ΟΣ\tbefore"), "SAY ΟΣ");
+}
+
+#[test]
+fn canonical_source_corrections_do_not_block_a_shorter_spelling() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        1,
+        0,
+        1500,
+        true,
+        "We can start today!!!",
+        vec![],
+        false,
+        now,
+    );
+    let first = captions.next_translation(now).unwrap();
+    captions.translated(&first, Ok("오늘 시작할 수 있습니다.".into()));
+    captions.ingest(1, 0, 1500, true, "We can start today.", vec![], false, now);
+    assert_eq!(captions.views()[0].korean, "오늘 시작할 수 있습니다.");
+    assert!(!captions.views()[0].revised);
+    assert!(captions.views()[0].status == CaptionStatus::Translating);
+    assert!(!captions.source_has_work(&first));
+    let replacement = captions.next_translation(now).unwrap();
+    assert!(replacement.text.len() < first.text.len());
+    assert!(captions.source_has_work(&replacement));
+    assert!(captions.translated(&replacement, Ok("  오늘 시작할 수 있습니다.  ".into())));
+    assert_eq!(captions.entries[0].translated_source, replacement.text);
+    assert!(!captions.views()[0].revised);
+    assert!(captions.views()[0].status == CaptionStatus::Final);
+    assert!(!captions.translated(&first, Ok("늦게 도착한 이전 표기의 결과".into())));
+    assert_eq!(captions.views()[0].korean, "오늘 시작할 수 있습니다.");
+}
+
+#[test]
+fn retrying_the_same_source_preserves_korean_and_reports_repeated_failure() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(1, 0, 1500, true, "It was 15.", vec![], true, now);
+    let first = captions.next_translation(now).unwrap();
+    let (check, _, _) = captions.next_check().unwrap();
+    captions.translated(&first, Ok("50이었습니다.".into()));
+    assert!(captions.views()[0].status == CaptionStatus::Uncertain);
+    captions.retry_failed_translations();
+    assert_eq!(captions.views()[0].korean, "50이었습니다.");
+    assert_eq!(captions.entries[0].translated_source, first.text);
+    assert!(captions.views()[0].status == CaptionStatus::Checking);
+    assert!(!captions.checked(&check, Ok("It was 15.".into())));
+    let (check, _, _) = captions.next_check().unwrap();
+    assert!(captions.checked(&check, Ok("It was 15.".into())));
+    assert!(captions.views()[0].status == CaptionStatus::Translating);
+    let retry = captions.next_translation(now).unwrap();
+    assert_eq!(retry.text, first.text);
+    assert!(captions.translated(&retry, Err("연결 실패".into())));
+    assert_eq!(captions.views()[0].korean, "50이었습니다.");
+    assert_eq!(captions.entries[0].translated_source, first.text);
+    assert!(captions.views()[0].status == CaptionStatus::Untranslated);
+    assert!(captions.views()[0].reason.contains("연결 실패"));
+
+    captions.retry_failed_translations();
+    let retry = captions.next_translation(now).unwrap();
+    assert!(captions.translated(&retry, Ok("15였습니다.".into())));
+    assert_eq!(captions.views()[0].korean, "15였습니다.");
+    assert!(captions.views()[0].status == CaptionStatus::Final);
+    assert!(captions.views()[0].revised);
+}
+
+#[test]
+fn unresolved_echo_keeps_prior_korean_and_requires_an_explicit_retry() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        1,
+        0,
+        1500,
+        true,
+        "Inspect every box before dispatch.",
+        vec![],
+        false,
+        now,
+    );
+    let first = captions.next_translation(now).unwrap();
+    captions.translated(&first, Ok("발송 전에 모든 상자를 검사하세요.".into()));
+    let expanded = "Inspect every box before dispatch tomorrow.";
+    captions.ingest(1, 0, 2000, true, expanded, vec![], false, now);
+    let next = captions.next_translation(now).unwrap();
+    assert!(captions.translated(&next, Err(CONTEXT_ECHO_REVIEW.into())));
+    assert_eq!(
+        captions.views()[0].korean,
+        "발송 전에 모든 상자를 검사하세요."
+    );
+    assert!(captions.views()[0].status == CaptionStatus::Uncertain);
+    assert!(
+        captions
+            .next_translation(now + Duration::from_secs(30))
+            .is_none()
+    );
+    captions.ingest(1, 0, 2000, true, expanded, vec![], false, now);
+    assert!(
+        captions
+            .next_translation(now + Duration::from_secs(30))
+            .is_none()
+    );
+    captions.retry_failed_translations();
+    let retry = captions
+        .next_translation(now + Duration::from_secs(30))
+        .unwrap();
+    assert!(retry.revision > next.revision);
+    captions.translated(&retry, Ok("내일 발송 전에 모든 상자를 검사하세요.".into()));
+    assert!(captions.views()[0].status == CaptionStatus::Final);
+}
+
+#[test]
+fn stale_echo_preview_failure_does_not_block_a_newer_preview_or_final() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        1,
+        0,
+        1500,
+        false,
+        "Moving quickly matters here.",
+        vec![],
+        false,
+        now,
+    );
+    let first = captions.next_translation(now + PREVIEW_INTERVAL).unwrap();
+    let expanded = "Moving quickly matters here. A wider source is available.";
+    captions.ingest(1, 0, 2200, false, expanded, vec![], false, now);
+    captions.translated(&first, Err(CONTEXT_ECHO_REVIEW.into()));
+    let next = captions
+        .next_translation(now + Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(next.text, expanded);
+    captions.translated(&next, Err(CONTEXT_ECHO_REVIEW.into()));
+    assert!(
+        captions
+            .next_translation(now + Duration::from_secs(4))
+            .is_none()
+    );
+    let newer = "Moving quickly matters here. A wider source is available. More detail follows.";
+    captions.ingest(1, 0, 2400, false, newer, vec![], false, now);
+    let growing = captions
+        .next_translation(now + Duration::from_secs(4))
+        .unwrap();
+    assert_eq!(growing.text, newer);
+    captions.translated(&growing, Err(CONTEXT_ECHO_REVIEW.into()));
+    captions.ingest(1, 0, 2600, true, newer, vec![], false, now);
+    let final_work = captions
+        .next_translation(now + Duration::from_secs(4))
+        .unwrap();
+    assert!(final_work.is_final);
+    captions.translated(
+        &final_work,
+        Ok("여기서는 빠르게 움직이는 것이 중요합니다. 더 넓은 원문을 사용할 수 있습니다.".into()),
+    );
+    assert!(captions.views()[0].status == CaptionStatus::Final);
+}
+
+#[test]
+fn stopping_a_pending_same_source_retry_does_not_mark_old_korean_final() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(1, 0, 1500, true, "It was 15.", vec![], false, now);
+    let first = captions.next_translation(now).unwrap();
+    captions.translated(&first, Ok("50이었습니다.".into()));
+    captions.retry_failed_translations();
+    assert!(captions.views()[0].status == CaptionStatus::Translating);
+    captions.stop();
+    assert_eq!(captions.views()[0].korean, "50이었습니다.");
+    assert_eq!(captions.entries[0].translated_source, first.text);
+    assert!(captions.views()[0].status == CaptionStatus::Untranslated);
+}
+
+#[test]
+fn consensus_can_correct_the_original_and_queue_retranslation() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    captions.ingest(
+        8,
+        0,
+        1750,
+        true,
+        "It was 15.",
+        vec!["It was 50.".into()],
+        true,
+        now,
+    );
+    let first = captions.next_translation(now).unwrap();
+    assert!(captions.translated(&first, Ok("15였습니다.".into())));
+    let (check, _, _) = captions.next_check().unwrap();
+    assert!(captions.checked(&check, Ok("It was 50.".into())));
+    assert_eq!(captions.views()[0].english, "It was 50.");
+    assert_eq!(captions.views()[0].korean, "15였습니다.");
+    assert_eq!(captions.entries[0].translated_source, first.text);
+    assert!(!captions.views()[0].revised);
+    assert!(captions.views()[0].status == CaptionStatus::Translating);
+    let replacement = captions.next_translation(now).unwrap();
+    assert_eq!(replacement.text, "It was 50.");
+    assert!(!captions.translated(&first, Ok("늦은 이전 결과".into())));
+    assert!(captions.translated(&replacement, Ok("50이었습니다.".into())));
+    assert_eq!(captions.views()[0].korean, "50이었습니다.");
+    assert!(captions.views()[0].revised);
+}

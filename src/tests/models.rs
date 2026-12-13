@@ -1,0 +1,289 @@
+use super::*;
+
+#[test]
+fn asr_context_modes_match_synthetic_benchmark() {
+    let recent = [
+        "We asked Mira about Blue Vale.".into(),
+        "Please call Mira again.".into(),
+    ];
+    let terms = [
+        ("Blue Vale".into(), "블루 베일".into()),
+        ("Red Pine".into(), "".into()),
+    ];
+    for (mode, expected) in [
+        ("A", ""),
+        ("B", "Please call Mira again."),
+        (
+            "C",
+            "We asked Mira about Blue Vale. Please call Mira again.",
+        ),
+        ("D", "Mira"),
+        ("E", "Blue Vale"),
+        ("F", "Please call Mira again. Blue Vale, Mira"),
+        ("G", "Blue Vale, Red Pine"),
+        ("invalid", ""),
+    ] {
+        assert_eq!(asr_context(mode, &recent, &terms), expected);
+    }
+    let sensitive = [
+        "My ID is 123.".into(),
+        "Contact a@b.com".into(),
+        "Visit example.org".into(),
+    ];
+    for mode in ["B", "C", "D", "E", "F"] {
+        assert_eq!(asr_context(mode, &sensitive, &terms), "");
+    }
+    assert_eq!(asr_context("D", &["Use Mira Mira".into()], &terms), "");
+    let mut expired = recent.to_vec();
+    expired.extend(vec!["Next.".into(); 6]);
+    assert_eq!(asr_context("F", &expired, &terms), "Next.");
+    let many: Vec<_> = (0..9).map(|n| (format!("Z{n}"), String::new())).collect();
+    assert_eq!(asr_context("G", &[], &many).split(", ").count(), 8);
+    let long: Vec<_> = many
+        .iter()
+        .map(|(k, _)| (k.repeat(30), String::new()))
+        .collect();
+    assert_eq!(asr_context("G", &[], &long).len(), 122);
+}
+
+#[test]
+fn vocabulary_replaces_user_entries_and_keeps_asr_only_terms_out_of_translation() {
+    let mut models = Models::new();
+    assert!(!models.asr_glossary);
+    models.glossary = vec![
+        ("Rust".into(), "기존".into()),
+        ("RTC".into(), "통신".into()),
+    ];
+    models.set_user_terms(&[
+        ("Rust".into(), "러스트".into()),
+        ("HTTP/3".into(), "".into()),
+    ]);
+    assert_eq!(models.merged_terms(false), models.glossary);
+    models.set_asr_glossary(true);
+    let child = models.worker_models();
+    assert!(child.asr_glossary);
+    assert_eq!(child.user_terms, models.user_terms);
+    assert_eq!(
+        asr_context("G", &[], &models.merged_terms(false)),
+        "Rust, HTTP/3, RTC"
+    );
+    assert_eq!(
+        matching_terms(&models.merged_terms(true), "Rust HTTP/3 RTC"),
+        [("Rust", "러스트"), ("RTC", "통신")]
+    );
+    models.set_user_terms(&[]);
+    assert_eq!(models.merged_terms(true), models.glossary);
+}
+
+#[test]
+fn glossary_only_supplies_matching_complete_terms() {
+    let dictionary = [
+        ("shared library".into(), "공유 라이브러리".into()),
+        ("library".into(), "라이브러리".into()),
+        ("RASP".into(), "런타임 애플리케이션 자가 보호".into()),
+    ];
+    assert_eq!(
+        matching_terms(&dictionary, "A Shared Library uses RASP."),
+        [
+            ("shared library", "공유 라이브러리"),
+            ("RASP", "런타임 애플리케이션 자가 보호"),
+        ]
+    );
+    assert!(matching_terms(&dictionary, "The noisy rasp blocks the sublibrary.").is_empty());
+}
+
+fn fake(script: &str) -> Command {
+    let mut command = local_command(&runtime_python());
+    command.args(["-I", "-u", "-c", script]);
+    command
+}
+
+#[test]
+fn stdio_preserves_unicode_quotes_and_request_ids() {
+    let command = fake(
+        "import sys,json\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin:\n r=json.loads(line); print(json.dumps({'id':r['id'],'text':r['text']}),flush=True)",
+    );
+    let mut worker = Worker::spawn(command, None).unwrap();
+    let input = "조건 ‘unless’와 $(touch /tmp/not-a-command), \"한글\"";
+    assert_eq!(
+        worker
+            .request(
+                7,
+                json!({"id":7,"text":input}),
+                Duration::from_secs(2),
+                None
+            )
+            .unwrap(),
+        input
+    );
+    assert_eq!(
+        worker
+            .request(
+                8,
+                json!({"id":8,"text":"다음"}),
+                Duration::from_secs(2),
+                None
+            )
+            .unwrap(),
+        "다음"
+    );
+}
+
+#[test]
+fn streaming_protocol_allows_empty_partials_and_checks_finish_flags() {
+    let command = fake(
+        "import sys,json\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin:\n r=json.loads(line); print(json.dumps({'id':r['id'],'text':'','stable_text':'','is_final':r['finish']}),flush=True)",
+    );
+    let mut worker = Worker::spawn(command, None).unwrap();
+    let result = worker
+        .rpc(
+            1,
+            json!({"id":1,"op":"stream_append","finish":false}),
+            Duration::from_secs(2),
+            None,
+        )
+        .unwrap();
+    let partial = parse_stream_result(&result, false).unwrap();
+    assert!(partial.text.is_empty());
+    assert!(!partial.is_final);
+    assert!(response_text(&result, false).is_err());
+    let result = worker
+        .rpc(
+            2,
+            json!({"id":2,"op":"stream_append","finish":true}),
+            Duration::from_secs(2),
+            None,
+        )
+        .unwrap();
+    assert!(parse_stream_result(&result, true).unwrap().is_final);
+    assert!(parse_stream_result(&result, false).is_err());
+    let revised = parse_stream_result(
+        &json!({"text":"new text", "stable_text":"old", "is_final":false}),
+        false,
+    )
+    .unwrap();
+    assert!(revised.stable_text.is_empty());
+}
+
+#[test]
+fn a_loaded_worker_handles_requests_without_reading_the_installation() {
+    let command = fake(
+        "import sys,json\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin:\n r=json.loads(line); print(json.dumps({'id':r['id'],'text':r['op']}),flush=True)",
+    );
+    let mut models = Models {
+        root: Err("설치를 사용할 수 없습니다.".into()),
+        qwen: Some(Worker::spawn(command, None).unwrap()),
+        ..Models::new()
+    };
+    assert!(models.stream_discard_for(1).is_ok());
+    models.stop();
+    assert!(models.stream_start_for(1).is_err());
+}
+
+#[test]
+fn separate_workers_reuse_a_probed_release_until_the_manifest_changes() {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("cuethread-probe-{}-{suffix}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let manifest = root.join("active.json");
+    let file = File::create(&manifest).unwrap();
+    let stamp = file.metadata().unwrap().modified().unwrap();
+    let app_models = Models {
+        root: Ok(root.clone()),
+        capabilities: Arc::new(Mutex::new(CapabilityCache {
+            stamp: Some(stamp),
+            probed: Some((
+                Installation {
+                    release: root.join("release"),
+                    python: root.join("python"),
+                    paths: None,
+                },
+                (true, true),
+            )),
+        })),
+        ..Models::new()
+    };
+    let recognition = app_models.worker_models();
+    let translation = app_models.worker_models();
+    assert_eq!(recognition.capabilities(), (true, true));
+    assert_eq!(translation.capabilities(), (true, true));
+
+    file.set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(3)))
+        .unwrap();
+    assert_eq!(app_models.capabilities(), (false, false));
+    assert_eq!(recognition.capabilities(), (false, false));
+    assert_eq!(translation.capabilities(), (false, false));
+    fs::remove_file(manifest).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn timeout_is_bounded_and_stale_id_is_rejected() {
+    let command = fake(
+        "import sys,json,time\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin: time.sleep(10)",
+    );
+    let mut worker = Worker::spawn(command, None).unwrap();
+    let started = Instant::now();
+    assert!(
+        worker
+            .request(1, json!({"id":1}), Duration::from_millis(80), None)
+            .is_err()
+    );
+    drop(worker);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let command = fake(
+        "import sys,json\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin: print(json.dumps({'id':999,'text':'stale'}),flush=True)",
+    );
+    let mut worker = Worker::spawn(command, None).unwrap();
+    assert!(
+        worker
+            .request(1, json!({"id":1}), Duration::from_secs(2), None)
+            .is_err()
+    );
+}
+
+#[test]
+fn generation_change_cancels_cold_load_and_decoding() {
+    for cold_load in [true, false] {
+        let generation = Arc::new(AtomicU64::new(5));
+        let cancellation = Cancellation {
+            generation: generation.clone(),
+            expected: 5,
+        };
+        let mut decoding_worker = (!cold_load).then(|| {
+                let command = fake(
+                    "import sys,json,time\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin: time.sleep(30)",
+                );
+                Worker::spawn(command, Some(&cancellation)).unwrap()
+            });
+        // Schedule the cancellation after readiness for the decoding case.
+        // Slow process creation must not accidentally exercise cold loading twice.
+        let started = Instant::now();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            generation.store(6, Ordering::Release);
+        });
+        if let Some(mut worker) = decoding_worker.take() {
+            assert!(
+                worker
+                    .request(
+                        1,
+                        json!({"id":1}),
+                        Duration::from_secs(30),
+                        Some(&cancellation)
+                    )
+                    .is_err()
+            );
+            drop(worker);
+        } else {
+            assert!(
+                Worker::spawn(fake("import time; time.sleep(30)"), Some(&cancellation)).is_err()
+            );
+        }
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+}

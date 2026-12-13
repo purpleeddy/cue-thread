@@ -1,0 +1,157 @@
+use std::{
+    ffi::{CStr, CString, c_char},
+    path::Path,
+    sync::{OnceLock, mpsc::Sender},
+};
+
+use crate::{Event, Request, live::InputSource};
+
+type UiCallback = extern "C" fn(*const c_char);
+type AudioCallback = extern "C" fn(u64, u32, u64, *const c_char);
+
+unsafe extern "C" {
+    fn ct_window_run(html: *const c_char, callback: UiCallback);
+    fn ct_window_send(json: *const c_char);
+    fn ct_open_audio_settings();
+    fn ct_open_microphone_settings();
+    fn ct_session_timestamp(epoch_ms: u64, buffer: *mut u8, capacity: usize) -> isize;
+    fn ct_reveal_record(path: *const c_char);
+    fn ct_trash_record(path: *const c_char) -> i32;
+    fn ct_audio_start(session: u64, source: u32, epoch: u64, callback: AudioCallback);
+    fn ct_audio_stop(session: u64, source: u32, epoch: u64);
+    fn ct_audio_freeze(session: u64, source: u32, epoch: u64) -> i64;
+    fn ct_audio_pcm(
+        session: u64,
+        source: u32,
+        epoch: u64,
+        start_ms: i64,
+        end_ms: i64,
+        output: *mut i16,
+        capacity: usize,
+    ) -> isize;
+}
+
+static EVENTS: OnceLock<Sender<Event>> = OnceLock::new();
+
+pub fn run(events: Sender<Event>) {
+    EVENTS
+        .set(events)
+        .expect("The native window only runs once");
+    let html = crate::interface();
+    let html = CString::new(html).expect("The bundled page is text");
+    // AppKit's event loop must run on the main thread.
+    unsafe { ct_window_run(html.as_ptr(), ui_event) };
+}
+
+pub fn show(json: String) {
+    if let Ok(json) = CString::new(json) {
+        // The native adapter copies the string before dispatching to AppKit.
+        unsafe { ct_window_send(json.as_ptr()) };
+    }
+}
+
+pub fn start_audio(session: u64, source: InputSource, epoch: u64) {
+    if crate::eval_replay::start_audio(session, source, epoch) {
+        return;
+    }
+    unsafe { ct_audio_start(session, source.index() as u32, epoch, audio_event) };
+}
+
+pub fn stop_audio(session: u64, source: InputSource, epoch: u64) {
+    if crate::eval_replay::is_active() {
+        return;
+    }
+    unsafe { ct_audio_stop(session, source.index() as u32, epoch) };
+}
+
+pub fn freeze_audio(session: u64, source: InputSource, epoch: u64) -> i64 {
+    if crate::eval_replay::is_active() || cfg!(test) {
+        return 0;
+    }
+    unsafe { ct_audio_freeze(session, source.index() as u32, epoch) }
+}
+
+pub fn read_audio(
+    session: u64,
+    source: InputSource,
+    epoch: u64,
+    start_ms: i64,
+    end_ms: i64,
+) -> Vec<i16> {
+    if let Some(pcm) = crate::eval_replay::read_audio(session, source, epoch, start_ms, end_ms) {
+        return pcm;
+    }
+    let count = end_ms.saturating_sub(start_ms).clamp(0, 20_000) as usize * 16;
+    let mut samples = vec![0_i16; count];
+    let read = unsafe {
+        ct_audio_pcm(
+            session,
+            source.index() as u32,
+            epoch,
+            start_ms,
+            end_ms,
+            samples.as_mut_ptr(),
+            count,
+        )
+    };
+    samples.truncate((read.max(0) as usize).min(count));
+    samples
+}
+
+pub fn open_permissions() {
+    unsafe { ct_open_audio_settings() };
+}
+
+pub fn open_microphone_permissions() {
+    unsafe { ct_open_microphone_settings() };
+}
+
+pub fn session_timestamp(epoch_ms: u64) -> Option<String> {
+    let mut stamp = [0_u8; 19];
+    let written = unsafe { ct_session_timestamp(epoch_ms, stamp.as_mut_ptr(), stamp.len()) };
+    (written == stamp.len() as isize && stamp.is_ascii())
+        .then(|| String::from_utf8(stamp.to_vec()).expect("The timestamp is ASCII"))
+}
+
+pub fn reveal_record(path: &Path) {
+    if let Ok(path) = CString::new(path.as_os_str().as_encoded_bytes()) {
+        unsafe { ct_reveal_record(path.as_ptr()) };
+    }
+}
+
+pub fn trash_record(path: &Path) -> bool {
+    CString::new(path.as_os_str().as_encoded_bytes())
+        .is_ok_and(|path| unsafe { ct_trash_record(path.as_ptr()) == 1 })
+}
+
+fn message(pointer: *const c_char) -> String {
+    if pointer.is_null() {
+        return String::new();
+    }
+    // Each native callback keeps its NUL-terminated string alive for this call.
+    unsafe { CStr::from_ptr(pointer) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+extern "C" fn ui_event(pointer: *const c_char) {
+    if let Some(events) = EVENTS.get()
+        && let Ok(request) = serde_json::from_str::<Request>(&message(pointer))
+    {
+        let _ = events.send(Event::Ui(request));
+    }
+}
+
+extern "C" fn audio_event(session: u64, source: u32, epoch: u64, pointer: *const c_char) {
+    if let Some(events) = EVENTS.get()
+        && let Some(source) = InputSource::from_raw(source)
+        && let Ok(event) = serde_json::from_str(&message(pointer))
+    {
+        let _ = events.send(Event::Audio {
+            session,
+            source,
+            epoch,
+            event,
+        });
+    }
+}

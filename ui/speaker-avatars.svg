@@ -1,0 +1,520 @@
+<svg aria-hidden="true" focusable="false" style="position:absolute" xmlns="http://www.w3.org/2000/svg" id="speaker-avatars" width="0" height="0">
+  <!-- Clay by DiceBear (CC0 1.0). Static, curated with Clay preset palettes.
+       https://www.dicebear.com/styles/clay/
+       https://creativecommons.org/publicdomain/zero/1.0/ -->
+  <defs>
+    <g id="clay-0-top-ears-434061bf">
+      <path d="M10 30v-8C5.5 17 4 9 8.5 5.5c3.5-2.7 8 .1 8 5 0 4.5-2.5 9-4.5 11.5v8zm24 0v-8c-2-2.5-4.5-7-4.5-11.5 0-4.9 4.5-7.7 8-5C42 9 40.5 17 36 22v8z" fill="#83b0a4" />
+      <path d="M10 30v-8C5.5 17 4 9 8.5 5.5c3.5-2.7 8 .1 8 5 0 4.5-2.5 9-4.5 11.5v8zm24 0v-8c-2-2.5-4.5-7-4.5-11.5 0-4.9 4.5-7.7 8-5C42 9 40.5 17 36 22v8z" fill="#44403c" opacity=".15" />
+    </g>
+    <g id="clay-0-eyes-happy-434061bf">
+      <path d="M4.4 12a5.6 5.6 0 0 1 11.2 0m10.8 0a5.6 5.6 0 1 1 11.2 0" stroke="#44403c" stroke-width="2.4" stroke-linecap="round" />
+    </g>
+    <g id="clay-0-mouth-smileBig-434061bf">
+      <path d="M3 2.5c0 1.591 1.054 3.117 2.929 4.243C7.804 7.868 10.348 8.5 13 8.5s5.196-.632 7.071-1.757S23 4.09 23 2.5" stroke="#44403c" stroke-width="2.5" stroke-linecap="round" />
+    </g>
+    <mask id="clay-0-bodyPear-a">
+      <path d="M26 92c-4-7.5-5.5-16-2.5-23.5s6-13 7-20c1-10 7.5-18 19-18.5 11-.5 17.5 7 19 16.5 1 8 4 14 7.5 22 3.5 7.5 2 16-2 23.5-9.5 1.6-38.5 1.6-48 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-0-body-pear-434061bf">
+      <use transform="translate(27.5 14.5)" href="#clay-0-top-ears-434061bf" data-dicebear-component="top" />
+      <ellipse cx="51" cy="92.8" rx="29" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M26 92c-4-7.5-5.5-16-2.5-23.5s6-13 7-20c1-10 7.5-18 19-18.5 11-.5 17.5 7 19 16.5 1 8 4 14 7.5 22 3.5 7.5 2 16-2 23.5-9.5 1.6-38.5 1.6-48 0" fill="#83b0a4" />
+      <g mask="url(#clay-0-bodyPear-a)">
+        <path d="M26 92c-4-7.5-5.5-16-2.5-23.5s6-13 7-20c1-10 7.5-18 19-18.5 11-.5 17.5 7 19 16.5 1 8 4 14 7.5 22 3.5 7.5 2 16-2 23.5-9.5 1.6-38.5 1.6-48 0m2.8 3.2c-4-7.5-5.5-16-2.5-23.5s6-13 7-20c1-10 7.5-18 19-18.5 11-.5 17.5 7 19 16.5 1 8 4 14 7.5 22 3.5 7.5 2 16-2 23.5-9.5 1.6-38.5 1.6-48 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M26 92c-4-7.5-5.5-16-2.5-23.5s6-13 7-20c1-10 7.5-18 19-18.5 11-.5 17.5 7 19 16.5 1 8 4 14 7.5 22 3.5 7.5 2 16-2 23.5-9.5 1.6-38.5 1.6-48 0m-2.8-3.2c-4-7.5-5.5-16-2.5-23.5s6-13 7-20c1-10 7.5-18 19-18.5 11-.5 17.5 7 19 16.5 1 8 4 14 7.5 22 3.5 7.5 2 16-2 23.5-9.5 1.6-38.5 1.6-48 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+      </g>
+      <use transform="translate(29 41)" href="#clay-0-eyes-happy-434061bf" data-dicebear-component="eyes" />
+      <use transform="translate(37 60)" href="#clay-0-mouth-smileBig-434061bf" data-dicebear-component="mouth" />
+    </g>
+    <clipPath id="clay-0-clip-434061bf">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-0" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Cool. pear · ears · happy · smileBig. -->
+      <g clip-path="url(#clay-0-clip-434061bf)">
+        <rect width="100" height="100" fill="#e2f5e9" />
+        <use href="#clay-0-body-pear-434061bf" data-dicebear-component="body" />
+      </g>
+    </symbol>
+    <g id="clay-1-top-antenna-44406352">
+      <path d="M15 30v-8c-1-6-2-10-4.5-13.5M29 30v-8c1-6 2-10 4.5-13.5" stroke="#86a5c3" stroke-width="2.5" stroke-linecap="round" />
+      <path d="M15 30v-8c-1-6-2-10-4.5-13.5M29 30v-8c1-6 2-10 4.5-13.5" stroke="#44403c" stroke-width="2.5" stroke-linecap="round" opacity=".15" />
+      <path d="M10 10.1a3.6 3.6 0 0 0 0-7.2 3.6 3.6 0 0 0 0 7.2m24-.5a3.1 3.1 0 0 0 0-6.2 3.1 3.1 0 0 0 0 6.2" fill="#63819e" />
+    </g>
+    <g id="clay-1-eyes-big-44406352">
+      <circle cx="10.5" cy="11.2" r="8.4" fill="#44403c" opacity=".15" />
+      <circle cx="10" cy="10.2" r="8.4" fill="#ffffff" />
+      <g>
+        <circle cx="10" cy="13" r="3.5" fill="#44403c" />
+        <circle cx="8.8" cy="11.6" r=".8" fill="#ffffff" opacity=".7" />
+      </g>
+      <circle cx="32.5" cy="10.8" r="7.8" fill="#44403c" opacity=".15" />
+      <circle cx="32" cy="9.8" r="7.8" fill="#ffffff" />
+      <g>
+        <circle cx="32" cy="12.4" r="3.3" fill="#44403c" />
+        <circle cx="30.8" cy="11.1" r=".8" fill="#ffffff" opacity=".7" />
+      </g>
+    </g>
+    <mask id="clay-1-mouthO-a">
+      <ellipse cx="13" cy="6" rx="3.8" ry="4.4" fill="#ffffff" />
+    </mask>
+    <g id="clay-1-mouth-o-44406352">
+      <ellipse cx="13" cy="6" rx="3.8" ry="4.4" fill="#44403c" />
+      <g mask="url(#clay-1-mouthO-a)">
+        <path d="M9.4 7.4a3.9 3.9 0 0 0 7.2 0" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" opacity=".3" />
+      </g>
+    </g>
+    <mask id="clay-1-bodyEgg-a">
+      <path d="M30 92c-5-9-7-20-5-32 2-14 8-27 19-32q6-2.7 12 0c11 5 17 18 19 32 2 12 0 23-5 32-8 1.5-32 1.5-40 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-1-body-egg-44406352">
+      <use transform="translate(28 12)" href="#clay-1-top-antenna-44406352" data-dicebear-component="top" />
+      <ellipse cx="50" cy="92.8" rx="26" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M30 92c-5-9-7-20-5-32 2-14 8-27 19-32q6-2.7 12 0c11 5 17 18 19 32 2 12 0 23-5 32-8 1.5-32 1.5-40 0" fill="#86a5c3" />
+      <g mask="url(#clay-1-bodyEgg-a)">
+        <path d="M30 92c-5-9-7-20-5-32 2-14 8-27 19-32q6-2.7 12 0c11 5 17 18 19 32 2 12 0 23-5 32-8 1.5-32 1.5-40 0m2.8 3.2c-5-9-7-20-5-32 2-14 8-27 19-32q6-2.7 12 0c11 5 17 18 19 32 2 12 0 23-5 32-8 1.5-32 1.5-40 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M30 92c-5-9-7-20-5-32 2-14 8-27 19-32q6-2.7 12 0c11 5 17 18 19 32 2 12 0 23-5 32-8 1.5-32 1.5-40 0m-2.8-3.2c-5-9-7-20-5-32 2-14 8-27 19-32q6-2.7 12 0c11 5 17 18 19 32 2 12 0 23-5 32-8 1.5-32 1.5-40 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+      </g>
+      <use transform="translate(29 39)" href="#clay-1-eyes-big-44406352" data-dicebear-component="eyes" />
+      <use transform="translate(37 58)" href="#clay-1-mouth-o-44406352" data-dicebear-component="mouth" />
+    </g>
+    <clipPath id="clay-1-clip-44406352">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-1" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Cool. egg · antenna · big · o. -->
+      <g clip-path="url(#clay-1-clip-44406352)">
+        <rect width="100" height="100" fill="#e3edff" />
+        <use href="#clay-1-body-egg-44406352" data-dicebear-component="body" />
+      </g>
+    </symbol>
+    <g id="clay-2-top-spikes-454064e5">
+      <path d="M8 30v-8c0-6 1-11 3-14 2 3 3 8 3 14v8zm10 0v-8c0-8 2-14 4-18 2 4 4 10 4 18v8zm12 0v-8c0-6 1-10 3-13 2 3 3 7 3 13v8z" fill="#7a4fb0" />
+      <path d="M8 30v-8c0-6 1-11 3-14 2 3 3 8 3 14v8zm10 0v-8c0-8 2-14 4-18 2 4 4 10 4 18v8zm12 0v-8c0-6 1-10 3-13 2 3 3 7 3 13v8z" fill="#44403c" opacity=".15" />
+    </g>
+    <g id="clay-2-eyes-mono-454064e5">
+      <circle cx="21.5" cy="11" r="8.8" fill="#44403c" opacity=".15" />
+      <circle cx="21" cy="10" r="8.8" fill="#ffffff" />
+      <g>
+        <circle cx="21" cy="12.9" r="3.7" fill="#44403c" />
+        <circle cx="19.7" cy="11.4" r=".9" fill="#ffffff" opacity=".7" />
+      </g>
+    </g>
+    <g id="clay-2-mouth-teeth-454064e5">
+      <path d="m5 3.4 2.7 5.2 2.7-5.2zm5.4 0 2.7 5.2 2.7-5.2zm5.4 0 2.7 5.2 2.7-5.2z" fill="#44403c" />
+    </g>
+    <mask id="clay-2-bodyCube-a">
+      <path d="M24 92c-3-5-3.5-12-3-20 .5-10 0-20 .5-28C22 37 26 33.5 33 33c11-.8 23-.8 34 0 7 .5 11 4 11.5 11 .5 8 0 18 .5 28 .5 8 0 15-3 20-13 1.7-39 1.7-52 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-2-body-cube-454064e5">
+      <use transform="translate(28 13.5)" href="#clay-2-top-spikes-454064e5" data-dicebear-component="top" />
+      <ellipse cx="50" cy="92.8" rx="32" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M24 92c-3-5-3.5-12-3-20 .5-10 0-20 .5-28C22 37 26 33.5 33 33c11-.8 23-.8 34 0 7 .5 11 4 11.5 11 .5 8 0 18 .5 28 .5 8 0 15-3 20-13 1.7-39 1.7-52 0" fill="#7a4fb0" />
+      <g mask="url(#clay-2-bodyCube-a)">
+        <path d="M24 92c-3-5-3.5-12-3-20 .5-10 0-20 .5-28C22 37 26 33.5 33 33c11-.8 23-.8 34 0 7 .5 11 4 11.5 11 .5 8 0 18 .5 28 .5 8 0 15-3 20-13 1.7-39 1.7-52 0m2.8 3.2c-3-5-3.5-12-3-20 .5-10 0-20 .5-28 .5-7 4.5-10.5 11.5-11 11-.8 23-.8 34 0 7 .5 11 4 11.5 11 .5 8 0 18 .5 28 .5 8 0 15-3 20-13 1.7-39 1.7-52 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M24 92c-3-5-3.5-12-3-20 .5-10 0-20 .5-28C22 37 26 33.5 33 33c11-.8 23-.8 34 0 7 .5 11 4 11.5 11 .5 8 0 18 .5 28 .5 8 0 15-3 20-13 1.7-39 1.7-52 0m-2.8-3.2c-3-5-3.5-12-3-20 .5-10 0-20 .5-28 .5-7 4.5-10.5 11.5-11 11-.8 23-.8 34 0 7 .5 11 4 11.5 11 .5 8 0 18 .5 28 .5 8 0 15-3 20-13 1.7-39 1.7-52 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+      </g>
+      <use transform="translate(29 39)" href="#clay-2-eyes-mono-454064e5" data-dicebear-component="eyes" />
+      <use transform="translate(37 58)" href="#clay-2-mouth-teeth-454064e5" data-dicebear-component="mouth" />
+    </g>
+    <clipPath id="clay-2-clip-454064e5">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-2" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Horned. cube · spikes · mono · teeth. -->
+      <g clip-path="url(#clay-2-clip-454064e5)">
+        <rect width="100" height="100" fill="#efe6ff" />
+        <use href="#clay-2-body-cube-454064e5" data-dicebear-component="body" />
+      </g>
+    </symbol>
+    <g id="clay-3-eyes-googly-3e4059e0">
+      <circle cx="10.5" cy="11" r="7.5" fill="#44403c" opacity=".15" />
+      <circle cx="10" cy="10" r="7.5" fill="#ffffff" />
+      <g>
+        <circle cx="10" cy="12.5" r="3.2" fill="#44403c" />
+        <circle cx="8.9" cy="11.2" r=".8" fill="#ffffff" opacity=".7" />
+      </g>
+      <circle cx="32.5" cy="10.6" r="6.3" fill="#44403c" opacity=".15" />
+      <circle cx="32" cy="9.6" r="6.3" fill="#ffffff" />
+      <g>
+        <circle cx="32" cy="11.7" r="2.6" fill="#44403c" />
+        <circle cx="31.1" cy="10.7" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+    </g>
+    <g id="clay-3-mouth-grin-3e4059e0">
+      <path d="M17.8 2.8H8.2a3.2 3.2 0 1 0 0 6.4h9.6a3.2 3.2 0 0 0 0-6.4" fill="#44403c" />
+      <path d="M9.6 2.8h3.1v2a1.55 1.55 0 1 1-3.1 0zm3.7 0h3.1v2a1.55 1.55 0 1 1-3.1 0z" fill="#ffffff" />
+    </g>
+    <mask id="clay-3-bodyBoulder-a">
+      <path d="M26 92c-6-3.5-9.5-11-10-21-.5-14 7-27 22.5-31 7-1.8 16-1.8 23 0C77 44 84.5 57 84 71c-.5 10-4 17.5-10 21-10.5 1.7-37.5 1.7-48 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-3-body-boulder-3e4059e0">
+      <ellipse cx="51" cy="92.8" rx="33" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M26 92c-6-3.5-9.5-11-10-21-.5-14 7-27 22.5-31 7-1.8 16-1.8 23 0C77 44 84.5 57 84 71c-.5 10-4 17.5-10 21-10.5 1.7-37.5 1.7-48 0" fill="#e0bd6a" />
+      <g mask="url(#clay-3-bodyBoulder-a)">
+        <path d="M26 92c-6-3.5-9.5-11-10-21-.5-14 7-27 22.5-31 7-1.8 16-1.8 23 0C77 44 84.5 57 84 71c-.5 10-4 17.5-10 21-10.5 1.7-37.5 1.7-48 0m2.8 3.2c-6-3.5-9.5-11-10-21-.5-14 7-27 22.5-31 7-1.8 16-1.8 23 0 15.5 4 23 17 22.5 31-.5 10-4 17.5-10 21-10.5 1.7-37.5 1.7-48 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M26 92c-6-3.5-9.5-11-10-21-.5-14 7-27 22.5-31 7-1.8 16-1.8 23 0C77 44 84.5 57 84 71c-.5 10-4 17.5-10 21-10.5 1.7-37.5 1.7-48 0m-2.8-3.2c-6-3.5-9.5-11-10-21-.5-14 7-27 22.5-31 7-1.8 16-1.8 23 0 15.5 4 23 17 22.5 31-.5 10-4 17.5-10 21-10.5 1.7-37.5 1.7-48 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+      </g>
+      <use transform="translate(29 44)" href="#clay-3-eyes-googly-3e4059e0" data-dicebear-component="eyes" />
+      <use transform="translate(37 63)" href="#clay-3-mouth-grin-3e4059e0" data-dicebear-component="mouth" />
+    </g>
+    <clipPath id="clay-3-clip-3e4059e0">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-3" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Warm. boulder · no top · googly · grin. -->
+      <g clip-path="url(#clay-3-clip-3e4059e0)">
+        <rect width="100" height="100" fill="#fdf1d4" />
+        <use href="#clay-3-body-boulder-3e4059e0" data-dicebear-component="body" />
+      </g>
+    </symbol>
+    <g id="clay-4-top-curl-3f405b73">
+      <path d="M22 30v-9c0-8 .5-13 4.5-15.5 3-1.9 6.5-.4 7 3 .4 3-2.5 4.8-4.5 3.3" stroke="#a86b7f" stroke-width="3.5" stroke-linecap="round" />
+    </g>
+    <g id="clay-4-eyes-up-3f405b73">
+      <circle cx="10.5" cy="11" r="7.3" fill="#44403c" opacity=".15" />
+      <circle cx="10" cy="10" r="7.3" fill="#ffffff" />
+      <g>
+        <circle cx="10" cy="7" r="3" fill="#44403c" />
+        <circle cx="9" cy="5.8" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+      <circle cx="32.5" cy="10.7" r="6.5" fill="#44403c" opacity=".15" />
+      <circle cx="32" cy="9.7" r="6.5" fill="#ffffff" />
+      <g>
+        <circle cx="32" cy="7" r="2.7" fill="#44403c" />
+        <circle cx="31.1" cy="5.9" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+    </g>
+    <g id="clay-4-mouth-smile-3f405b73">
+      <path d="M4.5 3.5c2.7 4.6 14.3 4.6 17 0" stroke="#44403c" stroke-width="2.5" stroke-linecap="round" />
+    </g>
+    <mask id="clay-4-bodyBlob-a">
+      <path d="M18 92c-4-8-4-17.5 0-25.5-3-5-2-11 3-14-2-7 3-13 10-13 2-7 9-12 18-11s14 6 15 12c7 1 12 6 11 12 5 3 6 10 3 15 4 8 3 16.5-1 24.5-12 1.7-47 1.7-59 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-4-body-blob-3f405b73">
+      <use transform="translate(26 13)" href="#clay-4-top-curl-3f405b73" data-dicebear-component="top" />
+      <ellipse cx="50" cy="92.8" rx="33" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M18 92c-4-8-4-17.5 0-25.5-3-5-2-11 3-14-2-7 3-13 10-13 2-7 9-12 18-11s14 6 15 12c7 1 12 6 11 12 5 3 6 10 3 15 4 8 3 16.5-1 24.5-12 1.7-47 1.7-59 0" fill="#ff7fa5" />
+      <g mask="url(#clay-4-bodyBlob-a)">
+        <path d="M18 92c-4-8-4-17.5 0-25.5-3-5-2-11 3-14-2-7 3-13 10-13 2-7 9-12 18-11s14 6 15 12c7 1 12 6 11 12 5 3 6 10 3 15 4 8 3 16.5-1 24.5-12 1.7-47 1.7-59 0m2.8 3.2c-4-8-4-17.5 0-25.5-3-5-2-11 3-14-2-7 3-13 10-13 2-7 9-12 18-11s14 6 15 12c7 1 12 6 11 12 5 3 6 10 3 15 4 8 3 16.5-1 24.5-12 1.7-47 1.7-59 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M18 92c-4-8-4-17.5 0-25.5-3-5-2-11 3-14-2-7 3-13 10-13 2-7 9-12 18-11s14 6 15 12c7 1 12 6 11 12 5 3 6 10 3 15 4 8 3 16.5-1 24.5-12 1.7-47 1.7-59 0m-2.8-3.2c-4-8-4-17.5 0-25.5-3-5-2-11 3-14-2-7 3-13 10-13 2-7 9-12 18-11s14 6 15 12c7 1 12 6 11 12 5 3 6 10 3 15 4 8 3 16.5-1 24.5-12 1.7-47 1.7-59 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+      </g>
+      <use transform="translate(29 43)" href="#clay-4-eyes-up-3f405b73" data-dicebear-component="eyes" />
+      <use transform="translate(37 62)" href="#clay-4-mouth-smile-3f405b73" data-dicebear-component="mouth" />
+    </g>
+    <clipPath id="clay-4-clip-3f405b73">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-4" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Happy. blob · curl · up · smile. -->
+      <g clip-path="url(#clay-4-clip-3f405b73)">
+        <rect width="100" height="100" fill="#ffe3ea" />
+        <use href="#clay-4-body-blob-3f405b73" data-dicebear-component="body" />
+      </g>
+    </symbol>
+    <g id="clay-5-eyes-trio-40405d06">
+      <circle cx="8" cy="12.5" r="4.6" fill="#44403c" opacity=".15" />
+      <circle cx="7.5" cy="11.5" r="4.6" fill="#ffffff" />
+      <g>
+        <circle cx="7.5" cy="13" r="1.9" fill="#44403c" />
+        <circle cx="6.8" cy="12.2" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+      <circle cx="21.5" cy="10" r="5.4" fill="#44403c" opacity=".15" />
+      <circle cx="21" cy="9" r="5.4" fill="#ffffff" />
+      <g>
+        <circle cx="21" cy="10.8" r="2.3" fill="#44403c" />
+        <circle cx="20.2" cy="9.9" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+      <circle cx="35" cy="12.5" r="4.6" fill="#44403c" opacity=".15" />
+      <circle cx="34.5" cy="11.5" r="4.6" fill="#ffffff" />
+      <g>
+        <circle cx="34.5" cy="13" r="1.9" fill="#44403c" />
+        <circle cx="33.8" cy="12.2" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+    </g>
+    <g id="clay-5-mouth-dot-40405d06">
+      <circle cx="13" cy="6" r="1.9" fill="#44403c" />
+    </g>
+    <mask id="clay-5-bodyStack-a">
+      <path d="M28 92c-5-7-6-16-2-23.5 3.5-5.5 7-8 10.5-9-6.5-4-10-10.5-10-18.5C26.5 28 37 17.5 50 17.5S73.5 28 73.5 41c0 8-3.5 14.5-10 18.5 3.5 1 7 3.5 10.5 9C78 76 77 85 72 92c-8.5 1.6-35.5 1.6-44 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-5-body-stack-40405d06">
+      <ellipse cx="50" cy="92.8" rx="28" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M28 92c-5-7-6-16-2-23.5 3.5-5.5 7-8 10.5-9-6.5-4-10-10.5-10-18.5C26.5 28 37 17.5 50 17.5S73.5 28 73.5 41c0 8-3.5 14.5-10 18.5 3.5 1 7 3.5 10.5 9C78 76 77 85 72 92c-8.5 1.6-35.5 1.6-44 0" fill="#a1a1aa" />
+      <g mask="url(#clay-5-bodyStack-a)">
+        <path d="M28 92c-5-7-6-16-2-23.5 3.5-5.5 7-8 10.5-9-6.5-4-10-10.5-10-18.5C26.5 28 37 17.5 50 17.5S73.5 28 73.5 41c0 8-3.5 14.5-10 18.5 3.5 1 7 3.5 10.5 9C78 76 77 85 72 92c-8.5 1.6-35.5 1.6-44 0m2.8 3.2c-5-7-6-16-2-23.5 3.5-5.5 7-8 10.5-9-6.5-4-10-10.5-10-18.5 0-13 10.5-23.5 23.5-23.5s23.5 10.5 23.5 23.5c0 8-3.5 14.5-10 18.5 3.5 1 7 3.5 10.5 9 4 7.5 3 16.5-2 23.5-8.5 1.6-35.5 1.6-44 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M28 92c-5-7-6-16-2-23.5 3.5-5.5 7-8 10.5-9-6.5-4-10-10.5-10-18.5C26.5 28 37 17.5 50 17.5S73.5 28 73.5 41c0 8-3.5 14.5-10 18.5 3.5 1 7 3.5 10.5 9C78 76 77 85 72 92c-8.5 1.6-35.5 1.6-44 0m-2.8-3.2c-5-7-6-16-2-23.5 3.5-5.5 7-8 10.5-9-6.5-4-10-10.5-10-18.5 0-13 10.5-23.5 23.5-23.5s23.5 10.5 23.5 23.5c0 8-3.5 14.5-10 18.5 3.5 1 7 3.5 10.5 9 4 7.5 3 16.5-2 23.5-8.5 1.6-35.5 1.6-44 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+        <path d="M38 60.5c4 2.4 20 2.4 24 0" stroke="#44403c" stroke-width="2" stroke-linecap="round" opacity=".14" />
+      </g>
+      <use transform="translate(29 30)" href="#clay-5-eyes-trio-40405d06" data-dicebear-component="eyes" />
+      <use transform="translate(37 49)" href="#clay-5-mouth-dot-40405d06" data-dicebear-component="mouth" />
+    </g>
+    <clipPath id="clay-5-clip-40405d06">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-5" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Greyscale. stack · no top · trio · dot. -->
+      <g clip-path="url(#clay-5-clip-40405d06)">
+        <rect width="100" height="100" fill="#ececee" />
+        <use href="#clay-5-body-stack-40405d06" data-dicebear-component="body" />
+      </g>
+    </symbol>
+    <g id="clay-6-top-horns-41405e99">
+      <path d="M7 30v-8C5 15 3.5 8.5 6.5 3.5c1.2-2 4-1.8 5 .3C13.9 9 14 16 14 22v8zm23 0v-8c0-6 .1-13 2.5-18.2 1-2.1 3.8-2.3 5-.3 3 5 1.5 11.5-.5 18.5v8z" fill="#c4795c" />
+      <path d="M7 30v-8C5 15 3.5 8.5 6.5 3.5c1.2-2 4-1.8 5 .3C13.9 9 14 16 14 22v8zm23 0v-8c0-6 .1-13 2.5-18.2 1-2.1 3.8-2.3 5-.3 3 5 1.5 11.5-.5 18.5v8z" fill="#44403c" opacity=".15" />
+    </g>
+    <g id="clay-6-eyes-pinprick-41405e99">
+      <circle cx="10.5" cy="11" r="8" fill="#44403c" opacity=".15" />
+      <circle cx="10" cy="10" r="8" fill="#ffffff" />
+      <g>
+        <circle cx="10" cy="11.5" r="1.6" fill="#44403c" />
+        <circle cx="9.4" cy="10.9" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+      <circle cx="32.5" cy="10.7" r="7.4" fill="#44403c" opacity=".15" />
+      <circle cx="32" cy="9.7" r="7.4" fill="#ffffff" />
+      <g>
+        <circle cx="32" cy="11.1" r="1.5" fill="#44403c" />
+        <circle cx="31.5" cy="10.5" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+    </g>
+    <g id="clay-6-mouth-laugh-41405e99">
+      <path d="M4.5 1.8h17a8.5 8.5 0 0 1-17 0" fill="#44403c" />
+      <path d="M6.3 1.8h13.4v1.6a1.2 1.2 0 0 1-1.2 1.2h-11a1.2 1.2 0 0 1-1.2-1.2z" fill="#ffffff" />
+      <path d="M10.5 7h5v.4a2.5 2.5 0 0 1-5 0z" fill="#c96f5e" />
+    </g>
+    <mask id="clay-6-bodyBell-a">
+      <path d="M21 92c2-6 2.5-11.5 6-18s3.3-15 3.3-23c0-11 8.2-19.5 19.7-20 11-.5 19.3 8 19.3 19.5 0 8.5-.3 17 3.2 23.5s4 12 6 18c-13 1.7-46 1.7-57.5 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-6-body-bell-41405e99">
+      <use transform="translate(28 13)" href="#clay-6-top-horns-41405e99" data-dicebear-component="top" />
+      <ellipse cx="50" cy="92.8" rx="31" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M21 92c2-6 2.5-11.5 6-18s3.3-15 3.3-23c0-11 8.2-19.5 19.7-20 11-.5 19.3 8 19.3 19.5 0 8.5-.3 17 3.2 23.5s4 12 6 18c-13 1.7-46 1.7-57.5 0" fill="#c4795c" />
+      <g mask="url(#clay-6-bodyBell-a)">
+        <path d="M21 92c2-6 2.5-11.5 6-18s3.3-15 3.3-23c0-11 8.2-19.5 19.7-20 11-.5 19.3 8 19.3 19.5 0 8.5-.3 17 3.2 23.5s4 12 6 18c-13 1.7-46 1.7-57.5 0m2.8 3.2c2-6 2.5-11.5 6-18s3.3-15 3.3-23c0-11 8.2-19.5 19.7-20 11-.5 19.3 8 19.3 19.5 0 8.5-.3 17 3.2 23.5s4 12 6 18c-13 1.7-46 1.7-57.5 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M21 92c2-6 2.5-11.5 6-18s3.3-15 3.3-23c0-11 8.2-19.5 19.7-20 11-.5 19.3 8 19.3 19.5 0 8.5-.3 17 3.2 23.5s4 12 6 18c-13 1.7-46 1.7-57.5 0m-2.8-3.2c2-6 2.5-11.5 6-18s3.3-15 3.3-23c0-11 8.2-19.5 19.7-20 11-.5 19.3 8 19.3 19.5 0 8.5-.3 17 3.2 23.5s4 12 6 18c-13 1.7-46 1.7-57.5 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+      </g>
+      <use transform="translate(29 40)" href="#clay-6-eyes-pinprick-41405e99" data-dicebear-component="eyes" />
+      <use transform="translate(37 59)" href="#clay-6-mouth-laugh-41405e99" data-dicebear-component="mouth" />
+    </g>
+    <clipPath id="clay-6-clip-41405e99">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-6" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Warm. bell · horns · pinprick · laugh. -->
+      <g clip-path="url(#clay-6-clip-41405e99)">
+        <rect width="100" height="100" fill="#fbe7dc" />
+        <use href="#clay-6-body-bell-41405e99" data-dicebear-component="body" />
+      </g>
+    </symbol>
+    <g id="clay-7-top-crest-4a406cc4">
+      <path d="M12 20.8a3.8 3.8 0 0 0 0-7.6 3.8 3.8 0 0 0 0 7.6m10-3.4a4.4 4.4 0 0 0 0-8.8 4.4 4.4 0 0 0 0 8.8m10 3.4a3.8 3.8 0 0 0 0-7.6 3.8 3.8 0 0 0 0 7.6" fill="#5d8b80" />
+    </g>
+    <g id="clay-7-eyes-even-4a406cc4">
+      <circle cx="10.5" cy="11" r="7" fill="#44403c" opacity=".15" />
+      <circle cx="10" cy="10" r="7" fill="#ffffff" />
+      <g>
+        <circle cx="10" cy="12.3" r="2.9" fill="#44403c" />
+        <circle cx="9" cy="11.1" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+      <circle cx="32.5" cy="11" r="7" fill="#44403c" opacity=".15" />
+      <circle cx="32" cy="10" r="7" fill="#ffffff" />
+      <g>
+        <circle cx="32" cy="12.3" r="2.9" fill="#44403c" />
+        <circle cx="31" cy="11.1" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+    </g>
+    <g id="clay-7-mouth-smirk-4a406cc4">
+      <path d="M7.5 7.2C11 9 16 8.6 18.5 5.4" stroke="#44403c" stroke-width="2.5" stroke-linecap="round" />
+    </g>
+    <mask id="clay-7-bodyColumn-a">
+      <path d="M30 92c-2-8 1-16-1-25-1.8-8.5 2-16.5.2-25.5-1.7-10 4.3-17 20.3-17.5 15.5-.5 22.3 6 20.7 15.5-1.7 9.5 2.3 17.5.3 26.5-1.8 8.5 2 18-1 26-8 1.5-31.5 1.5-39.5 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-7-body-column-4a406cc4">
+      <use transform="translate(28 6.5)" href="#clay-7-top-crest-4a406cc4" data-dicebear-component="top" />
+      <ellipse cx="50" cy="92.8" rx="25" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M30 92c-2-8 1-16-1-25-1.8-8.5 2-16.5.2-25.5-1.7-10 4.3-17 20.3-17.5 15.5-.5 22.3 6 20.7 15.5-1.7 9.5 2.3 17.5.3 26.5-1.8 8.5 2 18-1 26-8 1.5-31.5 1.5-39.5 0" fill="#3f8f7a" />
+      <g mask="url(#clay-7-bodyColumn-a)">
+        <path d="M30 92c-2-8 1-16-1-25-1.8-8.5 2-16.5.2-25.5-1.7-10 4.3-17 20.3-17.5 15.5-.5 22.3 6 20.7 15.5-1.7 9.5 2.3 17.5.3 26.5-1.8 8.5 2 18-1 26-8 1.5-31.5 1.5-39.5 0m2.8 3.2c-2-8 1-16-1-25-1.8-8.5 2-16.5.2-25.5-1.7-10 4.3-17 20.3-17.5 15.5-.5 22.3 6 20.7 15.5-1.7 9.5 2.3 17.5.3 26.5-1.8 8.5 2 18-1 26-8 1.5-31.5 1.5-39.5 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M30 92c-2-8 1-16-1-25-1.8-8.5 2-16.5.2-25.5-1.7-10 4.3-17 20.3-17.5 15.5-.5 22.3 6 20.7 15.5-1.7 9.5 2.3 17.5.3 26.5-1.8 8.5 2 18-1 26-8 1.5-31.5 1.5-39.5 0m-2.8-3.2c-2-8 1-16-1-25-1.8-8.5 2-16.5.2-25.5-1.7-10 4.3-17 20.3-17.5 15.5-.5 22.3 6 20.7 15.5-1.7 9.5 2.3 17.5.3 26.5-1.8 8.5 2 18-1 26-8 1.5-31.5 1.5-39.5 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+      </g>
+      <use transform="translate(29 33)" href="#clay-7-eyes-even-4a406cc4" data-dicebear-component="eyes" />
+      <use transform="translate(37 52)" href="#clay-7-mouth-smirk-4a406cc4" data-dicebear-component="mouth" />
+    </g>
+    <clipPath id="clay-7-clip-4a406cc4">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-7" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Horned. column · crest · even · smirk. -->
+      <g clip-path="url(#clay-7-clip-4a406cc4)">
+        <rect width="100" height="100" fill="#d9efea" />
+        <use href="#clay-7-body-column-4a406cc4" data-dicebear-component="body" />
+      </g>
+    </symbol>
+    <g id="clay-8-eyes-wink-4b406e57">
+      <circle cx="10.5" cy="11" r="7.3" fill="#44403c" opacity=".15" />
+      <circle cx="10" cy="10" r="7.3" fill="#ffffff" />
+      <g>
+        <circle cx="10" cy="12.4" r="3.1" fill="#44403c" />
+        <circle cx="8.9" cy="11.2" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+      <path d="M26.6 10.8a5.4 5.4 0 1 1 10.8 0" stroke="#44403c" stroke-width="2.4" stroke-linecap="round" />
+    </g>
+    <g id="clay-8-mouth-smileBig-4b406e57">
+      <path d="M3 2.5c0 1.591 1.054 3.117 2.929 4.243C7.804 7.868 10.348 8.5 13 8.5s5.196-.632 7.071-1.757S23 4.09 23 2.5" stroke="#44403c" stroke-width="2.5" stroke-linecap="round" />
+    </g>
+    <mask id="clay-8-bodyDollop-a">
+      <path d="M26 92c-4-9-4.5-20.5 0-30.5 3.5-8 9.5-14 17.5-17-6-1-9-5-7-9 2-3.5 7-4 11-3-3-4-1-8.5 3.5-9 4-.5 7.5 2.5 6.5 6.5 4-2 9 0 9.5 4s-3.5 7.5-8.5 8.5c8 4 14 10 16.5 18 3.5 10 3 22.5-1 31.5-9 1.6-39 1.6-48 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-8-body-dollop-4b406e57">
+      <ellipse cx="51" cy="92.8" rx="29" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M26 92c-4-9-4.5-20.5 0-30.5 3.5-8 9.5-14 17.5-17-6-1-9-5-7-9 2-3.5 7-4 11-3-3-4-1-8.5 3.5-9 4-.5 7.5 2.5 6.5 6.5 4-2 9 0 9.5 4s-3.5 7.5-8.5 8.5c8 4 14 10 16.5 18 3.5 10 3 22.5-1 31.5-9 1.6-39 1.6-48 0" fill="#ff8a5c" />
+      <g mask="url(#clay-8-bodyDollop-a)">
+        <path d="M26 92c-4-9-4.5-20.5 0-30.5 3.5-8 9.5-14 17.5-17-6-1-9-5-7-9 2-3.5 7-4 11-3-3-4-1-8.5 3.5-9 4-.5 7.5 2.5 6.5 6.5 4-2 9 0 9.5 4s-3.5 7.5-8.5 8.5c8 4 14 10 16.5 18 3.5 10 3 22.5-1 31.5-9 1.6-39 1.6-48 0m2.8 3.2c-4-9-4.5-20.5 0-30.5 3.5-8 9.5-14 17.5-17-6-1-9-5-7-9 2-3.5 7-4 11-3-3-4-1-8.5 3.5-9 4-.5 7.5 2.5 6.5 6.5 4-2 9 0 9.5 4s-3.5 7.5-8.5 8.5c8 4 14 10 16.5 18 3.5 10 3 22.5-1 31.5-9 1.6-39 1.6-48 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M26 92c-4-9-4.5-20.5 0-30.5 3.5-8 9.5-14 17.5-17-6-1-9-5-7-9 2-3.5 7-4 11-3-3-4-1-8.5 3.5-9 4-.5 7.5 2.5 6.5 6.5 4-2 9 0 9.5 4s-3.5 7.5-8.5 8.5c8 4 14 10 16.5 18 3.5 10 3 22.5-1 31.5-9 1.6-39 1.6-48 0m-2.8-3.2c-4-9-4.5-20.5 0-30.5 3.5-8 9.5-14 17.5-17-6-1-9-5-7-9 2-3.5 7-4 11-3-3-4-1-8.5 3.5-9 4-.5 7.5 2.5 6.5 6.5 4-2 9 0 9.5 4s-3.5 7.5-8.5 8.5c8 4 14 10 16.5 18 3.5 10 3 22.5-1 31.5-9 1.6-39 1.6-48 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+      </g>
+      <use transform="translate(29 45)" href="#clay-8-eyes-wink-4b406e57" data-dicebear-component="eyes" />
+      <use transform="translate(37 64)" href="#clay-8-mouth-smileBig-4b406e57" data-dicebear-component="mouth" />
+    </g>
+    <clipPath id="clay-8-clip-4b406e57">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-8" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Happy. dollop · no top · wink · smileBig. -->
+      <g clip-path="url(#clay-8-clip-4b406e57)">
+        <rect width="100" height="100" fill="#fff0df" />
+        <use href="#clay-8-body-dollop-4b406e57" data-dicebear-component="body" />
+      </g>
+    </symbol>
+    <g id="clay-9-pattern-checker-6d59941d">
+      <path d="M13.4 4h-3.2A1.2 1.2 0 0 0 9 5.2v1.7a1.2 1.2 0 0 0 1.2 1.2h3.2a1.2 1.2 0 0 0 1.2-1.2V5.2A1.2 1.2 0 0 0 13.4 4m6.4 4.4h-3.2a1.2 1.2 0 0 0-1.2 1.2v1.7a1.2 1.2 0 0 0 1.2 1.2h3.2a1.2 1.2 0 0 0 1.2-1.2V9.6a1.2 1.2 0 0 0-1.2-1.2" fill="#44403c" opacity=".15" />
+    </g>
+    <g id="clay-9-eyes-tiny-6d59941d">
+      <circle cx="13" cy="11" r="4.4" fill="#44403c" opacity=".15" />
+      <circle cx="12.5" cy="10" r="4.4" fill="#ffffff" />
+      <g>
+        <circle cx="12.5" cy="11.5" r="1.8" fill="#44403c" />
+        <circle cx="11.9" cy="10.8" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+      <circle cx="30" cy="11" r="4.4" fill="#44403c" opacity=".15" />
+      <circle cx="29.5" cy="10" r="4.4" fill="#ffffff" />
+      <g>
+        <circle cx="29.5" cy="11.5" r="1.8" fill="#44403c" />
+        <circle cx="28.9" cy="10.8" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+    </g>
+    <g id="clay-9-mouth-smile-6d59941d">
+      <path d="M4.5 3.5c2.7 4.6 14.3 4.6 17 0" stroke="#44403c" stroke-width="2.5" stroke-linecap="round" />
+    </g>
+    <mask id="clay-9-bodyLoaf-a">
+      <path d="M18 92c-4.5-6-6.5-15-5.5-24 1-9.5 5-21 14-25C33 40.2 44 39.5 52 39.5s19 1 25.5 4c8.5 4 12 15 11 25-1 8.5-3 17.5-7.5 23.5-12.5 1.8-50.5 1.8-63 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-9-body-loaf-6d59941d">
+      <ellipse cx="51" cy="92.8" rx="36" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M18 92c-4.5-6-6.5-15-5.5-24 1-9.5 5-21 14-25C33 40.2 44 39.5 52 39.5s19 1 25.5 4c8.5 4 12 15 11 25-1 8.5-3 17.5-7.5 23.5-12.5 1.8-50.5 1.8-63 0" fill="#e3d3bd" />
+      <g mask="url(#clay-9-bodyLoaf-a)">
+        <path d="M18 92c-4.5-6-6.5-15-5.5-24 1-9.5 5-21 14-25C33 40.2 44 39.5 52 39.5s19 1 25.5 4c8.5 4 12 15 11 25-1 8.5-3 17.5-7.5 23.5-12.5 1.8-50.5 1.8-63 0m2.8 3.2c-4.5-6-6.5-15-5.5-24 1-9.5 5-21 14-25 6.5-2.8 17.5-3.5 25.5-3.5s19 1 25.5 4c8.5 4 12 15 11 25-1 8.5-3 17.5-7.5 23.5-12.5 1.8-50.5 1.8-63 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M18 92c-4.5-6-6.5-15-5.5-24 1-9.5 5-21 14-25C33 40.2 44 39.5 52 39.5s19 1 25.5 4c8.5 4 12 15 11 25-1 8.5-3 17.5-7.5 23.5-12.5 1.8-50.5 1.8-63 0m-2.8-3.2c-4.5-6-6.5-15-5.5-24 1-9.5 5-21 14-25 6.5-2.8 17.5-3.5 25.5-3.5s19 1 25.5 4c8.5 4 12 15 11 25-1 8.5-3 17.5-7.5 23.5-12.5 1.8-50.5 1.8-63 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+      </g>
+      <use transform="translate(35 75) translate(-0.34848, -0.3884) rotate(-4.7531, 15, 8)" href="#clay-9-pattern-checker-6d59941d" data-dicebear-component="pattern" />
+      <use transform="translate(29 46)" href="#clay-9-eyes-tiny-6d59941d" data-dicebear-component="eyes" />
+      <use transform="translate(37 65)" href="#clay-9-mouth-smile-6d59941d" data-dicebear-component="mouth" />
+    </g>
+    <clipPath id="clay-9-clip-6d59941d">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-9" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Patterned. loaf · no top · tiny · smile · checker. -->
+      <g clip-path="url(#clay-9-clip-6d59941d)">
+        <rect width="100" height="100" fill="#f4ebe0" />
+        <use href="#clay-9-body-loaf-6d59941d" data-dicebear-component="body" />
+      </g>
+    </symbol>
+    <g id="clay-10-top-tuft-6c59928a">
+      <path d="M16 30v-8c-1-4.5-3.5-6.5-6.5-6M28 30v-8c1-4.5 3.5-6.5 6.5-6" stroke="#6b7d4f" stroke-width="2.8" stroke-linecap="round" />
+    </g>
+    <g id="clay-10-eyes-side-6c59928a">
+      <circle cx="10.5" cy="11" r="7.3" fill="#44403c" opacity=".15" />
+      <circle cx="10" cy="10" r="7.3" fill="#ffffff" />
+      <g>
+        <circle cx="7" cy="11.2" r="3.1" fill="#44403c" />
+        <circle cx="5.9" cy="10" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+      <circle cx="32.5" cy="10.7" r="6.5" fill="#44403c" opacity=".15" />
+      <circle cx="32" cy="9.7" r="6.5" fill="#ffffff" />
+      <g>
+        <circle cx="28.8" cy="10.9" r="2.7" fill="#44403c" />
+        <circle cx="27.9" cy="9.8" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+    </g>
+    <g id="clay-10-mouth-cat-6c59928a">
+      <path d="M4.5 4c1.8 3.2 5 3.4 7.2 1.2.7-.7 1.9-.7 2.6 0 2.2 2.2 5.4 2 7.2-1.2" stroke="#44403c" stroke-width="2.4" stroke-linecap="round" />
+    </g>
+    <mask id="clay-10-bodySlug-a">
+      <path d="M16 92c-3.5-7-4-16-1-24.5 4.5-14 12-25 30-26.5 14-1.5 24 4.5 28.5 13.5 4 8.5 4.5 21.5 1 30-1 2.7-2 5.2-3.5 7.5-10.5 1.7-44 1.7-55 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-10-body-slug-6c59928a">
+      <use transform="translate(24 23)" href="#clay-10-top-tuft-6c59928a" data-dicebear-component="top" />
+      <ellipse cx="51" cy="92.8" rx="35" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M16 92c-3.5-7-4-16-1-24.5 4.5-14 12-25 30-26.5 14-1.5 24 4.5 28.5 13.5 4 8.5 4.5 21.5 1 30-1 2.7-2 5.2-3.5 7.5-10.5 1.7-44 1.7-55 0" fill="#8ba06b" />
+      <g mask="url(#clay-10-bodySlug-a)">
+        <path d="M16 92c-3.5-7-4-16-1-24.5 4.5-14 12-25 30-26.5 14-1.5 24 4.5 28.5 13.5 4 8.5 4.5 21.5 1 30-1 2.7-2 5.2-3.5 7.5-10.5 1.7-44 1.7-55 0m2.8 3.2c-3.5-7-4-16-1-24.5 4.5-14 12-25 30-26.5 14-1.5 24 4.5 28.5 13.5 4 8.5 4.5 21.5 1 30-1 2.7-2 5.2-3.5 7.5-10.5 1.7-44 1.7-55 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M16 92c-3.5-7-4-16-1-24.5 4.5-14 12-25 30-26.5 14-1.5 24 4.5 28.5 13.5 4 8.5 4.5 21.5 1 30-1 2.7-2 5.2-3.5 7.5-10.5 1.7-44 1.7-55 0m-2.8-3.2c-3.5-7-4-16-1-24.5 4.5-14 12-25 30-26.5 14-1.5 24 4.5 28.5 13.5 4 8.5 4.5 21.5 1 30-1 2.7-2 5.2-3.5 7.5-10.5 1.7-44 1.7-55 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+      </g>
+      <use transform="translate(26 43)" href="#clay-10-eyes-side-6c59928a" data-dicebear-component="eyes" />
+      <use transform="translate(34 62)" href="#clay-10-mouth-cat-6c59928a" data-dicebear-component="mouth" />
+      <path d="M74.5 88.5c5.5.5 9.5-3 8.5-7.5-.8-3.6-5.5-4.3-7.3-1.2" stroke="#8ba06b" stroke-width="4.5" stroke-linecap="round" />
+      <path d="M74.5 88.5c5.5.5 9.5-3 8.5-7.5-.8-3.6-5.5-4.3-7.3-1.2" stroke="#44403c" stroke-width="4.5" stroke-linecap="round" opacity=".12" />
+    </g>
+    <clipPath id="clay-10-clip-6c59928a">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-10" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Cool. slug · tuft · side · cat. -->
+      <g clip-path="url(#clay-10-clip-6c59928a)">
+        <rect width="100" height="100" fill="#ecf2dc" />
+        <use href="#clay-10-body-slug-6c59928a" data-dicebear-component="body" />
+      </g>
+    </symbol>
+    <g id="clay-11-eyes-outward-6b5990f7">
+      <circle cx="10.5" cy="11" r="7.3" fill="#44403c" opacity=".15" />
+      <circle cx="10" cy="10" r="7.3" fill="#ffffff" />
+      <g>
+        <circle cx="7" cy="8.5" r="3.1" fill="#44403c" />
+        <circle cx="5.9" cy="7.3" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+      <circle cx="32.5" cy="10.7" r="6.5" fill="#44403c" opacity=".15" />
+      <circle cx="32" cy="9.7" r="6.5" fill="#ffffff" />
+      <g>
+        <circle cx="35" cy="8.2" r="2.7" fill="#44403c" />
+        <circle cx="34.1" cy="7.1" r=".7" fill="#ffffff" opacity=".7" />
+      </g>
+    </g>
+    <g id="clay-11-mouth-openSmall-6b5990f7">
+      <path d="M8 4h10A5 5 0 0 1 8 4" fill="#44403c" />
+    </g>
+    <mask id="clay-11-bodyGumdrop-a">
+      <path d="M26 92c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0" fill="#ffffff" />
+    </mask>
+    <g id="clay-11-body-gumdrop-6b5990f7">
+      <ellipse cx="51" cy="92.8" rx="29" ry="3.2" fill="#44403c" opacity=".13" />
+      <path d="M26 92c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0" fill="#9793bd" />
+      <g mask="url(#clay-11-bodyGumdrop-a)">
+        <path d="M26 92c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0m2.8 3.2c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0" fill="#ffffff" fill-rule="evenodd" clip-rule="evenodd" opacity=".2" />
+        <path d="M26 92c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0m-2.8-3.2c-3.5-9-4-20-1-31 3-11.5 8.5-21.5 18.5-27.5 4-2.5 2.5-7 5.5-9s7.5 0 6.5 3.5c-.7 2.5 2 4.5 5.5 8 8.5 7.5 13.5 17 15.5 27s1 20-3 29c-9 1.6-38.5 1.6-47.5 0" fill="#44403c" fill-rule="evenodd" clip-rule="evenodd" opacity=".12" />
+      </g>
+      <use transform="translate(29 42)" href="#clay-11-eyes-outward-6b5990f7" data-dicebear-component="eyes" />
+      <use transform="translate(37 61)" href="#clay-11-mouth-openSmall-6b5990f7" data-dicebear-component="mouth" />
+    </g>
+    <clipPath id="clay-11-clip-6b5990f7">
+      <rect width="100" height="100" rx="0" ry="0" />
+    </clipPath>
+    <symbol id="cue-speaker-11" viewBox="0 0 100 100" fill="none" overflow="hidden">
+      <!-- Cool. gumdrop · no top · outward · openSmall. -->
+      <g clip-path="url(#clay-11-clip-6b5990f7)">
+        <rect width="100" height="100" fill="#eeeaf8" />
+        <use href="#clay-11-body-gumdrop-6b5990f7" data-dicebear-component="body" />
+      </g>
+    </symbol>
+  </defs>
+</svg>

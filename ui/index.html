@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>CueThread</title>
+  <style>/*__CUE_TOKENS__*/</style>
+  <style>/*__CUE_STYLE__*/</style>
+</head>
+<body>
+  <!--__CUE_SPEAKER_AVATARS__-->
+  <div class="app-shell">
+    <header class="app-header">
+      <span class="brand"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10v4m5-9v14m5-17v20m5-15v10m5-7v4" stroke-width="2.5"/></svg>CueThread</span>
+      <div class="language-route" aria-label="영어에서 한국어로 번역">
+        <span>영어 <span class="route-arrow" aria-hidden="true">→</span> 한국어</span>
+      </div>
+      <button id="settings-button" class="icon-button" type="button" aria-label="설정 열기" title="설정 (⌘ ,)" data-testid="settings-button">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.6 3-.5 2-1.6.9-2-.5-2.4 4.2 1.4 1.5v1.8l-1.4 1.5 2.4 4.2 2-.5 1.6.9.5 2h4.8l.5-2 1.6-.9 2 .5 2.4-4.2-1.4-1.5v-1.8l1.4-1.5-2.4-4.2-2 .5-1.6-.9-.5-2Z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+    </header>
+
+    <main id="session-library" class="session-library" aria-labelledby="library-title">
+      <div class="library-content">
+        <div class="library-heading">
+          <h1 id="library-title" tabindex="-1">번역 기록</h1>
+          <span id="library-count"></span>
+          <label class="library-search">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>
+            <input id="library-search" type="search" aria-label="기록 제목 검색" placeholder="제목 검색" aria-keyshortcuts="Meta+F" autocomplete="off">
+          </label>
+          <button id="new-session" class="library-primary" type="button" aria-keyshortcuts="Meta+N" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg> 새 번역</button>
+        </div>
+        <section id="library-empty" class="library-empty" aria-labelledby="library-empty-title">
+          <div class="welcome-wave" aria-hidden="true"></div>
+          <h2 id="library-empty-title">첫 번역을 시작해 보세요</h2>
+          <p>영어 영상이나 회의를 한국어 자막으로 읽어 보세요.<br>저장한 번역은 여기서 다시 볼 수 있어요.</p>
+          <button id="first-session" class="library-primary" type="button" aria-keyshortcuts="Meta+N"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg> 새 번역</button>
+        </section>
+        <div id="library-browser" hidden>
+          <div id="library-list"></div>
+          <div id="library-no-results" class="library-no-results" hidden>
+            <h3>일치하는 기록이 없어요</h3>
+            <button id="clear-library-search" class="text-button" type="button">검색 지우기</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <div id="session-toolbar" class="input-toolbar" hidden>
+      <button id="library-back" class="library-back" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg> 번역 기록</button>
+      <div id="archive-actions" class="archive-actions" hidden>
+        <button id="reveal-session" class="library-secondary" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18"/></svg>Finder에서 보기</button>
+        <button id="trash-session" class="session-trash-button" type="button">삭제</button>
+      </div>
+    </div>
+
+    <div id="archived-heading" class="archived-heading" hidden>
+      <h1 id="archive-title" tabindex="-1"></h1>
+      <p id="archive-meta"></p>
+    </div>
+    <main id="conversation" class="conversation" aria-label="실시간 번역" hidden>
+      <div id="notice" class="notice" role="status" aria-live="polite" hidden>
+        <div class="notice-copy"><strong id="notice-title"></strong><p id="notice-text"></p></div>
+        <button id="retry-input" class="small-button" type="button" hidden>다시 연결</button>
+        <button id="recovery-button" class="small-button" type="button" data-testid="recovery-button">다시 확인</button>
+      </div>
+
+      <nav id="history-controls" class="history-controls" aria-label="자막 기록 탐색" hidden>
+        <button id="load-older-captions" class="history-button" type="button" data-testid="load-older-captions">↑ 이전 자막</button>
+        <span id="history-range" class="history-range"></span>
+        <button id="load-newer-captions" class="history-button" type="button" data-testid="load-newer-captions">다음 자막 ↓</button>
+      </nav>
+
+      <div id="transcript-scroll" class="transcript-scroll" tabindex="0" aria-label="번역 대화" data-testid="transcript-scroll">
+        <section id="empty-state" class="empty-state" aria-label="번역 시작 안내">
+          <div id="setup-inline" tabindex="-1" hidden>
+            <button id="model-info" class="text-button" type="button">모델 상세 정보</button>
+          </div>
+          <div class="empty-copy">
+            <div class="welcome-wave" aria-hidden="true"></div>
+            <h1 id="empty-title">실시간 번역</h1>
+            <p id="empty-instruction">영어 영상이나 회의를 재생하고 번역을 시작하세요.</p>
+            <button id="suggest-model" class="text-button" type="button" hidden></button>
+          </div>
+        </section>
+        <section id="caption-list" class="caption-list" role="log" aria-label="실시간 한국어 번역" aria-live="off" aria-relevant="additions text"></section>
+        <div id="listening-hint" class="listening-hint" hidden><span class="activity-dot" aria-hidden="true"></span><span id="listening-text">재생되는 영어를 기다리는 중</span></div>
+        <div id="transcript-end" class="transcript-end" aria-hidden="true"></div>
+      </div>
+
+      <button id="jump-latest" class="jump-latest" type="button" hidden data-testid="jump-latest"><span aria-hidden="true">↓</span> 최신 자막</button>
+      <p id="dropped-note" class="history-note" aria-live="off" hidden></p>
+    </main>
+
+    <p id="library-message" class="library-message" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+    <form id="session-review" class="session-review" aria-labelledby="review-title" hidden>
+      <div class="review-content">
+        <div class="review-heading"><h2 id="review-title">번역 결과 저장</h2><span id="review-duration"></span>
+          <button id="discard-review" class="review-discard" type="button">저장하지 않고 닫기</button>
+        </div>
+        <div class="review-fields">
+          <label class="review-label" for="session-title">기록 제목</label>
+          <input id="session-title" type="text" maxlength="120" placeholder="제목을 비우면 시작 시각으로 저장" autocomplete="off">
+          <button id="save-session" class="library-primary" type="submit" aria-keyshortcuts="Meta+Enter">저장하고 홈으로</button>
+        </div>
+      </div>
+    </form>
+    <footer id="session-controls" class="control-area" hidden>
+      <div class="session-copy">
+        <div id="session-indicator" class="session-indicator" data-phase="idle"><span class="state-dot" aria-hidden="true"></span><span id="phase-label">시작 전</span><time id="elapsed" aria-label="번역 시간" hidden>00:00</time></div>
+        <p id="status-text" class="status-text" role="status" aria-live="polite">이 Mac에서 음성 인식과 번역을 처리합니다.</p>
+      </div>
+      <div class="session-controls">
+        <button id="cancel-to-home" class="cancel-button" type="button" title="현재 번역을 취소하고 자막을 비운 뒤 홈으로 돌아가기" data-testid="cancel-to-home" hidden>취소하고 홈으로</button>
+        <div class="primary-control">
+          <div id="session-inputs" class="session-inputs" role="group" aria-label="음성 입력">
+            <button id="system-input" class="input-toggle" type="button" aria-label="시스템 소리" aria-pressed="true" aria-keyshortcuts="Meta+1" aria-describedby="system-input-state" title="시스템 소리 · 켬 (⌘ 1)" data-state="ready" data-testid="system-input">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4 4.5 7H2v6h2.5L9 16V4Z"/><path class="input-waves" d="M12 7a4 4 0 0 1 0 6m2.5-8.5a7.5 7.5 0 0 1 0 11"/><path class="input-muted" d="m4 4 12 12"/></svg>
+              <span class="input-name" aria-hidden="true">시스템 소리</span>
+              <span id="system-input-state" class="input-state">켬</span>
+            </button>
+            <button id="microphone-input" class="input-toggle" type="button" aria-label="마이크" aria-pressed="false" aria-keyshortcuts="Meta+2" aria-describedby="microphone-input-state" title="마이크 · 끔 (⌘ 2)" data-state="off" data-testid="microphone-input">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="6" height="10" rx="3"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v3m-3 0h6"/><path class="input-muted" d="m4 4 12 12"/></svg>
+              <span class="input-name" aria-hidden="true">마이크</span>
+              <span id="microphone-input-state" class="input-state">끔</span>
+            </button>
+          </div>
+          <button id="record-button" class="record-button" type="button" data-phase="idle" data-testid="record-button" aria-keyshortcuts="Meta+Enter">
+            <span id="record-icon" class="record-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="m7 4 9 6-9 6V4Z" fill="currentColor"/></svg></span>
+            <span id="record-label">번역 시작</span>
+          </button>
+          <span class="shortcut" aria-hidden="true"><kbd>⌘</kbd><kbd>↵</kbd></span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <dialog id="discard-dialog" class="settings-dialog discard-dialog" aria-labelledby="discard-title" aria-describedby="discard-help">
+    <h2 id="discard-title">이 번역을 저장하지 않고 닫을까요?</h2>
+    <p id="discard-help">현재 자막은 번역 기록에 남지 않아요.</p>
+    <div class="discard-actions">
+      <button id="keep-draft" class="library-secondary" type="button" autofocus>돌아가기</button>
+      <button id="confirm-discard" class="discard-confirm" type="button">저장하지 않고 닫기</button>
+    </div>
+  </dialog>
+  <dialog id="trash-dialog" class="settings-dialog discard-dialog" aria-labelledby="trash-title" aria-describedby="trash-target trash-help">
+    <h2 id="trash-title">번역 기록을 삭제할까요?</h2>
+    <p id="trash-target" class="trash-target"></p>
+    <p id="trash-help">자막과 이 기록 폴더에 저장된 파일이 휴지통으로 이동합니다.</p>
+    <div class="discard-actions">
+      <button id="keep-session" class="library-secondary" type="button" autofocus>취소</button>
+      <button id="confirm-trash" class="discard-confirm" type="button">휴지통으로 이동</button>
+    </div>
+  </dialog>
+  <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title" aria-describedby="settings-intro">
+    <div class="dialog-heading"><h2 id="settings-title">설정</h2><button id="close-settings" class="icon-button" type="button" aria-label="설정 닫기"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
+    <p id="settings-intro" class="settings-intro">음성 인식과 번역은 이 Mac에서 처리합니다.</p>
+    <section class="settings-section models-section" aria-labelledby="models-title">
+      <div class="section-heading"><h3 id="models-title" tabindex="-1">음성 인식과 번역</h3><button id="analyze-device" class="text-button" type="button">이 Mac 다시 분석</button></div>
+      <div id="setup-settings"></div>
+      <details id="model-details">
+        <summary>모델 상세 정보 및 관리</summary>
+        <p id="device-info" class="model-message"></p>
+        <p id="manage-help" class="model-message">설치한 모델을 바꾸거나 성능을 측정할 수 있어요.</p>
+        <div id="profile-list"></div>
+      </details>
+      <div class="model-row">
+        <div><strong>화자 구분 <span class="section-caption">선택 사항</span></strong><p id="speaker-notice"></p></div>
+        <button class="text-button" id="install-speaker" type="button">설치</button>
+      </div>
+    </section>
+    <details id="vocabulary">
+      <summary>전문용어와 이름 <span class="section-caption" id="term-count"></span></summary>
+      <p>이 기기에 영어 용어를 8개까지 저장할 수 있어요. 한국어 표기를 적으면 번역할 때 참고합니다.</p>
+      <fieldset id="term-fields" aria-label="전문용어 편집">
+        <div id="term-rows"></div>
+        <button class="text-button" id="add-term" type="button">＋ 용어 추가</button>
+        <div id="term-asr">
+          <label><input type="checkbox" id="use-asr-terms">영어 음성 인식에도 사용</label>
+          <p>낯선 이름을 알아듣는 데 도움이 됩니다. 비슷한 소리가 등록한 용어로 잘못 인식될 수 있어요.</p>
+        </div>
+        <div class="term-actions"><button type="button" class="text-button" id="undo-terms">되돌리기</button><button type="button" class="library-secondary" id="save-terms">저장</button></div>
+      </fieldset>
+      <p role="status" id="term-note"></p>
+    </details>
+    <section class="setting-row settings-section">
+      <label for="theme">화면 모드</label>
+      <select id="theme">
+        <option value="dark">어둡게</option>
+        <option value="light">밝게</option>
+        <option value="system">시스템 설정</option>
+      </select>
+    </section>
+
+    <section class="settings-section permissions-section" aria-labelledby="permissions-title">
+      <div class="setting-row"><div><h3 id="permissions-title">시스템 소리 <span class="access-state" id="system-access"></span></h3><p id="system-access-help">영상과 회의에서 재생되는 영어를 번역합니다.</p></div><button id="open-permissions" class="text-button" type="button" data-testid="open-permissions">시스템 설정 <span aria-hidden="true">↗</span></button></div>
+      <div class="setting-row microphone-permission"><div><h3>마이크 <span class="access-state" id="mic-access"></span></h3><p id="mic-access-help">마이크를 선택한 경우에만 내 목소리를 번역합니다.</p></div><button id="open-microphone-permissions" class="text-button" type="button" data-testid="open-microphone-permissions">시스템 설정 <span aria-hidden="true">↗</span></button></div>
+    </section>
+    <div class="dialog-footer"><span>오디오 · 자막은 외부로 보내지 않습니다</span><button id="refresh-status" class="text-button" type="button" data-testid="refresh-status">상태 새로고침</button></div>
+  </dialog>
+  <dialog id="remove-dialog" class="settings-dialog discard-dialog" aria-labelledby="remove-title">
+    <h2 id="remove-title">모델을 삭제할까요?</h2>
+    <p>저장된 번역 기록은 유지됩니다. 다시 사용하려면 다운로드해야 합니다.</p>
+    <form method="dialog" class="dialog-footer">
+      <button class="text-button" value="cancel" autofocus>취소</button>
+      <button class="text-button" value="remove" id="confirm-remove">모델 삭제</button>
+    </form>
+  </dialog>
+  <template id="library-icons">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-5 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm2 5h10M7 13h6"/></svg>
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6h17M9 6V3.5h6V6M6 6l1 13a2 2 0 0 0 2 1.5h6a2 2 0 0 0 2-1.5l1-13m-8 4v6m4-6v6"/></svg>
+  </template>
+  <template id="model-setup">
+    <div class="setup-card">
+      <div class="setup-device"></div>
+      <div class="setup-title" role="status"></div>
+      <div class="setup-description"></div>
+      <div class="model-picker" hidden>
+        <span class="model-announcement" role="status" aria-atomic="true"></span>
+        <div class="model-track" tabindex="0" role="group" aria-label="모델 선택, 좌우 방향키로 변경" aria-keyshortcuts="ArrowLeft ArrowRight"></div>
+        <div class="model-nav">
+          <button type="button" class="model-prev" aria-label="이전 단계"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg></button>
+          <button type="button" class="model-next" aria-label="다음 단계"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button>
+        </div>
+        <div class="model-options" role="group" aria-label="구성별 실행 상태"><span class="model-highlight" aria-hidden="true"></span></div>
+      </div>
+      <div class="setup-space"></div>
+      <div class="setup-progress" hidden>
+        <progress aria-label="다운로드 진행률"></progress>
+        <div class="setup-transfer"></div>
+      </div>
+      <div class="setup-message" role="status"></div>
+      <div class="setup-actions">
+        <button class="install-button" type="button"></button>
+        <button class="text-button setup-cancel" type="button" hidden>설치 취소</button>
+      </div>
+      <button class="text-button model-other" type="button" hidden>다른 모델 보기</button>
+    </div>
+  </template>
+  <script>/*__CUE_SCRIPT__*/</script>
+</body>
+</html>

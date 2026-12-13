@@ -1,0 +1,72 @@
+/* CueThread primitives and semantic roles. No remote font or asset is required. */
+:root {
+  color-scheme: light dark;
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", sans-serif;
+  --text-caption: 12px;
+  --text-small: 13px;
+  --text-body: 14px;
+  --text-title: 20px;
+  --text-translation: 21px;
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --radius-small: 6px;
+  --radius-control: 10px;
+  --radius-dialog: 16px;
+  --titlebar-height: 40px;
+  --titlebar-leading: 80px;
+  --control-height: 44px;
+  --content-width: 760px;
+
+  --surface-canvas: light-dark(#f7f7f4, #1c2024);
+  --surface-panel: light-dark(#ffffff, #24292e);
+  --surface-hover: light-dark(#eaece9, #30373e);
+  --surface-pressed: light-dark(#dfe3e1, #3b444d);
+  --text-primary: light-dark(#252a2e, #edf0f2);
+  --text-secondary: light-dark(#626a71, #b1b8bf);
+  --text-tertiary: light-dark(#687078, #9aa4ad);
+  --border-subtle: light-dark(#e0e3e0, #353d44);
+  --border-strong: light-dark(#a7afb4, #75828d);
+  --accent: light-dark(#315e91, #a1c2ee);
+  --accent-soft: light-dark(#eaf0f7, #2b3c50);
+  --accent-hover: light-dark(#264e7a, #c0d8f7);
+  --action-fill: light-dark(#292f35, #e6ebef);
+  --action-hover: light-dark(#414c57, #ffffff);
+  --action-text: light-dark(#ffffff, #22282e);
+  --focus-ring: light-dark(#3977bb, #9bc7ff);
+  --status-live: light-dark(#326b5b, #a0cebb);
+  --status-live-soft: light-dark(#e8f1eb, #283d34);
+  --status-warning: light-dark(#8a5518, #e9c083);
+  --status-warning-soft: light-dark(#f8efdf, #403526);
+  --status-error: light-dark(#ab3d39, #f0b0a9);
+  --status-error-soft: light-dark(#fbedeb, #452e2d);
+  --status-stop: light-dark(#a13d39, #d28882);
+  --status-stop-hover: light-dark(#862c29, #e5a29c);
+  --status-stop-text: light-dark(#ffffff, #221b1b);
+  --speaker-0: light-dark(#285f86, #9ac9ee);
+  --speaker-1: light-dark(#86602b, #e8bf88);
+  --speaker-2: light-dark(#78509a, #ceb0ed);
+  --speaker-3: light-dark(#28705f, #94d3bd);
+  --speaker-4: light-dark(#9a4556, #eeb0bf);
+  --speaker-5: light-dark(#5b6699, #b8c2f0);
+  --speaker-6: light-dark(#706919, #d2cd83);
+  --speaker-7: light-dark(#386d78, #99d0da);
+  --shadow-overlay: 0 16px 64px light-dark(#252a2e24, #00000050), 0 2px 8px light-dark(#252a2e12, #00000030);
+  --shadow-float: 0 3px 16px light-dark(#252a2e12, #00000030);
+  --backdrop: light-dark(#20272f38, #090d1266);
+  --duration-fast: 140ms;
+}
+
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }

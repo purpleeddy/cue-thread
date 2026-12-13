@@ -1,0 +1,5 @@
+# Linux also needs the distro GTK3, WebKit2 4.1, PyGObject and libpulse packages.
+# Windows needs the Microsoft Edge WebView2 Runtime.
+pywebview==6.2.1
+SoundCard==0.4.6
+numpy>=1.26.4,<3
