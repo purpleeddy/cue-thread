@@ -736,6 +736,32 @@ fn ordinary_pause_finishes_a_turn_and_lead_in_is_bounded() {
 }
 
 #[test]
+fn only_long_clean_system_gaps_end_a_turn_early() {
+    for (mic, speech_ms, noise, expected) in [
+        (false, 7600, 1, Frame::End),
+        (false, 4000, 1, Frame::Continuing),
+        (false, 7600, 12, Frame::Continuing),
+        (true, 7600, 1, Frame::Continuing),
+    ] {
+        let mut gate = SpeechGate {
+            microphone: mic,
+            ..Default::default()
+        };
+        let signal = vec![3000; FRAME_MS as usize * SAMPLES_PER_MS];
+        for t in (0..speech_ms).step_by(FRAME_MS as usize) {
+            assert_ne!(gate.push(t, &signal), Frame::End);
+        }
+        let gap = vec![noise; signal.len()];
+        for t in (0..320).step_by(FRAME_MS as usize) {
+            assert_eq!(gate.push(speech_ms + t, &gap), Frame::Continuing);
+        }
+        assert_eq!(gate.push(speech_ms + 320, &gap), expected);
+        gate.reset();
+        assert_eq!(gate.clean_gap_ms, 0);
+    }
+}
+
+#[test]
 fn continuous_speech_is_split_before_exceeding_the_model_window() {
     let mut gate = SpeechGate::default();
     let speech = vec![-3000; FRAME_MS as usize * SAMPLES_PER_MS];
@@ -1024,4 +1050,36 @@ fn recorded_playback_reaches_the_production_audio_gate() {
             .all(|(start, end)| end - start <= MAX_UTTERANCE_MS)
     );
     eprintln!("recorded {wall_ms} ms; active segments = {segments:?}");
+}
+
+#[test]
+fn short_dip_requires_strong_system_audio_and_a_complete_sentence() {
+    for (microphone, level, expected) in [
+        (false, 3000, true),
+        (false, 400, false),
+        (true, 3000, false),
+    ] {
+        let mut gate = SpeechGate {
+            microphone,
+            ..Default::default()
+        };
+        let frame = vec![level; FRAME_MS as usize * SAMPLES_PER_MS];
+        for t in (0..8000).step_by(80) {
+            assert_ne!(gate.push(t, &frame), Frame::End);
+        }
+        let gap = vec![20; frame.len()];
+        assert_eq!(gate.push(8000, &gap), Frame::Continuing);
+        assert!(!gate.ends_clause(8080, "We agree."));
+        assert_eq!(gate.push(8080, &gap), Frame::Continuing);
+        assert_eq!(gate.ends_clause(8160, "We agree."), expected);
+        for text in [
+            "",
+            "We agree",
+            "We agree. But simplifying this would.",
+            "We agreed to.",
+            "We agree. Any questions?",
+        ] {
+            assert!(!gate.ends_clause(8160, text));
+        }
+    }
 }

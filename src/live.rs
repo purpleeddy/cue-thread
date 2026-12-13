@@ -715,6 +715,14 @@ impl Decoder {
                 self.quiet_after_split_ms = self.gate.quiet_ms;
                 return self.finish(models, at_ms + settings.frame_ms, speech_ended, emit);
             }
+            Frame::Continuing
+                if self
+                    .gate
+                    .ends_clause(at_ms + settings.frame_ms, &self.hypothesis) =>
+            {
+                self.quiet_after_split_ms = self.gate.quiet_ms;
+                return self.finish(models, at_ms + settings.frame_ms, false, emit);
+            }
             Frame::Continuing => {}
         }
         if self.gate.open && self.gate.pending.len() >= UPDATE_MS as usize * SAMPLES_PER_MS {
@@ -909,6 +917,7 @@ struct SpeechGate {
     open: bool,
     start_ms: i64,
     quiet_ms: i64,
+    clean_gap_ms: i64,
     room_level: f64,
     recent_voice_level: f64,
     strong_until_ms: i64,
@@ -1057,7 +1066,21 @@ impl SpeechGate {
         let frame_ms = self.settings.frame_ms;
         self.quiet_ms = if audible { 0 } else { self.quiet_ms + frame_ms };
         let duration = at_ms + frame_ms - self.start_ms;
-        if self.quiet_ms >= self.settings.pause_ms
+        // A clean gap late in a long system turn is a safer boundary than
+        // a forced split in the middle of the next speaker's sentence.
+        self.clean_gap_ms = if !audible && level < 8.0 {
+            self.clean_gap_ms + frame_ms
+        } else {
+            0
+        };
+        let handoff = !self.microphone
+            && self.settings.pause_ms == PAUSE_MS
+            && at_ms < self.strong_until_ms
+            && duration >= 7_200
+            && self.quiet_ms >= 400
+            && self.clean_gap_ms >= 320;
+        if handoff
+            || self.quiet_ms >= self.settings.pause_ms
             || duration >= MAX_UTTERANCE_MS
             || (self.settings.early && duration >= MAX_UTTERANCE_MS - 2_000 && self.quiet_ms >= 160)
         {
@@ -1065,6 +1088,18 @@ impl SpeechGate {
         } else {
             Frame::Continuing
         }
+    }
+
+    // A brief dip alone is not evidence of a handoff. Only cut a long,
+    // loud clause if the recognizer also predicts a complete sentence.
+    fn ends_clause(&self, end_ms: i64, text: &str) -> bool {
+        !self.microphone
+            && self.settings.pause_ms == PAUSE_MS
+            && self.quiet_ms >= 160
+            && end_ms - self.start_ms - self.quiet_ms >= 8_000
+            && self.recent_voice_level >= 1_000.0
+            && end_ms < self.strong_until_ms
+            && crate::sentences::single_complete_sentence(text)
     }
 
     fn append_frame(&mut self, pcm: &[i16], level: f64, confirmed: bool) {
@@ -1088,6 +1123,7 @@ impl SpeechGate {
     fn reset(&mut self) {
         self.open = false;
         self.quiet_ms = 0;
+        self.clean_gap_ms = 0;
         self.recent_voice_level = 0.0;
         self.pending.clear();
         self.lead_in.clear();

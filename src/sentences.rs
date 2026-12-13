@@ -5,6 +5,7 @@ const COMPLEMENT_WAIT: Duration = Duration::from_millis(1_800);
 const MAX_COMPLEMENT_GAP_MS: i64 = 1_800;
 const MAX_HISTORY: usize = 128;
 const MAX_PARTS: usize = 16;
+const LONG_TURN_MS: i64 = 8_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
@@ -116,7 +117,12 @@ impl Sentence {
     fn accepts_complement(&self, next: &Piece, now: Instant) -> bool {
         let text = self.text();
         let gap = next.start_ms.saturating_sub(self.end_ms());
-        now < self.deadline
+        // Joining a long multi-sentence turn to the next stream can hide
+        // a speaker change and delay the final caption by another full window.
+        let long_turn =
+            self.end_ms() - self.parts[0].start_ms >= LONG_TURN_MS && has_internal_boundary(&text);
+        !long_turn
+            && now < self.deadline
             && (-200..=MAX_COMPLEMENT_GAP_MS).contains(&gap)
             && self.parts.len() < MAX_PARTS
             && text.len() + next.text.len() < 4_096
@@ -561,6 +567,17 @@ fn direct_question(text: &str) -> bool {
             .iter()
             .any(|word| question_predicate(word))
         && !tokens[index + 1..].iter().any(|word| auxiliary(word))
+}
+
+fn has_internal_boundary(text: &str) -> bool {
+    text.split_whitespace()
+        .rev()
+        .skip(1)
+        .any(|word| word.ends_with(['.', '!', '?']))
+}
+
+pub(crate) fn single_complete_sentence(text: &str) -> bool {
+    text.ends_with(['.', '?', '!']) && !has_internal_boundary(text) && !unfinished(text)
 }
 
 fn unfinished(text: &str) -> bool {

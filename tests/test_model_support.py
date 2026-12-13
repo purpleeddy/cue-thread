@@ -303,6 +303,40 @@ class OfflineModels(unittest.TestCase):
                 worker.deny_external_connections(event, args)
         worker.deny_external_connections("socket.connect", (None, ("127.0.0.1", 8999)))
 
+    def test_procedural_language_uses_local_context_without_overriding_user_terms(self):
+        for phrase in ["Can I get a mover, please?", "Any late items?", "I am happy to move house."]:
+            self.assertEqual(worker.meeting_source(phrase, []), (phrase, ""))
+        source = "No late items."
+        context = ["Disclosure of members' interests."]
+        self.assertIn("추가 안건", worker.meeting_source(source, context)[1])
+        self.assertEqual(
+            worker.meeting_source(source, context + ["New topic.", "An order."]), (source, "")
+        )
+        adapter = worker.HyTranslator.__new__(worker.HyTranslator)
+        prompts = []
+
+        def complete(prompt, timeout=20):
+            prompts.append(prompt)
+            return "추가 사항은 없습니다."
+
+        adapter.complete = complete
+        adapter.translate(
+            {"text": source, "context": context, "terminology": [["late items", "추가 사항"]]}
+        )
+        self.assertNotIn("추가 안건", prompts[0])
+        self.assertIn("추가 사항", prompts[0])
+        self.assertTrue(prompts[0].endswith(source))
+
+    def test_motion_expansion_preserves_constraints_and_dates(self):
+        source = "Could I have a mover for the minutes to be accepted, but not before 18 February?"
+        expanded, _ = worker.meeting_source(source, [])
+        self.assertIn("formally propose", expanded)
+        self.assertTrue(expanded.endswith("but not before 18 February?"))
+        self.assertEqual(
+            worker.meeting_source("The floor is yours to clean.", []),
+            ("The floor is yours to clean.", ""),
+        )
+
     def test_translation_content_stays_json_data(self):
         adapter = worker.HyTranslator.__new__(worker.HyTranslator)
         captured = []

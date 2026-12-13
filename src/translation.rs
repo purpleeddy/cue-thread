@@ -210,9 +210,9 @@ pub(crate) fn translation_context(
             Vec::new()
         };
     }
-    if is_final
-        && (experiment == "source_only"
-            || (experiment != "context_baseline" && is_standalone_acknowledgment(source)))
+    // A preview may become the final caption without another translation.
+    if (is_final && experiment == "source_only")
+        || (experiment != "context_baseline" && is_standalone_acknowledgment(source))
     {
         return Vec::new();
     }
@@ -335,6 +335,7 @@ fn is_standalone_acknowledgment(text: &str) -> bool {
         |word| matches!(word, "yes" | "yeah" | "okay" | "ok" | "perfect" | "thanks");
     match (words.next(), words.next(), words.next()) {
         (Some("thank"), Some("you"), None) => true,
+        (Some("good" | "great" | "right"), Some("thank"), Some("you")) => words.next().is_none(),
         (Some(first), second, None) => acknowledgment(first) && second.is_none_or(acknowledgment),
         _ => false,
     }

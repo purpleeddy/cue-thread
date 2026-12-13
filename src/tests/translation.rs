@@ -9,7 +9,14 @@ fn english_passthrough_cannot_pass_the_korean_readiness_test() {
 
 #[test]
 fn standalone_acknowledgments_exclude_questions_and_clauses() {
-    for source in ["Yeah.", "Okay. Perfect.", "THANK YOU!", "Yes, okay."] {
+    for source in [
+        "Yeah.",
+        "Okay. Perfect.",
+        "THANK YOU!",
+        "Yes, okay.",
+        "Good. Thank you.",
+        "Great, thank you!",
+    ] {
         assert!(is_standalone_acknowledgment(source), "{source}");
     }
     for source in [
@@ -19,6 +26,8 @@ fn standalone_acknowledgments_exclude_questions_and_clauses() {
         "That is perfect.",
         "Yes, we did.",
         "Not okay.",
+        "Good. Thank you for your help.",
+        "Right, thank you?",
     ] {
         assert!(!is_standalone_acknowledgment(source), "{source}");
     }
@@ -274,7 +283,11 @@ fn context_skips_fillers_but_keeps_recent_meaning_in_order() {
         translation_context("Open the port.", &history, true, "recent_two"),
         history[4..]
     );
-    assert!(translation_context("Thanks.", &history, true, "").is_empty());
+    for final_input in [false, true] {
+        for reply in ["Thanks.", "Good. Thank you.", "Okay."] {
+            assert!(translation_context(reply, &history, final_input, "").is_empty());
+        }
+    }
     assert!(
         translation_context(
             "Next.",

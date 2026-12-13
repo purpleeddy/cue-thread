@@ -337,3 +337,15 @@ fn question_punctuation_stays_inside_closing_quotes_without_duplicates() {
         "“This is ready.”"
     );
 }
+
+#[test]
+fn long_multi_sentence_turn_cannot_absorb_another_window() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    let first = piece(1, 0, 10500, true, "We have discussed this. My name is");
+    assert!(assembler.push(first, now).is_empty());
+    let next = piece(2, 10500, 12600, true, "Teresa.");
+    let output = assembler.push(next, now);
+    assert_eq!(output.iter().map(|p| p.id).collect::<Vec<_>>(), [1, 2]);
+    assert!(output.iter().all(|p| p.is_final));
+}

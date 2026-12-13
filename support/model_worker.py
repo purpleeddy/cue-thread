@@ -158,6 +158,57 @@ def watch_parent():
     threading.Thread(target=watch, daemon=True, name="parent-watchdog").start()
 
 
+# Restrict ambiguous words to procedural phrases, never to the topic alone.
+PROCEDURE = re.compile(
+    r"\b(?:all (?:those )?in favou?r|(?:move|second|pass|put) (?:a |the )?motion|"
+    r"seconder|confirmation of (?:the )?minutes|order of (?:the )?meeting|"
+    r"disclosure of members['’]? interests|(?:council|committee|board) meeting|"
+    r"(?:have|get) a mover for the (?:minutes|motion)|start with the apologies\b.{0,350}\ba mover)\b",
+    re.I,
+)
+PROCEDURAL_TERMS = (
+    ("a seconder", "재청하실 분"),
+    ("happy to move", "제가 발의하겠습니다"),
+    ("all in favour", "찬성하시는 분"),
+    ("all in favor", "찬성하시는 분"),
+    ("aye", "찬성"),
+    ("late items", "추가 안건"),
+    ("order of meeting", "회의 진행 순서"),
+    ("disclosure of members' interests", "위원 이해관계 신고"),
+    ("the minutes", "회의록"),
+    ("that's carried", "가결되었습니다"),
+    ("it's carried", "가결되었습니다"),
+)
+
+
+def meeting_source(text, context):
+    # Expand idioms for translation only. Leave ASR, user terms and history intact.
+    source = re.sub(r"\bthe floor is yours(?=[.!]|$)", "you may speak now", text, flags=re.I)
+    if not PROCEDURE.search(" ".join([*context[-2:], text])):
+        return source, ""
+    source = re.sub(r"\bstart with the apologies\b", "start with notices of absence", source, flags=re.I)
+    source = re.sub(
+        r"\b(?:could|can) I (?:have|get) a mover for the minutes to be\b",
+        "could someone formally propose that the meeting minutes be",
+        source,
+        flags=re.I,
+    )
+    source = re.sub(
+        r"\b(?:could|can|do) I (?:have|get) a mover(?=,? please\b|[?.!]|$)",
+        "could someone formally propose the motion",
+        source,
+        flags=re.I,
+    )
+    lower = source.lower().replace("’", "'")
+    terms = [
+        f"{term} = {meaning}"
+        for term, meaning in PROCEDURAL_TERMS
+        if re.search(rf"\b{re.escape(term)}\b", lower)
+        and (term != "happy to move" or re.search(r"\bhappy to move[.,!]", lower))
+    ]
+    return source, "Meeting terminology: " + ", ".join(terms[:4]) if terms else ""
+
+
 class HyTranslator:
     def __init__(self, release: Path, eval_model: Path | None = None, server: Path | None = None):
         self.child = None
@@ -261,6 +312,10 @@ class HyTranslator:
         # The entire prompt is a JSON request field, never a shell argument.
         # Follow Hy-MT3's Source Text format without adding quotation marks.
         background = "\n".join(context[-3:])[-2000:]
+        if not terminology:
+            text, hint = meeting_source(text, context)
+            if hint:
+                background = (background + "\n" + hint).strip()
         prompt = ("[Background Information]\n" + background + "\n") if background else ""
         prompt += (
             "Translate the following English source text into Korean. "
