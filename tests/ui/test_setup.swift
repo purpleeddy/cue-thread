@@ -1,4 +1,4 @@
-// From the repository root, xcrun swift -suppress-warnings ui/test_setup.swift [snapshot-directory]
+// From the repository root, xcrun swift -suppress-warnings tests/ui/test_setup.swift [snapshot-directory]
 // Pass --wk for the WKWebView layout matrix or --layout for the in-process WebView fallback.
 // All messages go to a local array. No native commands or downloads run.
 import Cocoa

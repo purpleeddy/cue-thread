@@ -1,4 +1,4 @@
-// xcrun swift ui/test_flow.swift [snapshot-directory]
+// xcrun swift tests/ui/test_flow.swift [snapshot-directory]
 // Synthetic session snapshots only. The page has no native message handler.
 import Cocoa
 import WebKit

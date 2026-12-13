@@ -59,7 +59,7 @@ cleanup and a parent-death watchdog for app force-quit.
 Offline verification (no model download):
 
 ```sh
-python3 -I -B support/test_model_support.py
+python3 -I -B tests/test_model_support.py
 cargo test --offline --locked models::tests
 ```
 

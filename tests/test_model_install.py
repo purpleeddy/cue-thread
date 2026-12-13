@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parents[1] / "support"
 spec = importlib.util.spec_from_file_location("model_install", HERE / "model_install.py")
 installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)

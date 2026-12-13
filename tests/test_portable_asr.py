@@ -9,10 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-if __package__:
-    from . import model_worker as worker
-else:
-    import model_worker as worker
+from support import model_worker as worker
 
 
 class PCM(list):

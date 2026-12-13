@@ -5,15 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-if __package__:
-    from .model_install import Store
-else:
-    from model_install import Store
+from support.model_install import Store
 
 
 class CatalogTests(unittest.TestCase):
     def test_catalog_matches_profiles_and_pins(self):
-        folder = Path(__file__).parent
+        folder = Path(__file__).resolve().parents[1] / "support"
         base = json.loads((folder / "catalog.json").read_bytes())
         cpu = json.loads((folder / "portable_catalog.json").read_bytes())
         self.assertEqual([p["id"] for p in base["profiles"]], [p["id"] for p in cpu["profiles"]])

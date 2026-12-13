@@ -6,7 +6,7 @@ import WebKit
 
 let app = NSApplication.shared
 guard CommandLine.arguments.count == 2 else {
-  print("Usage: xcrun swift ui/test_caption_render.swift /path/to/events.jsonl")
+  print("Usage: xcrun swift tests/ui/test_caption_render.swift /path/to/events.jsonl")
   exit(2)
 }
 func source(_ name: String) throws -> String {

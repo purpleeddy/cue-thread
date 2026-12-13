@@ -6,7 +6,7 @@ CueThread는 시스템 소리와 마이크에서 들리는 영어를 한국어 �
 
 ## 시작하기
 
-Apple Silicon Mac과 macOS 26 이상을 지원합니다. Windows 11과 Ubuntu 24.04는 시험 단계입니다. [플랫폼별 지원 범위와 실행 방법](PLATFORM.md)을 확인하세요.
+Apple Silicon Mac과 macOS 26 이상을 지원합니다. Windows 11과 Ubuntu 24.04는 시험 단계입니다. [플랫폼별 지원 범위와 실행 방법](docs/platform.md)을 확인하세요.
 
 1. 앱에서 기기에 맞는 추천 모델을 확인하고 설치합니다.
 2. **새 번역**에서 시스템 소리나 마이크를 선택하고 필요한 권한을 허용합니다.
@@ -22,4 +22,4 @@ CUETHREAD_APP_OUTPUT=dist/CueThread.app bash support/build-app.sh
 open dist/CueThread.app
 ```
 
-[외부 자료와 라이선스](THIRD_PARTY_NOTICES.md)
+[외부 자료와 라이선스](docs/third-party-notices.md)

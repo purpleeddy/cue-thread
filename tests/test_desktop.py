@@ -1,4 +1,4 @@
-"""Run with python -m unittest discover -s support -p test_desktop.py."""
+"""Run with python -m unittest discover -s tests -p test_desktop.py."""
 
 import base64
 import json
@@ -9,10 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-if __package__:
-    from . import desktop
-else:
-    import desktop
+from support import desktop
 
 
 class DesktopTests(unittest.TestCase):
