@@ -1,0 +1,96 @@
+name: Desktop builds
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  package:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-26
+          - platform: windows-x64
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test application
+        run: cargo test --locked
+      - name: Check UI and Python helpers
+        if: runner.os == 'macOS'
+        run: |
+          python3 -B -m unittest discover -s tests
+          xcrun swift -suppress-warnings tests/ui/test_setup.swift --wk
+          xcrun swift -suppress-warnings tests/ui/test_flow.swift
+      - name: Check out pinned inference server
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 1579b02545274244eb159d204218d8dfab37baf0
+          path: target/asr/llama
+          persist-credentials: false
+          lfs: false
+      - name: Package macOS app
+        if: runner.os == 'macOS'
+        env:
+          CUETHREAD_SIGN_IDENTITY: '-'
+          CUETHREAD_BUILD_ASR: ${{ github.workspace }}/target/asr
+          CUETHREAD_BUILD_SPEAKER: ${{ github.workspace }}/target/speaker
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          brew list --versions python@3.12 || brew install python@3.12
+          bash support/prepare-macos.sh
+          bash support/build-app.sh
+          dist/CueThread.app/Contents/MacOS/CueThread --model-report
+          ditto -c -k --keepParent dist/CueThread.app dist/CueThread-macos-arm64.zip
+          cd dist
+          shasum -a 256 CueThread-macos-arm64.zip > CueThread-macos-arm64.zip.sha256
+      - name: Install packaging tools
+        if: runner.os == 'Windows'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.11.19'
+          enable-cache: false
+      - name: Package Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python support/build_portable.py target/asr/llama --output dist/CueThread
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location dist
+          ./CueThread/CueThread.exe --model-report
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $zip = 'CueThread-windows-x64.zip'
+          7z a -tzip -mx=3 $zip CueThread
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii -Path "$zip.sha256" -Value "$hash  $zip"
+      - name: Save package and checksum
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CueThread-${{ matrix.platform }}
+          path: |
+            dist/CueThread-${{ matrix.platform }}.zip
+            dist/CueThread-${{ matrix.platform }}.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
