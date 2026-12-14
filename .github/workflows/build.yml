@@ -88,19 +88,18 @@ jobs:
           Set-Location dist
           $process = Start-Process -FilePath ./CueThread/CueThread.exe -ArgumentList '--model-report' -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/model-report.json"
           if ($process.ExitCode -ne 0) { throw 'Model scan failed' }
-          $zip = 'CueThread-windows-x64.zip'
-          7z a -tzip -mx=3 $zip CueThread
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
-          Set-Content -Encoding ascii -Path "$zip.sha256" -Value "$hash  $zip"
+      - name: Build Windows installer and portable ZIP
+        if: runner.os == 'Windows'
+        run: ./support/package-windows.ps1
+      - name: Verify installation, launch and removal
+        if: runner.os == 'Windows'
+        run: ./support/test-windows-install.ps1
       - name: Save package and checksum
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: CueThread-${{ matrix.platform }}
-          path: |
-            dist/CueThread-${{ matrix.platform }}.zip
-            dist/CueThread-${{ matrix.platform }}.zip.sha256
+          path: dist/CueThread-${{ matrix.platform }}*
           if-no-files-found: error
           compression-level: 0
           retention-days: 5
