@@ -1,12 +1,19 @@
 # CueThread 플랫폼 지원
 
-Windows와 Linux 패키지는 시험판입니다. 모델은 설치 버튼을 누른 뒤에만 내려받습니다. 실행 파일과 같은 폴더에 있는 `resources`를 함께 유지하세요.
+[최신 릴리스](https://github.com/purpleeddy/cue-thread/releases/latest)에서 운영체제에 맞는 파일 하나를 받으세요. Windows와 Linux는 시험 단계입니다.
 
-| 대상 | 실행 | 준비 사항 |
+| 운영체제 | 파일 | 설치 및 실행 |
 |---|---|---|
-| macOS 26 이상, Apple Silicon | CueThread.app | 기존 MLX·Metal 경로와 사용자 폴더를 사용합니다. |
-| Windows 11 x64 | ZIP을 로컬 폴더에 풀고 CueThread.exe 실행 | WebView2 Runtime, .NET Framework 4.8, Visual C++ x64 런타임이 필요합니다. Python 3.12가 포함됩니다. |
-| Ubuntu 24.04 x64 또는 ARM64 | tar.gz를 풀고 폴더 안에서 `./CueThread` 실행 | 배포판의 Python 3.12와 GTK 3, WebKitGTK 4.1, PulseAudio 또는 PipeWire의 PulseAudio 호환 서버를 사용합니다. |
+| macOS 26 이상 · Apple Silicon | DMG | 파일을 열고 CueThread를 응용 프로그램 폴더로 드래그하세요. 디스크를 추출한 뒤 응용 프로그램에서 실행하세요. |
+| Windows 11 x64 | Setup.exe (권장) | 설치를 마치면 시작 메뉴에서 CueThread를 열 수 있습니다. 현재 사용자 계정에만 설치됩니다. |
+| Windows 11 x64 | Portable.zip | 압축을 모두 풀고 폴더 안의 `CueThread.exe`를 실행하세요. `resources` 폴더를 함께 두세요. |
+| Ubuntu 24.04 x64 또는 ARM64 | 직접 빌드한 tar.gz | 압축을 푼 폴더에서 `./CueThread`를 실행하세요. |
+
+처음 실행하면 **새 번역 → 추천 모델 설치**를 선택하세요. 다운로드 용량과 필요한 디스크 공간은 설치 전에 확인할 수 있습니다. 모델을 받을 때는 인터넷 연결이 필요합니다.
+
+macOS 앱과 DMG는 Developer ID로 서명했으며 Apple 공증은 받지 않았습니다. Windows 앱과 설치 파일은 서명하지 않았습니다. 운영체제의 보안 설정에 따라 실행이 제한될 수 있습니다.
+
+Windows에서는 WebView2 Runtime, .NET Framework 4.8, Visual C++ x64 런타임이 필요합니다. Python 3.12는 포함되어 있습니다. 설치형과 포터블은 같은 Windows 계정의 모델과 번역 기록을 공유합니다. 다른 PC로 포터블 폴더만 옮기면 모델과 기록은 따라가지 않습니다. 설치형은 **설정 → 앱 → 설치된 앱**에서 제거할 수 있습니다. 앱을 제거해도 모델과 기록은 남습니다.
 
 Ubuntu 데스크톱에 필요한 시스템 패키지가 없으면 다음 명령으로 설치합니다. 일반 사용자로 실행하세요.
 
@@ -66,19 +73,19 @@ Ubuntu에서는 `python3`을 사용합니다. 빌드 출력 폴더는 새 경로
 
 ## GitHub Actions 빌드
 
-[Desktop builds](../.github/workflows/build.yml)는 main에 푸시하거나 버전 태그를 만들 때, main 대상 PR과 수동 실행에서 두 운영체제를 각각 검사하고 빌드합니다. PR에서는 패키지를 올리지 않습니다. 다른 실행에서는 Actions 결과의 아티팩트를 내려받아 압축을 풀면 배포 ZIP과 SHA-256 파일이 나옵니다. 보관 기간은 5일입니다. 모델 가중치, 개인 녹음과 사용자 설정은 패키지에 넣지 않습니다.
+[Desktop builds](../.github/workflows/build.yml)는 main에 푸시하거나 버전 태그를 만들 때, main 대상 PR과 수동 실행에서 두 운영체제를 각각 검사하고 빌드합니다. PR에서는 패키지를 올리지 않습니다. 다른 실행에서는 Actions 결과의 아티팩트를 내려받아 압축을 풀면 패키지와 SHA-256 파일이 나옵니다. 보관 기간은 5일입니다. 모델 가중치, 개인 녹음과 사용자 설정은 패키지에 넣지 않습니다.
 
 | 아티팩트 | 용도 |
 |---|---|
 | `CueThread-macos-arm64` | Apple Silicon 테스트용 임시 서명 앱 |
-| `CueThread-windows-x64` | Windows x64용 서명 없는 실행 파일과 런타임 |
-| `CueThread-macos-arm64-signed` | 별도 서명 작업에서 만든 Developer ID 서명 앱 |
+| `CueThread-windows-x64` | Windows 설치형 EXE와 포터블 ZIP |
+| `CueThread-macos-arm64-signed` | Developer ID로 서명한 앱이 담긴 서명된 DMG |
 
-macOS 배포 ZIP은 압축을 푼 폴더에서 `shasum -a 256 -c CueThread-macos-arm64-signed.zip.sha256`으로 확인합니다. Windows에서는 PowerShell의 `Get-FileHash .\CueThread-windows-x64.zip` 결과를 같은 폴더의 SHA-256 파일과 비교합니다.
+릴리스 파일을 검증하려면 같은 버전의 `SHA256SUMS.txt`를 받으세요. macOS 터미널에서 `shasum -a 256 CueThread-macos-arm64.dmg`를 실행하거나 Windows PowerShell에서 `Get-FileHash .\CueThread-windows-x64-Setup.exe`를 실행한 뒤 해당 파일의 값과 비교하세요. 포터블은 파일 이름을 `CueThread-windows-x64-Portable.zip`으로 바꾸세요.
 
 ### macOS 서명
 
-저장소 소유자가 Actions에서 **Sign macOS → Run workflow**를 열고 main을 선택합니다. 입력란에 main의 Desktop builds 실행 ID를 넣습니다. 실행 주소의 `/actions/runs/` 뒤에 표시되는 숫자입니다. [서명 작업](../.github/workflows/sign.yml)은 해당 실행의 macOS 작업이 성공했고 앱 소스가 현재 main과 동일한지 확인한 후 별도 러너에서 ZIP을 다시 서명합니다.
+저장소 소유자가 Actions에서 **Sign macOS → Run workflow**를 열고 main을 선택합니다. 입력란에 main의 Desktop builds 실행 ID를 넣습니다. 실행 주소의 `/actions/runs/` 뒤에 표시되는 숫자입니다. [서명 작업](../.github/workflows/sign.yml)은 해당 실행의 macOS 작업이 성공했고 앱 소스가 현재 main과 동일한지 확인한 후 별도 러너에서 앱과 DMG를 차례로 서명합니다. DMG를 읽기 전용으로 열어 앱 서명과 응용 프로그램 폴더 링크를 검사합니다.
 
 개발자 인증서와 개인 키를 포함하는 암호화된 PKCS#12의 Base64 값은 `macos-signing` 환경의 `MACOS_CERTIFICATE_P12`, 암호는 `MACOS_CERTIFICATE_PASSWORD` Secret으로 관리합니다. 환경에서는 main 브랜치만 허용합니다. 인증서 갱신 시 두 값을 함께 교체합니다. 서명 단계 종료 시 임시 키체인을 삭제합니다. 저장소가 공개되거나 협업자가 추가되면 환경 승인자와 main 보호 규칙을 재검토하세요.
 

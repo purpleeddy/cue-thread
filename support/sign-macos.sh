@@ -29,3 +29,6 @@ sign "$app"
 codesign --verify --strict --deep "$app"
 codesign -dv --verbose=4 "$app" 2>&1 | grep '^Timestamp=' >/dev/null
 echo "Developer ID signature and secure timestamp verified."
+if [[ -n "${2:-}" ]]; then
+    bash support/sign-dmg.sh "$app" "$2" "$identity"
+fi

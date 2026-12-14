@@ -1,0 +1,26 @@
+#!/bin/bash
+# Stage the signed app without opening Finder on the build host.
+set -euo pipefail
+app=${1:?Missing signed app}
+image=${2:?Missing DMG path}
+identity=${3:?Missing Developer ID}
+work=$(mktemp -d)
+cleanup() {
+    if [[ -L "$work/mount/Applications" ]]; then
+        hdiutil detach "$work/mount" -quiet || return 1
+    fi
+    rm -r "$work"
+}
+trap cleanup EXIT
+mkdir "$work/volume" "$work/mount"
+ditto "$app" "$work/volume/CueThread.app"
+ln -s /Applications "$work/volume/Applications"
+cp .github/packaging/dmg-layout "$work/volume/.DS_Store"
+hdiutil create -quiet -volname CueThread -srcfolder "$work/volume" -fs HFS+ -format UDZO "$image"
+codesign --force --sign "$identity" --timestamp --identifier com.cuethread.mac.dmg "$image"
+codesign --verify --strict "$image"
+codesign -dv --verbose=4 "$image" 2>&1 | grep '^Timestamp=' >/dev/null
+hdiutil verify -quiet "$image"
+hdiutil attach -readonly -nobrowse -quiet -mountpoint "$work/mount" "$image"
+test "$(readlink "$work/mount/Applications")" = /Applications
+codesign --verify --strict --deep "$work/mount/CueThread.app"

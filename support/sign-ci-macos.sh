@@ -33,4 +33,4 @@ unset MACOS_CERTIFICATE_PASSWORD
 rm "$dir/identity.p12"
 security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
 security list-keychains -d user -s "$keychain"
-bash support/sign-macos.sh "$1"
+bash support/sign-macos.sh "$@"

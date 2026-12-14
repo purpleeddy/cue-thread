@@ -63,8 +63,8 @@ jobs:
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: bash support/sign-ci-macos.sh incoming/CueThread.app
-      - name: Smoke test and archive
+        run: bash support/sign-ci-macos.sh incoming/CueThread.app incoming/CueThread-macos-arm64.dmg
+      - name: Smoke test and checksum
         env:
           CUETHREAD_MODEL_HOME: ${{ github.workspace }}/target/ci-models
         run: |
@@ -74,12 +74,11 @@ jobs:
           "$app/Contents/Resources/runtime/bin/speaker-python3" -I -c 'import sherpa_onnx'
           "$app/Contents/Resources/llama-server" --version
           "$app/Contents/MacOS/CueThread" --model-report > "$RUNNER_TEMP/model-report.json"
-          ditto -c -k --keepParent "$app" CueThread-macos-arm64-signed.zip
-          shasum -a 256 CueThread-macos-arm64-signed.zip > CueThread-macos-arm64-signed.zip.sha256
+          shasum -a 256 CueThread-macos-arm64.dmg > CueThread-macos-arm64.dmg.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: CueThread-macos-arm64-signed
-          path: incoming/CueThread-macos-arm64-signed.zip*
+          path: incoming/CueThread-macos-arm64.dmg*
           if-no-files-found: error
           compression-level: 0
           retention-days: 5
