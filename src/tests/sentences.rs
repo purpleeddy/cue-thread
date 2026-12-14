@@ -11,8 +11,7 @@ fn piece(id: u64, start: i64, end: i64, final_input: bool, text: &str) -> Piece 
 }
 
 #[test]
-#[cfg(not(target_os = "macos"))]
-fn slow_cpu_preview_waits_for_the_complete_transcript() {
+fn slow_preview_waits_for_the_complete_transcript() {
     let mut assembler = SentenceAssembler::default();
     let now = Instant::now();
     assembler.push(piece(1, 0, 1000, false, "The train leaves."), now);
@@ -21,6 +20,33 @@ fn slow_cpu_preview_waits_for_the_complete_transcript() {
     let final_piece = piece(1, 0, 3500, true, "The train leaves at eight.");
     assert_eq!(assembler.push(final_piece.clone(), later), [final_piece]);
     assert!(assembler.flush().is_none());
+}
+
+#[test]
+fn unchanged_words_across_a_long_pause_do_not_commit_a_partial_voice_sample() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    let phrase = "I know the options.";
+    assembler.push(piece(1, 0, 1500, false, phrase), now);
+    assert!(
+        assembler
+            .push(
+                piece(1, 0, 3000, false, phrase),
+                now + Duration::from_millis(1500)
+            )
+            .is_empty()
+    );
+    assert!(assembler.flush_due(now + COMPLEMENT_WAIT).is_none());
+    let update = piece(1, 0, 4000, false, "I know the options. Yes.");
+    assert_eq!(
+        assembler.push(update.clone(), now + Duration::from_millis(2500)),
+        [update]
+    );
+    let final_turn = piece(1, 0, 4800, true, "I know the options. Yes, yes.");
+    assert_eq!(
+        assembler.push(final_turn.clone(), now + Duration::from_secs(3)),
+        [final_turn]
+    );
 }
 
 #[test]
@@ -348,4 +374,82 @@ fn long_multi_sentence_turn_cannot_absorb_another_window() {
     let output = assembler.push(next, now);
     assert_eq!(output.iter().map(|p| p.id).collect::<Vec<_>>(), [1, 2]);
     assert!(output.iter().all(|p| p.is_final));
+}
+
+#[test]
+fn quantity_fragments_only_wait_for_a_matching_continuation() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    assembler.push(piece(1, 0, 1200, true, "We have a ton."), now);
+    let mut updates = assembler.push(piece(2, 1250, 1900, true, "Of questions."), now);
+    updates.extend(assembler.flush());
+    assert_eq!(
+        updates.last().unwrap().text.to_lowercase(),
+        "we have a ton of questions."
+    );
+    assert!(!needs_complement("It weighs a ton."));
+    assert!(turn_restart("We have a ton.", "Next topic.", 100));
+    assert!(turn_restart("We have items to get to.", "Ah.", 120));
+}
+
+#[test]
+fn repeated_condition_can_take_an_adjacent_noun_phrase_but_not_a_reply() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    let first = "No matter where you work, and no matter.";
+    assert!(
+        assembler
+            .push(piece(1, 0, 2900, true, first), now)
+            .is_empty()
+    );
+    assembler.push(piece(2, 2900, 3300, false, "Your."), now);
+    let output = assembler.push(piece(2, 2900, 4100, true, "Your schedule."), now);
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0].id, 1);
+    assert_eq!(
+        output[0].text.to_lowercase(),
+        "no matter where you work, and no matter your schedule."
+    );
+    assert!(!needs_complement("No matter."));
+    assert!(!needs_complement("It is of no matter."));
+    assert!(turn_restart(first, "Okay.", 0));
+    assert!(turn_restart(first, "Your turn.", 500));
+}
+
+#[test]
+fn a_paused_reply_has_its_own_id_even_if_the_draft_changes() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    assembler.push(piece(1, 0, 1200, true, "We planned to finish, but."), now);
+    assembler.push(piece(2, 1500, 1840, false, "Yeah."), now);
+    let reply = piece(2, 1500, 2900, true, "I had two questions.");
+    let mut updates = assembler.push(reply.clone(), now);
+    updates.extend(assembler.flush());
+    assert_eq!(updates.last(), Some(&reply));
+    assert!(!turn_restart(
+        "We planned to finish, but.",
+        "I paused.",
+        100
+    ));
+    assert!(!turn_restart("My name is.", "Kim.", 750));
+}
+
+#[test]
+fn identical_audio_gap_can_straddle_the_complement_deadline() {
+    let now = Instant::now();
+    for (delay_ms, expected_ids) in [(1788, vec![1]), (1802, vec![1, 2])] {
+        let mut assembler = SentenceAssembler::default();
+        assembler.push(piece(1, 0, 4720, true, "We need a"), now);
+        let mut emitted = assembler.push(
+            piece(2, 6000, 7500, true, "new plan."),
+            now + Duration::from_millis(delay_ms),
+        );
+        emitted.extend(assembler.flush());
+        let ids: Vec<_> = emitted
+            .iter()
+            .filter(|p| p.is_final)
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, expected_ids);
+    }
 }

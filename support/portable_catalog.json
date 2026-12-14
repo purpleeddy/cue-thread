@@ -1,38 +1,14 @@
 {
-  "profiles": [
-    {
-      "id": "light",
-      "name": "가볍게",
-      "asr": "Qwen3-ASR 0.6B (CPU)",
-      "translation": "Hy-MT3 1.8B Q4_K_M",
+  "recognizers": {
+    "qwen06": {
       "qwen": "qwen06cpu",
-      "hy": "hy18q4"
+      "asr": "Qwen3-ASR 0.6B (CPU)"
     },
-    {
-      "id": "balanced",
-      "name": "균형 있게",
-      "asr": "Qwen3-ASR 0.6B (CPU)",
-      "translation": "Hy-MT3 1.8B Q8_0",
-      "qwen": "qwen06cpu",
-      "hy": "hy18q8"
-    },
-    {
-      "id": "efficient",
-      "name": "인식 강화",
-      "asr": "Qwen3-ASR 1.7B (CPU)",
-      "translation": "Hy-MT3 1.8B Q4_K_M",
+    "qwen17": {
       "qwen": "qwen17cpu",
-      "hy": "hy18q4"
-    },
-    {
-      "id": "accurate",
-      "name": "정확도 우선",
-      "asr": "Qwen3-ASR 1.7B (CPU)",
-      "translation": "Hy-MT3 1.8B Q8_0",
-      "qwen": "qwen17cpu",
-      "hy": "hy18q8"
+      "asr": "Qwen3-ASR 1.7B (CPU)"
     }
-  ],
+  },
   "components": {
     "qwen06cpu": {
       "files": [

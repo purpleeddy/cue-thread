@@ -2,16 +2,16 @@
 //! The old active.json remains readable by CueThread 0.1.x.
 use crate::{
     Event,
+    catalog::catalog,
     device::Device,
+    inventory::{active_id, read_json, selection, store},
     models::{self, Models},
 };
 use serde_json::{Value, json};
 use std::{
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io::Write,
     path::Path,
-    process::Stdio,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -21,38 +21,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CATALOG: &str = include_str!("../support/catalog.json");
-const INSTALLER: &str = include_str!("../support/model_install.py");
 const SAMPLE: &[u8] = include_bytes!("../support/sample.pcm");
 const PAUSE: u64 = 1;
 const CANCEL: u64 = 2;
 type Result<T> = std::result::Result<T, String>;
-
-fn catalog() -> Result<Value> {
-    let base: Value = serde_json::from_str(CATALOG).map_err(|_| "모델 목록을 읽지 못했습니다.")?;
-    #[cfg(not(target_os = "macos"))]
-    {
-        let mut cpu: Value = serde_json::from_str(include_str!("../support/portable_catalog.json"))
-            .map_err(|_| "CPU 모델 목록을 읽지 못했습니다.")?;
-        for key in ["hy18q4", "hy18q8", "speaker"] {
-            cpu["components"][key] = base["components"][key].clone();
-        }
-        Ok(cpu)
-    }
-    #[cfg(target_os = "macos")]
-    Ok(base)
-}
-fn read_json(path: &Path) -> Value {
-    fs::metadata(path)
-        .ok()
-        .filter(|m| m.len() < 32000)
-        .and_then(|_| fs::read(path).ok())
-        .and_then(|s| serde_json::from_slice(&s).ok())
-        .unwrap_or(Value::Null)
-}
-fn selection(root: &Path) -> Value {
-    read_json(&root.join("selection.json"))
-}
 
 // Bump when pacing, inference settings or latency thresholds change.
 const BENCHMARK_REVISION: u32 = 1;
@@ -94,24 +66,14 @@ fn retain_current_measurements(state: &mut Value, catalog: &Value) {
     });
 }
 
-fn active_id<'a>(scan: &Value, state: &'a Value) -> &'a str {
-    for key in ["active", "previous"] {
-        if let Some(id) = state[key]["id"].as_str()
-            && scan["paths"][id]["qwen"].is_string()
-        {
-            return id;
-        }
-    }
-    if scan["profiles"].as_array().is_some_and(|profiles| {
-        profiles
-            .iter()
-            .any(|p| p["id"] == "accurate" && p["installed"] == true && p["legacy"] == true)
-    }) {
-        "accurate"
-    } else {
-        ""
+fn bind_measurements(state: &mut Value, device: &Device) {
+    let key = device.hardware_key();
+    if state["hardware"] != key {
+        state["measurements"] = json!({});
+        state["hardware"] = json!(key);
     }
 }
+
 #[derive(Default)]
 pub struct Manager {
     task: Option<thread::JoinHandle<()>>,
@@ -171,69 +133,14 @@ impl Task<'_> {
         let _ = self.events.send(Event::InstallUpdate(job));
     }
     fn script(&self, root: &Path, action: &str, state: &Value) -> Result<Value> {
-        let python = models::runtime_python();
-        let mut command = models::local_command(&python);
-        command
-            .args(["-I", "-B", "-u", "-c", INSTALLER])
-            .arg(root)
-            .args([action, self.id]);
-        if action == "remove" {
-            for key in ["active", "previous"] {
-                if let Some(id) = state[key]["id"].as_str() {
-                    command.arg(id);
-                }
-            }
-            if root.join("active.json").is_file() {
-                command.arg("accurate");
-            }
-        }
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut process = models::Process::spawn(&mut command)?;
-        let catalog = catalog()?;
-        writeln!(process.child.stdin.take().unwrap(), "{catalog}")
-            .map_err(|_| "설치기에 연결할 수 없습니다.")?;
-        let lines = models::line_channel(process.child.stdout.take().unwrap());
-        let start = Instant::now();
-        let mut last = Instant::now() - Duration::from_secs(1);
-        let mut stage = String::new();
-        let mut result = None;
-        loop {
-            if action != "cancel" && action != "scan" && self.signal.load(Ordering::Acquire) != 0 {
-                return Err("작업 중단".into());
-            }
-            if start.elapsed() > Duration::from_secs(if action == "scan" { 10 } else { 7200 }) {
-                return Err("시간이 초과되었습니다. 이어받기를 선택하세요.".into());
-            }
-            match lines.recv_timeout(Duration::from_millis(80)) {
-                Ok(line) => {
-                    let value: Value = serde_json::from_slice(&line?)
-                        .map_err(|_| "설치 상태를 읽지 못했습니다.")?;
-                    if value["profiles"].is_array() {
-                        result = Some(value);
-                    } else if value["stage"] == "error" {
-                        return Err(value["message"].as_str().unwrap_or("설치 오류").into());
-                    } else if value["stage"] != stage
-                        || value["received"] == value["total"]
-                        || last.elapsed() >= Duration::from_millis(150)
-                    {
-                        stage = value["stage"].as_str().unwrap_or_default().to_owned();
-                        self.progress(value);
-                        last = Instant::now();
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(_) => break,
-            }
-        }
-        if process.child.wait().is_ok_and(|s| s.success())
-            && let Some(scan) = result
-        {
-            return Ok(scan);
-        }
-        Err("앱의 실행 환경과 모델 폴더 접근 권한을 확인하세요.".into())
+        store::run(
+            root,
+            action,
+            self.id,
+            state,
+            || self.signal.load(Ordering::Acquire) != 0,
+            |job| self.progress(job),
+        )
     }
 
     fn execute(&self, root: &Path, action: &str, state: &mut Value) -> Result<(Value, Value)> {
@@ -266,7 +173,7 @@ impl Task<'_> {
                     let mut models = Models::for_candidate(root, paths)?;
                     models.set_cancellation(self.signal.clone(), 0);
                     let mut stats = benchmark(&mut models)?;
-                    let key = measurement_key(&catalog()?, self.id, SAMPLE, BENCHMARK_REVISION)
+                    let key = measurement_key(catalog()?, self.id, SAMPLE, BENCHMARK_REVISION)
                         .ok_or("모델 구성을 확인할 수 없습니다.")?;
                     stats["key"] = json!(key);
                     if self.signal.load(Ordering::Acquire) != 0 {
@@ -321,11 +228,16 @@ impl Task<'_> {
         action: &str,
         probe: Option<(&mut Models, &mut (bool, bool))>,
     ) -> Result<Value> {
+        if action != "scan" && !crate::catalog::allows(action, self.id) {
+            return Err("등록되지 않은 모델입니다.".into());
+        }
         let mut state = selection(root);
         if !state.is_object() {
             state = json!({});
         }
-        retain_current_measurements(&mut state, &catalog()?);
+        let device = Device::measure();
+        bind_measurements(&mut state, &device);
+        retain_current_measurements(&mut state, catalog()?);
         let pending = root.join("pending.json");
         if action == "install" {
             fs::create_dir_all(root).map_err(|_| "모델 폴더를 만들 수 없습니다.")?;
@@ -356,18 +268,18 @@ impl Task<'_> {
             let _ = fs::remove_file(pending);
         }
         let active = active_id(&scan, &state);
-        let device = Device::measure();
+        // Installation or benchmarking can take minutes. Refresh transient load.
+        let device = if action == "scan" {
+            device
+        } else {
+            Device::measure()
+        };
         let slow = state["measurements"][active]["slow"] == true;
         let mut list = scan["profiles"].as_array().ok_or("모델 목록 오류")?.clone();
         for p in &mut list {
             let id = p["id"].as_str().unwrap_or_default();
             let measured = &state["measurements"][id];
-            let description = match id {
-                "light" => "저장 공간과 메모리 사용을 줄입니다.",
-                "balanced" => "작은 음성 인식 모델과 정밀한 번역 모델을 사용합니다.",
-                "efficient" => "긴 발화 인식에 집중하고 번역 모델 크기를 줄입니다.",
-                _ => "음성 인식과 번역 모두에 큰 모델을 사용합니다.",
-            };
+            let description = p["detail"].as_str().ok_or("모델 목록 오류")?;
             let detail = if let Some(ms) = measured["final_ms"].as_u64() {
                 format!(
                     "{} 샘플 최종 지연 {}ms{}",
@@ -387,7 +299,11 @@ impl Task<'_> {
             p["suitability_reason"] = json!(why);
             p["reason"] = json!(detail);
             p["slow"] = measured["slow"].clone();
+            p["asr_ratio"] = measured["asr_ratio"].clone();
+            p["final_ms"] = measured["final_ms"].clone();
+            p["first_ms"] = measured["first_ms"].clone();
         }
+        Device::annotate_related_profiles(&mut list);
         if job["stage"] == "paused" {
             let item = if job["id"] == "speaker" {
                 Some(&scan["speaker"])
@@ -426,27 +342,12 @@ impl Task<'_> {
             }
         }
         Ok(
-            json!({"profiles":list,"speaker_profile":scan["speaker"],"speaker":scan["speaker"]["installed"],
-            "active":active,"previous":state["previous"]["id"],"recommended":recommended,"reason":reason,
+            json!({"tiers":device.display_tiers(&recommended),"profiles":list,"speaker_profile":scan["speaker"],"speaker":scan["speaker"]["installed"],
+            "active":active,"previous":crate::inventory::selected_id(&state,"previous"),"recommended":recommended,"reason":reason,
             "free_bytes":scan["free_bytes"],"device":device.summary(),"job":job}),
         )
     }
 }
-// Re-resolve paths from the embedded catalog, never from mutable selection data.
-pub fn active_paths(root: &Path) -> Option<Value> {
-    let (tx, _) = mpsc::channel();
-    let state = selection(root);
-    let scan = Task {
-        events: &tx,
-        signal: Arc::default(),
-        id: "",
-    }
-    .script(root, "scan", &state)
-    .ok()?;
-    let id = active_id(&scan, &state);
-    scan["paths"].get(id).cloned()
-}
-
 /// Explicit local-only diagnostic and activation. Never fetch missing components.
 pub fn activate_installed(id: &str) -> Result<Value> {
     let (tx, _) = mpsc::channel();
@@ -522,7 +423,7 @@ mod tests {
 
     #[test]
     fn measurements_follow_sample_method_and_component_pins() {
-        let mut catalog = catalog().unwrap();
+        let mut catalog = catalog().unwrap().clone();
         let key = |id| measurement_key(&catalog, id, SAMPLE, BENCHMARK_REVISION).unwrap();
         let light = key("light");
         assert_ne!(
@@ -553,22 +454,59 @@ mod tests {
     }
 
     #[test]
-    fn invalid_selection_cannot_override_validated_inventory() {
-        let state = json!({"active":{"id":"balanced"},"previous":{"id":"accurate"}});
-        let mut scan = json!({"paths":{"accurate":{"qwen":"q"}},"profiles":[{"id":"accurate","installed":true,"legacy":true}]});
-        assert_eq!(active_id(&scan, &state), "accurate");
-        assert_eq!(active_id(&scan, &json!({"measurements":{}})), "accurate");
-        scan["profiles"][0]["legacy"] = json!(false);
-        assert_eq!(active_id(&scan, &Value::Null), "");
-        scan["paths"] = json!({});
-        assert_eq!(active_id(&scan, &state), "");
+    fn transferring_installations_requires_new_timings_but_keeps_both_selections() {
+        let mut state = json!({
+            "active":{"id":"accurate"}, "previous":{"id":"balanced"},
+            "measurements":{"accurate":{"final_ms":800,"slow":false}}
+        });
+        let mut machine: Device = serde_json::from_value(json!({
+            "cpu":"machine A", "cores":14, "total":25769803776u64, "gpu":"gpu"
+        }))
+        .unwrap();
+        bind_measurements(&mut state, &machine);
+        assert_eq!(state["measurements"], json!({}));
+        state["measurements"]["accurate"] = json!({"final_ms":800,"slow":false});
+        bind_measurements(&mut state, &machine);
+        assert_eq!(state["measurements"]["accurate"]["final_ms"], 800);
+        machine = serde_json::from_value(json!({
+            "cpu":"machine B", "cores":14, "total":25769803776u64, "gpu":"gpu"
+        }))
+        .unwrap();
+        bind_measurements(&mut state, &machine);
+        assert_eq!(state["measurements"], json!({}));
+        assert_eq!(state["active"]["id"], "accurate");
+        assert_eq!(state["previous"]["id"], "balanced");
     }
+
     #[test]
     fn bundled_sample_has_voice_and_fits_stream() {
         let data = samples();
         assert_eq!(data.len(), 108800);
         assert!(data.iter().any(|s| s.unsigned_abs() > 1000));
     }
+    #[test]
+    fn unknown_install_cannot_overwrite_pending_selection() {
+        let root = std::env::temp_dir().join(format!("ct-unknown-install-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let pending = root.join("pending.json");
+        fs::write(&pending, br#"{"id":"light"}"#).unwrap();
+        let (tx, _) = mpsc::channel();
+        for (id, action) in [
+            ("unknown", "install"),
+            ("speaker", "activate"),
+            ("speaker", "benchmark"),
+        ] {
+            let task = Task {
+                events: &tx,
+                id,
+                signal: Arc::default(),
+            };
+            assert!(task.run(&root, action, None).is_err());
+            assert_eq!(read_json(&pending)["id"], "light");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn fresh_inventory_and_interrupted_install_are_offline() {
         let root = std::env::temp_dir().join(format!("ct-inventory-{}", std::process::id()));

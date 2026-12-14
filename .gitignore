@@ -14,6 +14,21 @@ __pycache__/
 *.key
 /.local/
 
+# Local recordings, subtitles and evaluation traces
+*.wav
+*.pcm
+!/support/sample.pcm
+*.flac
+*.m4a
+*.mp3
+*.mp4
+*.webm
+*.mov
+*.vtt
+*.srt
+*.jsonl
+*.log
+
 # Keep local research and design drafts out of distribution.
 /evaluation/
 /docs/*

@@ -6,7 +6,9 @@
       "asr": "Qwen3-ASR 0.6B 8-bit",
       "translation": "Hy-MT3 1.8B Q4_K_M",
       "qwen": "qwen06",
-      "hy": "hy18q4"
+      "hy": "hy18q4",
+      "description": "저장 공간과 메모리를 적게 사용해요.",
+      "detail": "저장 공간과 메모리 사용을 줄입니다."
     },
     {
       "id": "balanced",
@@ -14,7 +16,9 @@
       "asr": "Qwen3-ASR 0.6B 8-bit",
       "translation": "Hy-MT3 1.8B Q8_0",
       "qwen": "qwen06",
-      "hy": "hy18q8"
+      "hy": "hy18q8",
+      "description": "가벼운 음성 인식과 정밀한 번역을 함께 사용해요.",
+      "detail": "작은 음성 인식 모델과 정밀한 번역 모델을 사용합니다."
     },
     {
       "id": "efficient",
@@ -22,7 +26,9 @@
       "asr": "Qwen3-ASR 1.7B 8-bit",
       "translation": "Hy-MT3 1.8B Q4_K_M",
       "qwen": "qwen17",
-      "hy": "hy18q4"
+      "hy": "hy18q4",
+      "description": "긴 문장 인식에 집중하고 번역 모델은 가볍게 유지해요.",
+      "detail": "긴 발화 인식에 집중하고 번역 모델 크기를 줄입니다."
     },
     {
       "id": "accurate",
@@ -30,7 +36,29 @@
       "asr": "Qwen3-ASR 1.7B 8-bit",
       "translation": "Hy-MT3 1.8B Q8_0",
       "qwen": "qwen17",
-      "hy": "hy18q8"
+      "hy": "hy18q8",
+      "description": "큰 음성 인식 모델과 정밀한 번역 모델을 함께 사용해요.",
+      "detail": "음성 인식과 번역 모두에 큰 모델을 사용합니다."
+    },
+    {
+      "id": "advanced",
+      "name": "번역 강화",
+      "asr": "Qwen3-ASR 1.7B 8-bit",
+      "translation": "Hy-MT3 7B Q4_K_M",
+      "qwen": "qwen17",
+      "hy": "hy7q4",
+      "description": "메모리 부담을 낮춰 더 큰 번역 모델을 사용해요.",
+      "detail": "큰 번역 모델의 메모리 사용량을 줄인 구성입니다."
+    },
+    {
+      "id": "maximum",
+      "name": "최고 사양",
+      "asr": "Qwen3-ASR 1.7B 8-bit",
+      "translation": "Hy-MT3 7B Q8_0",
+      "qwen": "qwen17",
+      "hy": "hy7q8",
+      "description": "가장 큰 번역 모델을 높은 정밀도로 실행해요.",
+      "detail": "큰 번역 모델을 높은 정밀도로 실행합니다."
     }
   ],
   "components": {
@@ -167,6 +195,26 @@
           "size": 1908528448,
           "sha256": "03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8",
           "url": "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q8_0.gguf?download=true"
+        }
+      ]
+    },
+    "hy7q4": {
+      "files": [
+        {
+          "path": "Hy-MT3-7B-Q4_K_M.gguf",
+          "size": 5145531232,
+          "sha256": "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
+          "url": "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/4447cb3fa166b0a9b7219fe942a7fa979ac46423/Hy-MT3-7B-Q4_K_M.gguf?download=true"
+        }
+      ]
+    },
+    "hy7q8": {
+      "files": [
+        {
+          "path": "Hy-MT3-7B-Q8_0.gguf",
+          "size": 8725748608,
+          "sha256": "f116ef733c802630375183ba5f6c8f92506f2d354ed708f5b2b9efb7cf621849",
+          "url": "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/4447cb3fa166b0a9b7219fe942a7fa979ac46423/Hy-MT3-7B-Q8_0.gguf?download=true"
         }
       ]
     },

@@ -85,9 +85,19 @@ class OfflineInstaller(unittest.TestCase):
         scan = json.loads(result.stdout)
         self.assertFalse(list(self.root.iterdir()))
         self.assertEqual(scan["paths"], {})
-        self.assertEqual(len(scan["profiles"]), 4)
+        self.assertEqual(len(scan["profiles"]), 6)
         self.assertFalse(scan["speaker"]["installed"])
         self.assertEqual(scan["profiles"][0]["download_bytes"], 1_010_771_234 + 1_348_432_160)
+
+    def test_unknown_or_ambiguous_profile_never_starts_a_transfer(self):
+        with self.assertRaises(ValueError):
+            self.store().run("install", "unknown", [])
+        for ident in ("speaker", "balanced"):
+            self.catalog["profiles"][0]["id"] = ident
+            with self.assertRaises(ValueError):
+                self.store()
+        self.assertEqual(self.requests, [])
+        self.assertFalse(list(self.root.iterdir()))
 
     def test_actionable_errors(self):
         for error, hint in [
@@ -294,6 +304,46 @@ class OfflineInstaller(unittest.TestCase):
         store.run("remove", "speaker", ["accurate"])
         self.assertFalse(store.scan()["speaker"]["installed"])
 
+    def test_7b_removal_keeps_shared_asr_in_both_directions(self):
+        portable = json.loads((HERE / "portable_catalog.json").read_bytes())
+        for asr in ("qwen17", "qwen17cpu"):
+            catalog = copy.deepcopy(self.catalog)
+            if asr == "qwen17cpu":
+                for profile in catalog["profiles"]:
+                    profile.update(portable["recognizers"][profile["qwen"]])
+                for key in ("qwen06", "qwen17"):
+                    catalog["components"][key + "cpu"] = catalog["components"].pop(key)
+            for removed, kept in (
+                ("advanced", "maximum"),
+                ("maximum", "advanced"),
+                ("maximum", "accurate"),
+                ("efficient", "advanced"),
+            ):
+                with self.subTest(asr=asr, removed=removed, kept=kept):
+                    root = self.root / f"{asr}-{removed}-{kept}"
+                    root.mkdir()
+                    store = installer.Store(root, catalog)
+                    store.install(removed)
+                    store.install(kept)
+                    for protected in ([removed, kept], [kept, removed]):
+                        with self.assertRaises(ValueError):
+                            store.run("remove", removed, protected)
+                    store.run("remove", removed, [])
+                    store.run("verify", kept, [])
+                    self.assertFalse((root / "components" / store.keys(removed)[1]).exists())
+                    self.assertTrue((root / "components" / asr).exists())
+                    store.run("remove", kept, [])
+                    self.assertFalse((root / "components" / asr).exists())
+
+    def test_original_implicit_pairs_do_not_prevent_removal(self):
+        store = self.store()
+        store.install("accurate")
+        store.install("light")
+        self.assertTrue(store.status("efficient")["installed"])
+        self.assertTrue(store.status("balanced")["installed"])
+        store.run("remove", "accurate", ["light"])
+        self.assertEqual(set(store.scan()["paths"]), {"light"})
+
     def test_legacy_read_only(self):
         release = self.root / "releases/v1"
         manifest = dict(directory="v1")
@@ -310,6 +360,11 @@ class OfflineInstaller(unittest.TestCase):
             store.run("remove", "accurate", [])
         self.assertTrue(store.status("accurate")["installed"])
         self.assertFalse(self.requests)
+        store.install("advanced")
+        store.run("remove", "advanced", ["accurate"])
+        store.run("verify", "accurate", [])
+        self.assertTrue(store.status("accurate")["legacy"])
+        self.assertFalse((self.root / "components/hy7q4").exists())
 
     def test_symlink_rejected(self):
         outside = self.root.parent / "unrelated"

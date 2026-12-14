@@ -77,6 +77,7 @@ class FakeStreamingSession:
         assert settings["max_context_sec"] == 12.0
         state = SimpleNamespace(
             context=settings["context"],
+            language=settings["language"],
             text="",
             stable_text="",
             samples=0,
@@ -112,6 +113,127 @@ class FakeStreamingSession:
 
 
 class OfflineModels(unittest.TestCase):
+    def test_hy7_profiles_pass_the_pinned_file_to_the_local_server(self):
+        base = json.loads((SUPPORT / "catalog.json").read_bytes())
+        portable = json.loads((SUPPORT / "portable_catalog.json").read_bytes())
+        for ident, key, quant, size in (
+            ("advanced", "hy7q4", "Q4_K_M", 5_145_531_232),
+            ("maximum", "hy7q8", "Q8_0", 8_725_748_608),
+        ):
+            profile = next(p for p in base["profiles"] if p["id"] == ident)
+            self.assertEqual((profile["qwen"], profile["hy"]), ("qwen17", key))
+            self.assertEqual(portable["recognizers"][profile["qwen"]]["qwen"], "qwen17cpu")
+            (entry,) = base["components"][key]["files"]
+            self.assertEqual(entry["size"], size)
+            self.assertEqual(entry["path"], f"Hy-MT3-7B-{quant}.gguf")
+            self.assertEqual(
+                entry["url"],
+                "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/"
+                f"4447cb3fa166b0a9b7219fe942a7fa979ac46423/{entry['path']}?download=true",
+            )
+            with (
+                tempfile.TemporaryDirectory() as root,
+                patch.object(worker.socket, "socket") as socket,
+                patch.object(worker.subprocess, "Popen") as spawn,
+                patch.object(worker.HyTranslator, "request", return_value={"status": "ok"}),
+            ):
+                model = Path(root) / "모델 파일" / key / entry["path"]
+                socket.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 1)
+                spawn.return_value.poll.return_value = None
+                adapter = worker.HyTranslator(Path(root), model)
+                adapter.close()
+                args = spawn.call_args.args[0]
+                self.assertEqual(args[args.index("--model") + 1], str(model))
+                self.assertIn("--offline", args)
+                self.assertIn("--jinja", args)
+
+    def test_meeting_idioms_preserve_literal_weight_and_negation(self):
+        def expand(phrase):
+            return worker.meeting_source(phrase, [])[0]
+
+        self.assertEqual(
+            expand("We don't have a ton of items to get to."),
+            "We don't have many agenda items to discuss.",
+        )
+        self.assertEqual(expand("I got a ton of questions."), "I got many questions.")
+        for phrase in ["We have a ton of steel.", "It weighs 1 ton.", "A ton of emailsales."]:
+            self.assertEqual(expand(phrase), phrase)
+
+    def test_automatic_stream_language_is_opt_in(self):
+        adapter = worker.QwenRecognizer.__new__(worker.QwenRecognizer)
+        adapter.session = SimpleNamespace(init_streaming=lambda **kwargs: kwargs["language"])
+        for enabled, expected in [("0", "English"), ("1", None), ("true", "English")]:
+            with patch.dict(os.environ, {"CUETHREAD_BILINGUAL": enabled}):
+                self.assertEqual(adapter.new_stream(), expected)
+
+    def test_vote_roles_preserve_the_question_and_response(self):
+        source, _ = worker.meeting_source("Can we get a mover and seconder for item 8?", [])
+        self.assertIn("proposer of the motion and a seconder", source)
+        self.assertTrue(source.endswith("for item 8?"))
+        question = "Do we have a second?"
+        context = ["I make a motion to defer."]
+        self.assertEqual(worker.meeting_source(question, context)[0], "Is there a seconder?")
+        self.assertEqual(
+            worker.meeting_source(question + " Second. All in favour?", [])[0],
+            "Is there a seconder? I will second the motion. All in favour?",
+        )
+        self.assertEqual(
+            worker.meeting_source("Yes, motion carries.", [])[0], "Yes, the motion is approved."
+        )
+        for phrase in ["Do we have a second option?", "The motion carries energy.", "Second."]:
+            self.assertEqual(worker.meeting_source(phrase, context)[0], phrase)
+        self.assertEqual(worker.meeting_source(question, ["The board meeting ran late."])[0], question)
+
+    def test_procedural_clarification_requires_the_correct_sense(self):
+        question = "Are the council happy if we take these together?"
+        self.assertIn("agree to consider", worker.meeting_source(question, [])[0])
+        notice = "The meeting notice was circulated. We can take it as read."
+        self.assertTrue(worker.meeting_source(notice, [])[0].endswith("notice already read."))
+        context = ["Declarations of interests."]
+        self.assertIn("이해관계", worker.meeting_source("Did anyone declare any interest?", context)[1])
+        for phrase in ["We can take it as read.", "She paid no interest.", "Are council happy today?"]:
+            self.assertEqual(worker.meeting_source(phrase, context)[0], phrase)
+
+    def test_voting_terms_require_a_procedural_context(self):
+        phrase = "There was only one no vote."
+        self.assertEqual(worker.meeting_source(phrase, []), (phrase, ""))
+        source, _ = worker.meeting_source(phrase, ["The motion carried."])
+        self.assertIn("one vote against the motion", source)
+        self.assertIn(
+            "two votes against it", worker.meeting_source("The motion carried with two no votes.", [])[0]
+        )
+        for phrase in ["No vote took place.", "No voters showed up.", "The motion sensor is off."]:
+            self.assertEqual(worker.meeting_source(phrase, ["The motion carried."])[0], phrase)
+        speech = "Pass a motion to move into public. Excluded."
+        self.assertIn("private meeting", worker.meeting_source(speech, [])[0])
+        self.assertIn("stop the live broadcast", worker.meeting_source("Go off live.", [speech])[0])
+        self.assertEqual(worker.meeting_source("Go off live.", [])[0], "Go off live.")
+
+    @patch.dict(os.environ, {"CUETHREAD_BILINGUAL": "1"})
+    def test_unexpected_script_replays_only_the_current_lane_once(self):
+        adapter = worker.QwenRecognizer.__new__(worker.QwenRecognizer)
+        adapter.np, adapter.session = FakeNumpy, FakeStreamingSession()
+        adapter.streams, adapter.prewarmed = {}, True
+        adapter.later_chunk_samples = None
+        for channel in [0, 1]:
+            adapter.stream_start({"channel": channel})
+        guard = adapter.guards[0]
+        self.assertFalse(guard.wrong_script("嗯。"))
+        self.assertFalse(guard.wrong_script("오늘 大韓民國"))
+        self.assertFalse(guard.wrong_script("Example 中文測試"))
+        adapter.session.fixed_text = "你好世界"
+        packet = {"pcm_s16le": base64.b64encode(bytes(16000)).decode()}
+        adapter.stream_append(packet)
+        self.assertEqual(adapter.streams[0].language, "Korean")
+        self.assertIsNone(adapter.streams[1].language)
+        self.assertEqual(adapter.streams[0].samples, 8000)
+        adapter.stream_append(packet)
+        self.assertEqual(len(adapter.session.states), 3)
+        adapter.stream_discard({"channel": 1})
+        self.assertFalse(adapter.guards)
+        guard.samples = 48001
+        self.assertFalse(guard.wrong_script("你好世界"))
+
     def test_prompt_echo_recovers_on_same_audio_once_and_is_lane_local(self):
         adapter = worker.QwenRecognizer.__new__(worker.QwenRecognizer)
         adapter.np, adapter.session = FakeNumpy, FakeStreamingSession()
@@ -134,10 +256,10 @@ class OfflineModels(unittest.TestCase):
         self.assertEqual(adapter.stream_append(packet)["text"], "samples 8000")
         self.assertEqual(adapter.stream_append(packet)["text"], "samples 16000")
         self.assertEqual(len(adapter.session.states), 3)
-        self.assertEqual(set(adapter.echoes), {1})
+        self.assertEqual(set(adapter.guards), {1})
         adapter.stream_discard({"channel": 1})
-        self.assertFalse(adapter.echoes)
-        guard = worker.TermEcho("Blue Vale, Red Pine")
+        self.assertFalse(adapter.guards)
+        guard = worker.StreamGuard("Blue Vale, Red Pine")
         self.assertFalse(guard.copied("Blue Vale will open tomorrow.", True))
         self.assertTrue(guard.copied("Blue Vale.", True))
         self.assertFalse(guard.copied("Blue Vale.", False))
@@ -336,6 +458,17 @@ class OfflineModels(unittest.TestCase):
             worker.meeting_source("The floor is yours to clean.", []),
             ("The floor is yours to clean.", ""),
         )
+
+    def test_hy_prompt_keeps_transcript_and_explicit_terms_intact(self):
+        request = {"text": "Motion carries.", "context": ["All in favor?"]}
+        before = json.dumps(request)
+        prompt, source = worker.hy_prompt(request)
+        self.assertEqual(json.dumps(request), before)
+        self.assertEqual(source, "[Source Text]\nthe motion is approved.")
+        self.assertIn("All in favor?", prompt)
+        prompt, source = worker.hy_prompt(dict(request, terminology=[["Motion", "동의안"]]))
+        self.assertIn("Motion = 동의안", prompt)
+        self.assertEqual(source, "[Source Text]\nMotion carries.")
 
     def test_translation_content_stays_json_data(self):
         adapter = worker.HyTranslator.__new__(worker.HyTranslator)

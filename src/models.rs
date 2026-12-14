@@ -2,15 +2,17 @@
 //! Requests use owned local workers; transcript/audio never enters a shell,
 //! model service URL, log file, or cloud API.
 
+use crate::runtime_process::Process;
+use crate::runtime_process::{line_channel, local_command, resources, runtime_python};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 #[cfg(any(unix, test))]
 use std::fs::File;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -20,8 +22,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
-use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+use std::os::unix::fs::PermissionsExt;
 
+#[cfg(not(windows))]
 const WORKER: &str = include_str!("../support/model_worker.py");
 const HY_REV: &str = "02969629feae5b30a9c084179517a5de188f8862";
 const QWEN_REV: &str = "a8379a2e2f9e313c9292cdf1af4055ab56d50d55";
@@ -31,7 +34,6 @@ const HY_SHA: &str = "03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6
 const QWEN_SHA: &str = "bf304b009cc7eca79283056f787b44c952d24ac22cec787b39732bba3c23c13c";
 const HY_BYTES: u64 = 1_908_528_448;
 const QWEN_BYTES: u64 = 2_467_859_030;
-const MAX_LINE: usize = 1_500_000;
 const LOAD_TIMEOUT: Duration =
     Duration::from_secs(if cfg!(target_os = "macos") { 90 } else { 180 });
 const TRANSLATE_TIMEOUT: Duration = Duration::from_secs(25);
@@ -69,7 +71,8 @@ pub struct Models {
     glossary: Vec<(String, String)>,
     user_terms: Vec<(String, String)>,
     asr_glossary: bool,
-    fidelity_prompt: bool,
+    bilingual: bool,
+    pub(crate) translation_experiment: crate::experiments::TranslationMode,
 }
 
 impl Default for Models {
@@ -93,8 +96,13 @@ impl Models {
             glossary: load_glossary(),
             user_terms: Vec::new(),
             asr_glossary: false,
-            fidelity_prompt: std::env::var("CUETHREAD_EXPERIMENT_TRANSLATION").as_deref()
-                == Ok("semantic_fidelity"),
+            bilingual: false,
+            translation_experiment: crate::experiments::TranslationMode::from(
+                crate::experiments::OPTIONS
+                    .translation
+                    .as_deref()
+                    .unwrap_or_default(),
+            ),
         }
     }
 
@@ -104,6 +112,8 @@ impl Models {
             capabilities: Arc::clone(&self.capabilities),
             user_terms: self.user_terms.clone(),
             asr_glossary: self.asr_glossary,
+            bilingual: self.bilingual,
+            translation_experiment: self.translation_experiment,
             ..Self::new()
         }
     }
@@ -116,6 +126,13 @@ impl Models {
             })
             .cloned()
             .collect();
+    }
+
+    pub(crate) fn set_bilingual_recognition(&mut self, enabled: bool) {
+        if self.bilingual != enabled {
+            self.qwen.take();
+            self.bilingual = enabled;
+        }
     }
 
     pub fn set_asr_glossary(&mut self, enabled: bool) {
@@ -209,7 +226,7 @@ impl Models {
             .candidate
             .clone()
             .or_else(|| Installation::read(root))?;
-        let mut command = installation.command("probe");
+        let mut command = installation.command("probe", false);
         let output = capture(
             &mut command,
             Duration::from_secs(if cfg!(target_os = "macos") { 10 } else { 60 }),
@@ -261,7 +278,7 @@ impl Models {
         self.request(
             "hy",
             json!({"text": english, "context": context, "review": review, "terminology": terminology,
-                "fidelity": self.fidelity_prompt}),
+                "fidelity": self.translation_experiment == crate::experiments::TranslationMode::SemanticFidelity}),
             TRANSLATE_TIMEOUT,
         )
     }
@@ -302,9 +319,9 @@ impl Models {
         }
         let mut request = json!({"op":"stream_start", "channel":channel});
         if cfg!(target_os = "macos") {
-            let experiment = std::env::var("CUETHREAD_EXPERIMENT_ASR_CONTEXT").unwrap_or_default();
+            let experiment = crate::experiments::OPTIONS.asr_context.as_str();
             let protect_terms = (experiment.is_empty() && self.asr_glossary) || experiment == "H";
-            let mode = if protect_terms { "G" } else { &experiment };
+            let mode = if protect_terms { "G" } else { experiment };
             if matches!(mode, "B" | "C" | "D" | "E" | "F" | "G") {
                 let context = if experiment.is_empty() {
                     // The visible vocabulary is the complete consent boundary.
@@ -387,7 +404,7 @@ impl Models {
             let (installation, _) = probed
                 .filter(|(_, ready)| if mode == "hy" { ready.0 } else { ready.1 })
                 .ok_or_else(|| "로컬 모델이 설치되지 않았거나 런타임을 사용할 수 없습니다. 설정에서 두 모델의 설치 상태를 확인하세요.".to_string())?;
-            let mut command = installation.command(mode);
+            let mut command = installation.command(mode, self.bilingual);
             let (evaluation_flag, evaluation_model) = if mode == "hy" {
                 ("--eval-hy-model", &self.eval_hy_path)
             } else {
@@ -693,21 +710,7 @@ struct Installation {
 
 impl Installation {
     fn candidate(root: &Path, paths: &Value) -> Option<Self> {
-        let qwen = PathBuf::from(paths["qwen"].as_str()?);
-        let hy = PathBuf::from(paths["hy"].as_str()?);
-        let canonical = root.canonicalize().ok()?;
-        if ![&qwen, &hy]
-            .iter()
-            .all(|p| p.is_absolute() && p.canonicalize().is_ok_and(|p| p.starts_with(&canonical)))
-            || !qwen.join("config.json").is_file()
-            || !(qwen.join("model.safetensors").is_file()
-                || (cfg!(not(target_os = "macos"))
-                    && qwen.join("model.safetensors.index.json").is_file()))
-            || !hy.is_file()
-            || hy.extension()? != "gguf"
-        {
-            return None;
-        }
+        let (qwen, hy) = crate::inventory::candidate_paths(root, paths)?;
         let mut install = if resources().is_some() {
             Self {
                 release: root.to_owned(),
@@ -721,10 +724,7 @@ impl Installation {
         Some(install)
     }
     fn read(root: &Path) -> Option<Self> {
-        if !root.join("selection.json").is_file() && !root.join("active.json").is_file() {
-            return None;
-        }
-        let paths = crate::setup::active_paths(root)?;
+        let paths = crate::inventory::active_paths(root)?;
         Self::candidate(root, &paths)
     }
     fn legacy(root: &Path) -> Option<Self> {
@@ -805,10 +805,24 @@ impl Installation {
         })
     }
 
-    fn command(&self, mode: &str) -> Command {
+    fn command(&self, mode: &str, bilingual: bool) -> Command {
         let mut command = local_command(&self.python);
+        // Without an explicit UI override, inherit the CLI environment unchanged.
+        if mode == "qwen" && bilingual {
+            command.env("CUETHREAD_BILINGUAL", "1");
+        }
+        command.args(["-I", "-B", "-u"]);
+        // The worker source exceeds the Windows CreateProcess command-line limit.
+        #[cfg(windows)]
+        command.arg(
+            resources()
+                .expect("portable resources")
+                .join("model_worker.py"),
+        );
+        #[cfg(not(windows))]
+        command.args(["-c", WORKER]);
         command
-            .args(["-I", "-B", "-u", "-c", WORKER, "--release"])
+            .arg("--release")
             .arg(&self.release)
             .arg("--mode")
             .arg(mode);
@@ -995,89 +1009,6 @@ impl Worker {
     }
 }
 
-/// Every model process and its descendants share a dedicated group. Timeout,
-/// normal stop, installer error, and Models::drop all reap owned children.
-pub(crate) struct Process {
-    pub(crate) child: Child,
-    #[cfg(windows)]
-    _job: std::os::windows::io::OwnedHandle,
-}
-
-impl Process {
-    pub(crate) fn spawn(command: &mut Command) -> Result<Self, String> {
-        #[cfg(unix)]
-        command.process_group(0);
-        let child = command
-            .spawn()
-            .map_err(|e| format!("로컬 런타임을 시작할 수 없습니다: {e}"))?;
-        #[cfg(windows)]
-        let mut child = child;
-        #[cfg(windows)]
-        let job = crate::job::attach(&mut child)?;
-        Ok(Self {
-            child,
-            #[cfg(windows)]
-            _job: job,
-        })
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            unsafe extern "C" {
-                fn kill(pid: i32, signal: i32) -> i32;
-            }
-            let group = -(self.child.id() as i32);
-            // TERM first, then a bounded KILL even if Python has already exited:
-            // a llama-server grandchild may still hold the group open.
-            unsafe {
-                kill(group, 15);
-            }
-            thread::sleep(Duration::from_millis(100));
-            unsafe {
-                kill(group, 9);
-            }
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-pub(crate) fn line_channel(
-    reader: impl Read + Send + 'static,
-) -> mpsc::Receiver<Result<Vec<u8>, String>> {
-    let (tx, rx) = mpsc::sync_channel(4);
-    thread::spawn(move || {
-        let mut reader = BufReader::new(reader);
-        loop {
-            let mut line = Vec::new();
-            match reader
-                .by_ref()
-                .take(MAX_LINE as u64 + 1)
-                .read_until(b'\n', &mut line)
-            {
-                Ok(0) => break,
-                Ok(_) if line.len() > MAX_LINE => {
-                    let _ = tx.send(Err("로컬 작업자 출력이 제한을 넘었습니다.".into()));
-                    break;
-                }
-                Ok(_) => {
-                    if tx.send(Ok(line)).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => {
-                    let _ = tx.send(Err("로컬 작업자 출력 연결이 끊겼습니다.".into()));
-                    break;
-                }
-            }
-        }
-    });
-    rx
-}
-
 fn capture(
     command: &mut Command,
     timeout: Duration,
@@ -1129,35 +1060,6 @@ fn capture(
     }
 }
 
-pub(crate) fn local_command(executable: &Path) -> Command {
-    let mut command = Command::new(executable);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-        command.args(["-X", "utf8"]);
-    }
-    for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if name.starts_with("PYTHON")
-            || name.starts_with("LLAMA_")
-            || name.starts_with("HF_")
-            || name.starts_with("HUGGING_FACE_")
-            || name.to_ascii_lowercase().ends_with("_proxy")
-        {
-            command.env_remove(&key);
-        }
-    }
-    command
-        .env("HF_HUB_OFFLINE", "1")
-        .env("HF_HUB_DISABLE_TELEMETRY", "1")
-        .env("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
-        .env("TRANSFORMERS_OFFLINE", "1")
-        .env("DO_NOT_TRACK", "1")
-        .env("TOKENIZERS_PARALLELISM", "false");
-    command
-}
-
 pub(crate) fn model_root() -> Result<PathBuf, String> {
     if let Some(override_path) = std::env::var_os("CUETHREAD_MODEL_HOME") {
         let path = PathBuf::from(override_path);
@@ -1170,15 +1072,6 @@ pub(crate) fn model_root() -> Result<PathBuf, String> {
     Ok(crate::storage::data_dir()
         .ok_or("사용자 데이터 경로를 찾을 수 없습니다.")?
         .join("LocalModels"))
-}
-
-pub(crate) fn resources() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let parent = exe.parent()?;
-    #[cfg(not(target_os = "macos"))]
-    return Some(parent.join("resources"));
-    #[cfg(target_os = "macos")]
-    (parent.file_name()? == "MacOS").then(|| parent.parent().unwrap().join("Resources"))
 }
 
 pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
@@ -1207,29 +1100,6 @@ pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&temporary);
     }
     result.map_err(|e| format!("모델 지원 파일을 쓸 수 없습니다: {e}"))
-}
-
-pub(crate) fn runtime_python() -> PathBuf {
-    if let Some(base) = resources() {
-        let executable = base.join(if cfg!(windows) {
-            "runtime/python.exe"
-        } else {
-            "runtime/bin/python3"
-        });
-        if cfg!(target_os = "macos") || base.join("runtime").is_dir() {
-            return executable;
-        }
-    }
-    std::env::var_os("CUETHREAD_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            if cfg!(windows) {
-                "python.exe"
-            } else {
-                "python3"
-            }
-            .into()
-        })
 }
 
 #[cfg(test)]

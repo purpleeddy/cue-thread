@@ -9,8 +9,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Sender},
     },
     thread,
@@ -21,11 +21,12 @@ use serde_json::{Value, json};
 
 use crate::{
     App, AudioEvent, Event, Phase, TICK,
-    captions::{CaptionStatus, Captions, ContextTurn, EvaluationCaption, TranslationDiagnostics},
-    live::{self, AsrCommand, AsrEvent, InputSource},
+    captions::{CaptionStatus, Captions, EvaluationCaption},
+    live::{self, AsrEvent, InputSource},
     models::Models,
+    sentences::{Piece, SentenceAssembler},
     speakers,
-    translation::{translate_checked, translation_context},
+    translation::{ContextTurn, TranslationDiagnostics, korean, translate_checked},
 };
 
 const RATE: usize = 16_000;
@@ -33,14 +34,8 @@ const FRAME_SAMPLES: usize = 1_280;
 const RING_SAMPLES: usize = RATE * 60;
 const SCHEMA: u32 = 1;
 
-pub(super) fn translation_input(
-    source: &str,
-    context: &[ContextTurn],
-    is_final: bool,
-    diagnostics: &TranslationDiagnostics,
-) -> Value {
-    let experiment = std::env::var("CUETHREAD_EXPERIMENT_TRANSLATION").unwrap_or_default();
-    let initial = translation_context(source, context, is_final, &experiment);
+pub(super) fn translation_input(source: &str, diagnostics: &TranslationDiagnostics) -> Value {
+    let initial = &diagnostics.initial_context;
     let english: Vec<_> = initial.iter().map(|turn| turn.english.as_str()).collect();
     let initial_fingerprint = fingerprint(&english);
     let selected = if diagnostics.unresolved_echo {
@@ -71,14 +66,16 @@ impl TranslationHistory {
     pub(super) fn recent(&self, start: i64) -> Vec<ContextTurn> {
         self.0
             .iter()
-            .filter(|(end, _)| start.abs_diff(*end) <= crate::captions::MAX_CONTEXT_GAP_MS as u64)
+            .filter(|(end, _)| {
+                start.abs_diff(*end) <= crate::translation::MAX_CONTEXT_GAP_MS as u64
+            })
             .map(|(_, turn)| turn.clone())
             .collect()
     }
 
     pub(super) fn push(&mut self, end: i64, turn: ContextTurn) {
         self.0.push((end, turn));
-        if self.0.len() > crate::captions::CONTEXT_CANDIDATES {
+        if self.0.len() > crate::translation::CONTEXT_CANDIDATES {
             self.0.remove(0);
         }
     }
@@ -119,8 +116,9 @@ pub fn translate_reference(args: Vec<String>) -> Result<(), String> {
         let started = Instant::now();
         let (result, diagnostics) = translate_checked(&mut models, english, &context, true);
         let item = json!({"start_ms":start, "end_ms":end, "korean":result.as_ref().ok(),
+            "review":result.as_ref().ok().and_then(|text| diagnostics.review(english, text)),
             "error":result.as_ref().err(), "translation_ms":started.elapsed().as_millis(),
-            "input":translation_input(english, &context, true, &diagnostics)});
+            "input":translation_input(english, &diagnostics)});
         serde_json::to_writer(&mut writer, &item).map_err(|error| error.to_string())?;
         writeln!(writer).map_err(|error| error.to_string())?;
         history.push(
@@ -293,51 +291,33 @@ struct Capture {
     events: Sender<Event>,
 }
 
-static CAPTURE: OnceLock<Capture> = OnceLock::new();
-
-pub(crate) fn is_active() -> bool {
-    CAPTURE.get().is_some()
-}
-
-pub(crate) fn start_audio(session: u64, source: InputSource, epoch: u64) -> bool {
-    let Some(capture) = CAPTURE.get() else {
-        return false;
-    };
-    let mut ring = capture.rings[source.index()].lock().unwrap();
-    ring.session = session;
-    ring.epoch = epoch;
-    let _ = capture.events.send(Event::Audio {
-        session,
-        source,
-        epoch,
-        event: AudioEvent::Ready,
-    });
-    true
-}
-
-pub(crate) fn read_audio(
-    session: u64,
-    source: InputSource,
-    epoch: u64,
-    start: i64,
-    end: i64,
-) -> Option<Vec<i16>> {
-    let capture = CAPTURE.get()?;
-    let mut ring = capture.rings[source.index()].lock().unwrap();
-    Some(if session == ring.session && epoch == ring.epoch {
-        ring.read(start, end)
-    } else {
-        Vec::new()
-    })
-}
-
-pub(crate) enum Signal {
-    Eof {
+impl crate::capture::Capture for Capture {
+    fn start_audio(&self, session: u64, source: InputSource, epoch: u64) {
+        let mut ring = self.rings[source.index()].lock().unwrap();
+        ring.session = session;
+        ring.epoch = epoch;
+        let _ = self.events.send(Event::Audio {
+            session,
+            source,
+            epoch,
+            event: AudioEvent::Ready,
+        });
+    }
+    fn read_audio(
+        &self,
+        session: u64,
         source: InputSource,
-        samples: u64,
-        padding_samples: usize,
-        result: Result<(), String>,
-    },
+        epoch: u64,
+        start: i64,
+        end: i64,
+    ) -> Vec<i16> {
+        let mut ring = self.rings[source.index()].lock().unwrap();
+        if session == ring.session && epoch == ring.epoch {
+            ring.read(start, end)
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 struct Journal {
@@ -468,6 +448,115 @@ impl Journal {
     }
 }
 
+pub(super) fn replay(path: &Path) -> Result<(), String> {
+    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    if metadata.len() < 2 || metadata.len() % 2 != 0 || metadata.len() > 19_200_000 {
+        return Err("Provide a nonempty 16 kHz mono S16LE PCM file of up to 10 minutes.".into());
+    }
+    let mut models = Models::new();
+    if models.capabilities() != (true, true) {
+        return Err("Install Qwen3-ASR and Hy-MT3 before replaying audio.".into());
+    }
+    let audio = std::fs::read(path).map_err(|error| error.to_string())?;
+    let pcm = audio
+        .chunks_exact(2)
+        .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
+        .collect::<Vec<_>>();
+    let source_clock = Instant::now();
+    let assembler = std::cell::RefCell::new(SentenceAssembler::default());
+    let finals = std::cell::RefCell::new(Vec::<Piece>::new());
+    live::replay_pcm(&pcm, &mut models, |event| {
+        if let AsrEvent::Transcript {
+            id,
+            start_ms,
+            end_ms,
+            is_final,
+            text,
+            ..
+        } = event
+        {
+            let mut assembler = assembler.borrow_mut();
+            let mut finals = finals.borrow_mut();
+            let time = source_clock + Duration::from_millis(end_ms.max(0) as u64);
+            if let Some(piece) = assembler.flush_due(time) {
+                finals.push(piece);
+            }
+            let piece = Piece {
+                id,
+                start_ms,
+                end_ms,
+                is_final,
+                text,
+            };
+            finals.extend(
+                assembler
+                    .push(piece, time)
+                    .into_iter()
+                    .filter(|piece| piece.is_final),
+            );
+        }
+        true
+    })?;
+    let asr_wall_ms = source_clock.elapsed().as_millis();
+    let mut finals = finals.into_inner();
+    if let Some(last) = assembler.into_inner().flush() {
+        finals.push(last);
+    }
+    if finals.is_empty() {
+        return Err("No speech was recognized during replay.".into());
+    }
+    let mut history = TranslationHistory::default();
+    let mut speaker_detector = speakers::Detector::open().ok();
+    let mut failed = 0;
+    for piece in &finals {
+        let context = history.recent(piece.start_ms);
+        let started = Instant::now();
+        let (translated, diagnostics) = translate_checked(&mut models, &piece.text, &context, true);
+        let translated = translated.and_then(|text| korean(Ok(text)));
+        let review = translated
+            .as_ref()
+            .ok()
+            .and_then(|text| diagnostics.review(&piece.text, text));
+        failed += usize::from(translated.is_err() || review.is_some());
+        let translation_ms = started.elapsed().as_millis();
+        let from = (piece.start_ms.max(0) as usize * 16).min(pcm.len());
+        let to = (piece.end_ms.max(piece.start_ms).max(0) as usize * 16).min(pcm.len());
+        let speaker = speaker_detector
+            .as_mut()
+            .and_then(|detector| detector.identify(&pcm[from..to]).ok().flatten());
+        println!(
+            "{}",
+            serde_json::json!({
+                "id": piece.id, "start_ms": piece.start_ms, "end_ms": piece.end_ms,
+                "english": piece.text, "korean": translated.as_ref().ok(), "review": review,
+                "translation_diagnostics": diagnostics,
+                "input": translation_input(&piece.text, &diagnostics),
+                "error": translated.as_ref().err(), "translation_ms": translation_ms,
+                "speaker": speaker,
+            })
+        );
+        history.push(
+            piece.end_ms,
+            ContextTurn {
+                english: piece.text.clone(),
+                korean: translated.unwrap_or_default(),
+            },
+        );
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "measurement": "offline_sequential", "audio_ms": pcm.len() / 16, "asr_wall_ms": asr_wall_ms,
+            "final_sentences": finals.len(), "untranslated_or_review": failed,
+        })
+    );
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("Translations requiring review: {failed}."))
+    }
+}
+
 pub fn run(args: Vec<String>) -> Result<(), String> {
     let options = Options::parse(args)?;
     if !options.media.is_file() {
@@ -513,12 +602,13 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let mut journal = Journal::open(&options, origin)?;
     journal.write(
         json!({
-            "event":"metadata", "app_version":env!("CARGO_PKG_VERSION"), "baseline":"0.1.6",
-            "speaker_experiment":std::env::var("CUETHREAD_EXPERIMENT_SPEAKER").ok(),
-            "translation_experiment":std::env::var("CUETHREAD_EXPERIMENT_TRANSLATION").ok(),
-            "preview_experiment":std::env::var("CUETHREAD_EXPERIMENT_PREVIEWS").ok(),
-            "audio_wake_experiment":std::env::var("CUETHREAD_EXPERIMENT_AUDIO_WAKE").ok(),
-            "asr_cadence_experiment":std::env::var("CUETHREAD_EXPERIMENT_ASR_CADENCE").ok(),
+            "event":"metadata", "app_version":env!("CARGO_PKG_VERSION"),
+            "bilingual":std::env::var("CUETHREAD_BILINGUAL").as_deref()==Ok("1"),
+            "speaker_experiment":crate::experiments::OPTIONS.speaker,
+            "translation_experiment":crate::experiments::OPTIONS.translation,
+            "preview_experiment":crate::experiments::OPTIONS.previews,
+            "audio_wake_experiment":crate::experiments::OPTIONS.audio_wake,
+            "asr_cadence_experiment":crate::experiments::OPTIONS.asr_cadence,
             "measurement":"production_path_paced", "speed":1.0, "sample_rate":RATE,
             "channels":1, "sample_format":"s16le", "frame_samples":FRAME_SAMPLES,
             "frame_ms":80, "ui_tick_ms":40, "ring_ms":60_000,
@@ -543,47 +633,25 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         Arc::new(Mutex::new(Ring::default())),
     ];
     let ring = Arc::clone(&rings[0]);
-    CAPTURE
-        .set(Capture {
-            rings: rings.clone(),
-            events: events.clone(),
-        })
-        .map_err(|_| "Only one evaluation can run per process.".to_owned())?;
-    let (asr, asr_jobs) = mpsc::channel();
-    let (translator, translation_jobs) = mpsc::channel();
-    let (speaker, speaker_jobs) = mpsc::sync_channel(6);
-    let active = Arc::new(AtomicU64::new(0));
-    let (done, workers_done) = mpsc::channel();
-    {
-        let (events, active, done) = (events.clone(), Arc::clone(&active), done.clone());
-        thread::spawn(move || {
-            live::run(asr_models, asr_jobs, events, active, true);
-            let _ = done.send(());
-        });
-    }
-    {
-        let (events, active, done) = (events.clone(), Arc::clone(&active), done.clone());
-        thread::spawn(move || {
-            crate::translation::translate(translation_models, translation_jobs, events, active);
-            let _ = done.send(());
-        });
-    }
-    {
-        let (events, active, done) = (events.clone(), Arc::clone(&active), done.clone());
-        thread::spawn(move || {
-            speakers::run(speaker_jobs, events, active);
-            let _ = done.send(());
-        });
-    }
-    drop(done);
-    let mut app = App::new(Arc::clone(&active), asr, translator, speaker);
-    app.model_probe = model_probe;
+    let capture = Arc::new(Capture {
+        rings: rings.clone(),
+        events: events.clone(),
+    });
+    let (mut app, workers) = App::launch(
+        &events,
+        capture,
+        asr_models,
+        translation_models,
+        model_probe,
+        true,
+    );
+    app.refresh();
     let cancel = Arc::new(AtomicBool::new(false));
     let result = (|| -> Result<(), String> {
         let two_inputs = options.microphone.is_some();
-        app.inputs[1].enabled = two_inputs;
+        app.pipeline.inputs[1].enabled = two_inputs;
         app.start(origin);
-        if app.phase != Phase::Starting {
+        if app.pipeline.phase != Phase::Starting {
             return Err("Could not start the evaluation session.".into());
         }
         // The synthetic capture origin is exactly media sample zero; model loading
@@ -599,10 +667,10 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             let Some(path) = path else {
                 continue;
             };
-            let epoch = app.inputs[index].epoch;
+            let epoch = app.pipeline.inputs[index].epoch;
             app.handle(
                 Event::Audio {
-                    session: app.session,
+                    session: app.pipeline.session,
                     source,
                     epoch,
                     event: AudioEvent::Ready,
@@ -621,7 +689,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                 events.clone(),
                 Arc::clone(&cancel),
                 origin,
-                app.session,
+                app.pipeline.session,
             )?);
         }
         let mut eof_at = None;
@@ -665,18 +733,16 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                         ..
                     } => {
                         drained[source.index()] = true;
-                        if !options.stop_at_eof
-                            && let Some(piece) = app.inputs[source.index()].sentences.flush()
-                        {
-                            app.add_caption(*source, piece, now);
+                        if !options.stop_at_eof {
+                            app.pipeline.flush_sentence(*source, now);
                         }
                     }
-                    Event::Evaluation(Signal::Eof {
+                    Event::SourceEof {
                         source,
                         samples,
                         padding_samples,
                         result,
-                    }) => {
+                    } => {
                         let index = source.index();
                         if index == 0 {
                             decoded_samples = *samples;
@@ -688,19 +754,12 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                             decode_error.get_or_insert_with(|| error.clone());
                         }
                         input_ended[index] = true;
-                        app.inputs[index].speaker.eof = true;
+                        app.pipeline.source_ended(*source, !options.stop_at_eof);
                         if input_ended.iter().all(|&ended| ended) {
                             eof_at = Some(now);
                             if options.stop_at_eof {
                                 app.handle(Event::Ui(crate::Request::Stop), &events, now);
                             }
-                        }
-                        if !options.stop_at_eof {
-                            let _ = app.asr.send(AsrCommand::Finish {
-                                session: app.session,
-                                source: *source,
-                                epoch: app.inputs[index].epoch,
-                            });
                         }
                     }
                     _ => {}
@@ -719,19 +778,19 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                 )?;
             }
             if app.dirty && now.duration_since(last_ui) >= TICK {
-                journal.captions(&app.captions, source_ms, false)?;
+                journal.captions(&app.pipeline.captions, source_ms, false)?;
                 app.dirty = false;
                 last_ui = now;
             }
             if now.duration_since(last_health) >= Duration::from_secs(1) {
-                let (translations, speakers) = app.captions.evaluation_pending();
+                let (translations, speakers) = app.pipeline.captions.evaluation_pending();
                 journal.write(
                     json!({"event":"health", "audio":ring.lock().unwrap().stats(),
                     "microphone_audio":two_inputs.then(|| rings[1].lock().unwrap().stats()),
-                    "caption_dropped":app.captions.dropped,"pending_translations":translations,
+                    "caption_dropped":app.pipeline.captions.dropped,"pending_translations":translations,
                     "pending_speakers":speakers,"asr_warm":warm_asr_ms.is_some(),
-                    "translation_warm":app.translation_warm,"speaker_notice":app.speaker_notice,
-                    "phase":app.phase,"status":app.status}),
+                    "translation_warm":app.pipeline.translation_warm,"speaker_notice":app.pipeline.speaker_notice,
+                    "phase":app.pipeline.phase,"status":app.pipeline.status}),
                     source_ms,
                 )?;
                 journal.flush()?;
@@ -739,16 +798,16 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             }
             if let Some(eof) = eof_at {
                 let all_drained = drained.iter().all(|&ended| ended);
-                if options.stop_at_eof && app.phase == Phase::Stopped {
-                    completed = all_drained && !app.stop_timed_out;
+                if options.stop_at_eof && app.pipeline.phase == Phase::Stopped {
+                    completed = all_drained && !app.pipeline.stop_timed_out;
                     break;
                 }
-                let (translations, speakers) = app.captions.evaluation_pending();
+                let (translations, speakers) = app.pipeline.captions.evaluation_pending();
                 let settled = all_drained
                     && translations == 0
-                    && app.translating.is_none()
-                    && !app.speaker_timeline_pending()
-                    && (speakers == 0 || !app.speaker_notice.is_empty());
+                    && app.pipeline.translating.is_none()
+                    && !app.pipeline.speaker_timeline_pending()
+                    && (speakers == 0 || !app.pipeline.speaker_notice.is_empty());
                 if settled {
                     let since = *settled_at.get_or_insert(now);
                     if now.duration_since(since) >= Duration::from_secs(1) {
@@ -766,8 +825,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
                 // speaker jobs still get their full bounded completion period.
                 if error_seen
                     && translations == 0
-                    && app.translating.is_none()
-                    && (speakers == 0 || !app.speaker_notice.is_empty())
+                    && app.pipeline.translating.is_none()
+                    && (speakers == 0 || !app.pipeline.speaker_notice.is_empty())
                     && now.duration_since(eof) >= Duration::from_secs(2)
                 {
                     completed = false;
@@ -780,22 +839,22 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             let _ = producer.join();
         }
         let source_ms = decoded_samples / 16;
-        journal.captions(&app.captions, source_ms, true)?;
+        journal.captions(&app.pipeline.captions, source_ms, true)?;
         journal.final_captions(&options.out.join("captions.jsonl"))?;
-        let (pending_translations, pending_speakers) = app.captions.evaluation_pending();
+        let (pending_translations, pending_speakers) = app.pipeline.captions.evaluation_pending();
         let summary = json!({"event":"summary", "completed":completed && decode_error.is_none() && !error_seen
                 && decoded_samples > 0 && (!two_inputs || microphone_samples > 0),
             "asr_drained":drained.iter().all(|&ended| ended),"decode_error":decode_error,"asr_error":error_seen,
-            "stop_timed_out": app.stop_timed_out,
+            "stop_timed_out": app.pipeline.stop_timed_out,
             "audio_samples":decoded_samples,"audio_ms":decoded_samples as f64/16.0,
             "microphone_samples":two_inputs.then_some(microphone_samples),
             "microphone_audio":two_inputs.then(|| rings[1].lock().unwrap().stats()),
             "padding_samples":padding,"wall_ms":origin.elapsed().as_millis(),
             "drain_wall_ms":eof_at.map(|eof:Instant| eof.elapsed().as_millis()),
             "asr_warm_wall_ms":warm_asr_ms,"translation_warm_wall_ms":warm_translation_ms,
-            "caption_count":journal.latest.len(),"caption_dropped":app.captions.dropped,
+            "caption_count":journal.latest.len(),"caption_dropped":app.pipeline.captions.dropped,
             "pending_translations":pending_translations,"pending_speakers":pending_speakers,
-            "speaker_notice":app.speaker_notice,"audio":ring.lock().unwrap().stats()});
+            "speaker_notice":app.pipeline.speaker_notice,"audio":ring.lock().unwrap().stats()});
         journal.write(summary.clone(), source_ms)?;
         journal.flush()?;
         let mut summary_file = private_file(&options.out.join("summary.json"))?;
@@ -808,14 +867,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         }
     })();
     cancel.store(true, Ordering::Release);
-    app.end(Phase::Stopped, Instant::now());
-    drop(app.asr);
-    drop(app.translator);
-    drop(app.speaker_jobs);
-    // Cancellation is propagated to model RPCs; never make EOF cleanup unbounded.
-    for _ in 0..3 {
-        let _ = workers_done.recv_timeout(Duration::from_secs(2));
-    }
+    app.shutdown(workers);
     result
 }
 
@@ -930,6 +982,7 @@ fn spawn_decoder(
                         epoch,
                         event: AudioEvent::Pcm {
                             end_ms: end_ms as i64,
+                            peak: 0,
                         },
                     })
                     .is_err()
@@ -955,12 +1008,12 @@ fn spawn_decoder(
             )),
             Err(error) => Err(error.to_string()),
         });
-        let _ = events.send(Event::Evaluation(Signal::Eof {
+        let _ = events.send(Event::SourceEof {
             source,
             samples,
             padding_samples: padding,
             result,
-        }));
+        });
     }))
 }
 
@@ -1040,9 +1093,9 @@ fn record_event(journal: &mut Journal, event: &Event, source_ms: u64) -> Result<
             json!({"event":"error","component":"asr","source":source,"epoch":epoch,"message":message})
         }
         Event::Translation { work, result, .. } => {
-            let input = work.as_ref().map(|work| {
-                translation_input(&work.text, &work.context, work.is_final, &work.diagnostics)
-            });
+            let input = work
+                .as_ref()
+                .map(|work| translation_input(&work.text, &work.diagnostics));
             json!({"event":if work.is_some(){"translation_result"}else{"model_warm"},
             "model":"translation","id":work.as_ref().map(|work|work.id.to_string()),"revision":work.as_ref().map(|work|work.revision),
             "is_final":work.as_ref().map(|work|work.is_final),"input":input,"ok":result.is_ok(),"korean":result.as_ref().ok(),"error":result.as_ref().err()})
@@ -1065,12 +1118,12 @@ fn record_event(journal: &mut Journal, event: &Event, source_ms: u64) -> Result<
             json!({"event":"speaker_timeline","source":source,"epoch":epoch,
                 "through_ms":through_ms,"spans":spans})
         }
-        Event::Evaluation(Signal::Eof {
+        Event::SourceEof {
             source,
             samples,
             padding_samples,
             result,
-        }) => {
+        } => {
             json!({"event":"source_eof","source":source,"samples":samples,"padding_samples":padding_samples,"ok":result.is_ok(),"error":result.as_ref().err()})
         }
         _ => return Ok(()),

@@ -127,6 +127,7 @@ impl Sentence {
             && self.parts.len() < MAX_PARTS
             && text.len() + next.text.len() < 4_096
             && unfinished(&text)
+            && !turn_restart(&text, &next.text, gap)
             && plausible_complement(&next.text)
     }
 }
@@ -193,11 +194,9 @@ impl SentenceAssembler {
         if self
             .pending
             .as_ref()
-            // CPU previews can legitimately be several seconds apart. The
-            // complement timeout must not finalize an in-progress utterance.
-            .is_some_and(|sentence| {
-                now >= sentence.deadline && (cfg!(target_os = "macos") || sentence.all_final())
-            })
+            // This timeout waits for a complement after ASR finishes. A stable
+            // preview can span multiple updates without any new words.
+            .is_some_and(|sentence| now >= sentence.deadline && sentence.all_final())
         {
             self.flush()
         } else {
@@ -595,6 +594,22 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+// A streaming final can split "have a ton" from the following "of …".
+// Keep explicit measurements such as "weighs a ton" on the normal path.
+fn quantity_tail(tokens: &[String]) -> bool {
+    matches!(tokens, [.., verb, article, noun]
+        if matches!(verb.as_str(), "have" | "has" | "had" | "got")
+            && article == "a" && noun == "ton")
+}
+
+// A repeated "no matter … and no matter" introduces another condition.
+// Standalone "No matter." can be a complete reply.
+fn parallel_condition(tokens: &[String]) -> bool {
+    matches!(tokens, [prefix @ .., join, no, matter]
+        if join == "and" && no == "no" && matter == "matter"
+            && prefix.windows(2).any(|pair| pair == ["no", "matter"]))
+}
+
 fn needs_complement(text: &str) -> bool {
     if has_question_ending(text) {
         return false;
@@ -666,12 +681,14 @@ fn needs_complement(text: &str) -> bool {
             | "have"
             | "has"
             | "had"
-    ) || (tokens.len() == 2
-        && last == "name"
-        && matches!(
-            tokens[0].as_str(),
-            "my" | "your" | "his" | "her" | "our" | "their"
-        ))
+    ) || quantity_tail(&tokens)
+        || parallel_condition(&tokens)
+        || (tokens.len() == 2
+            && last == "name"
+            && matches!(
+                tokens[0].as_str(),
+                "my" | "your" | "his" | "her" | "our" | "their"
+            ))
 }
 
 fn finite_verb(word: &str) -> bool {
@@ -724,6 +741,40 @@ fn finite_verb(word: &str) -> bool {
             | "sounds"
     ) || word.ends_with("n't")
         || word.ends_with("ed")
+}
+
+// Initial ASR drafts are volatile. An isolated "yeah" can become a different
+// word, so only treat it as a handoff after a pause and a trailing conjunction.
+fn turn_restart(previous: &str, next: &str, gap_ms: i64) -> bool {
+    let tail = words(previous);
+    let head = words(next);
+    let first = head.first().map(String::as_str);
+    if matches!(head.as_slice(), [word] if matches!(word.as_str(), "ah" | "uh" | "um"))
+        && matches!(tail.as_slice(), [.., verb, prep] if verb == "get" && prep == "to")
+    {
+        return true;
+    }
+    if quantity_tail(&tail) {
+        return first != Some("of");
+    }
+    if parallel_condition(&tail) {
+        return gap_ms >= 240
+            || !matches!(
+                first,
+                Some("your" | "our" | "their" | "the" | "what" | "how" | "where" | "who")
+            );
+    }
+    if gap_ms >= 240
+        && tail.len() > 1
+        && matches!(tail.last().map(String::as_str), Some("but" | "and" | "or"))
+        && matches!(first, Some("yeah" | "yep" | "nope" | "i"))
+    {
+        return true;
+    }
+    gap_ms >= 600
+        && next
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("well,"))
 }
 
 fn plausible_complement(text: &str) -> bool {

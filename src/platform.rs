@@ -51,23 +51,15 @@ pub fn show(json: String) {
 }
 
 pub fn start_audio(session: u64, source: InputSource, epoch: u64) {
-    if crate::eval_replay::start_audio(session, source, epoch) {
-        return;
-    }
+    // The function pointer is static. The callback copies its payload before returning.
     unsafe { ct_audio_start(session, source.index() as u32, epoch, audio_event) };
 }
 
 pub fn stop_audio(session: u64, source: InputSource, epoch: u64) {
-    if crate::eval_replay::is_active() {
-        return;
-    }
     unsafe { ct_audio_stop(session, source.index() as u32, epoch) };
 }
 
 pub fn freeze_audio(session: u64, source: InputSource, epoch: u64) -> i64 {
-    if crate::eval_replay::is_active() || cfg!(test) {
-        return 0;
-    }
     unsafe { ct_audio_freeze(session, source.index() as u32, epoch) }
 }
 
@@ -78,11 +70,9 @@ pub fn read_audio(
     start_ms: i64,
     end_ms: i64,
 ) -> Vec<i16> {
-    if let Some(pcm) = crate::eval_replay::read_audio(session, source, epoch, start_ms, end_ms) {
-        return pcm;
-    }
     let count = end_ms.saturating_sub(start_ms).clamp(0, 20_000) as usize * 16;
     let mut samples = vec![0_i16; count];
+    // Swift writes synchronously into at most count initialized i16 slots.
     let read = unsafe {
         ct_audio_pcm(
             session,
@@ -108,6 +98,7 @@ pub fn open_microphone_permissions() {
 
 pub fn session_timestamp(epoch_ms: u64) -> Option<String> {
     let mut stamp = [0_u8; 19];
+    // The formatter borrows the byte buffer only for this synchronous call.
     let written = unsafe { ct_session_timestamp(epoch_ms, stamp.as_mut_ptr(), stamp.len()) };
     (written == stamp.len() as isize && stamp.is_ascii())
         .then(|| String::from_utf8(stamp.to_vec()).expect("The timestamp is ASCII"))
@@ -115,11 +106,13 @@ pub fn session_timestamp(epoch_ms: u64) -> Option<String> {
 
 pub fn reveal_record(path: &Path) {
     if let Ok(path) = CString::new(path.as_os_str().as_encoded_bytes()) {
+        // The bridge copies the path before dispatching to AppKit.
         unsafe { ct_reveal_record(path.as_ptr()) };
     }
 }
 
 pub fn trash_record(path: &Path) -> bool {
+    // The bridge consumes the borrowed C string synchronously.
     CString::new(path.as_os_str().as_encoded_bytes())
         .is_ok_and(|path| unsafe { ct_trash_record(path.as_ptr()) == 1 })
 }

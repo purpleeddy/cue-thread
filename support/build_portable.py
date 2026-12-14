@@ -90,6 +90,8 @@ def main():
         res.mkdir(parents=True)
         for asset in ("silero_vad.onnx", "Silero-LICENSE.txt"):
             shutil.copy2(SUPPORT / asset, res / asset)
+        if windows:
+            shutil.copy2(SUPPORT / "model_worker.py", res / "model_worker.py")
         build_server(source, Path(tmp) / "build", res / ("llama-server" + ext))
         shutil.copy2(ROOT / "target/release" / ("cue-thread" + ext), base / ("CueThread" + ext))
         runtime = res / "runtime"

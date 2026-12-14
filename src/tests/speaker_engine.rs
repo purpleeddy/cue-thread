@@ -19,7 +19,7 @@ fn fake_worker(hello: Value, body: &str) -> Child {
         hello.to_string(),
         body
     );
-    Command::new(crate::models::runtime_python())
+    Command::new(crate::runtime_process::runtime_python())
         .args(["-I", "-u", "-c", &script])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory() as folder:
   else:raise AssertionError('unverified optional model loaded')
 "#;
     let script = format!("ENCODED={encoded:?}\n{body}");
-    let output = Command::new(crate::models::runtime_python())
+    let output = Command::new(crate::runtime_process::runtime_python())
         .args(["-I", "-B", "-c", &script])
         .output()
         .unwrap();
@@ -171,7 +171,7 @@ fn ipc_validates_shape_order_and_reuses_after_clip_error() {
 
 #[test]
 fn stalled_load_is_bounded_and_process_is_reaped() {
-    let child = Command::new(crate::models::runtime_python())
+    let child = Command::new(crate::runtime_process::runtime_python())
         .args(["-I", "-c", "import time;time.sleep(60)"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

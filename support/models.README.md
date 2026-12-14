@@ -1,73 +1,80 @@
-# CueThread local models
+# CueThread 로컬 모델
 
-The application contains a relocatable CPython 3.12 runtime, separate ASR and speaker package trees and a prebuilt Metal llama-server. Only the installer can access public HTTPS endpoints. It uses Python’s standard library with a bundled CA store. The on-device inventory and recommendation require no network. The UI receives no file paths.
+macOS 앱에는 이동 가능한 CPython 3.12 런타임, 음성 인식과 화자 구분에 각각 필요한 패키지, Metal용 llama-server가 들어 있습니다. 모델 설치기는 Python 표준 라이브러리와 번들 CA 인증서로 공개 HTTPS 주소에서 파일을 받습니다. 설치 목록 확인과 기기별 추천은 오프라인으로 동작합니다. UI에는 모델 파일의 경로를 보내지 않습니다.
 
-## Packaging on an Apple Silicon development machine
+## Apple Silicon 개발 환경에서 패키징하기
 
-Build with the pinned llama.cpp checkout (1579b02545274244eb159d204218d8dfab37baf0), CMake, mlx-qwen3-asr 0.4.4 and MLX 0.31.2 from the developer ASR installation. Use the separate sherpa-onnx 2.0.4 installation for speakers. The legacy helpers `install_models.py` and `speaker_install.py` prepare these build inputs and download models if invoked. They are not part of the end-user installation.
+llama.cpp 커밋 `1579b02545274244eb159d204218d8dfab37baf0`, CMake, 개발용 음성 인식 환경의 mlx-qwen3-asr 0.4.4와 MLX 0.31.2를 사용합니다. 화자 구분은 별도 환경의 sherpa-onnx 2.0.4를 사용합니다. 기존 `install_models.py`와 `speaker_install.py`는 실행 시 모델을 내려받는 개발용 도구입니다. 사용자가 앱에서 설치할 때는 실행되지 않습니다.
 
-The packager reads developer releases from LocalModels and SpeakerModels or absolute `CUETHREAD_BUILD_ASR` and `CUETHREAD_BUILD_SPEAKER` overrides. It requires /opt/homebrew/opt/python@3.12 and its OpenSSL 3, mpdecimal and xz libraries. Run `CUETHREAD_REBUILD_RUNTIME=1 bash support/build-app.sh` to refresh the cache after changing the inputs. Check third-party redistribution terms before public release. The build script uses a Developer ID identity when available and falls back to ad hoc signing. Notarization is a separate step.
+패키징 도구는 LocalModels와 SpeakerModels의 개발용 설치본을 읽습니다. 다른 설치본을 쓰려면 `CUETHREAD_BUILD_ASR`과 `CUETHREAD_BUILD_SPEAKER`에 각각 절대 경로를 지정합니다. `/opt/homebrew/opt/python@3.12`와 해당 Python이 사용하는 OpenSSL 3, mpdecimal, xz 라이브러리가 필요합니다.
 
-## Model storage
+입력이 바뀌면 `CUETHREAD_REBUILD_RUNTIME=1 bash support/build-app.sh`로 캐시를 갱신합니다. 빌드 스크립트는 사용 가능한 Developer ID가 있으면 해당 인증서로 서명하고, 없으면 임시 서명을 사용합니다. 공증은 별도 단계입니다. 공개 배포 전에 외부 구성 요소의 재배포 조건을 확인하세요.
 
-`support/catalog.json` is embedded by Rust and pins all downloadable files by size, SHA-256 and source. Profiles refer to shared component IDs. A single explicit installation requests only missing bytes. The temporary files and final component directories use the same volume. Additional free space equals missing bytes plus 64 MiB of working space. Each file is checked before publication and an interrupted transfer can resume via HTTP Range. Replacing a valid current model never requires deleting it first.
+## 모델 저장과 복구
 
-`~/Library/Application Support/CueThread/LocalModels` holds components, partial transfers and the selection. Use an absolute `CUETHREAD_MODEL_HOME` to isolate an evaluation. Legacy version 1 releases remain read-only. Inventory checks sizes and legacy manifests. Explicit verification checks all hashes and excludes damaged files. Workers resolve IDs using a fresh inventory when opening a changed selection. Activation is an atomic update of `selection.json` after real inference. Failed model switches preserve the prior usable selection.
+Rust 실행 파일에 포함되는 `support/catalog.json`은 파일마다 크기, SHA-256, 다운로드 주소를 지정합니다. 목록의 구성 순서와 설명은 기기 추천과 선택 화면에서 함께 씁니다. Windows와 Linux의 음성 인식 파일은 `support/portable_catalog.json`에서 가져옵니다. 여러 구성이 같은 모델을 쓰면 구성 요소 ID를 공유합니다. 사용자가 설치를 선택하면 부족한 부분만 받습니다. 임시 파일과 최종 파일은 같은 볼륨에 두며, 필요한 여유 공간은 남은 다운로드 용량에 작업 공간 64 MiB를 더한 값입니다. 파일을 검증한 후 설치 위치로 옮깁니다. 전송이 중단되면 HTTP Range로 이어받을 수 있습니다.
 
-Repairs stage verified files before replacing a component. The next locked operation on that component resolves any interrupted swap. Inventory scans never modify files.
+`~/Library/Application Support/CueThread/LocalModels`에 모델 파일, 미완료 전송과 선택 상태를 저장합니다. 평가 환경을 분리하려면 `CUETHREAD_MODEL_HOME`에 절대 경로를 지정합니다. 이전 버전의 1세대 설치본은 읽기 전용으로 유지합니다.
 
-Cached timings depend on the sample, platform, component file hashes and benchmark revision. Bump `BENCHMARK_REVISION` in `src/setup.rs` when inference or timing rules change. Missing or stale keys invalidate timings without changing the active profile.
+목록 조회는 파일 크기와 이전 설치 명세를 확인하며 파일을 바꾸지 않습니다. 명시적으로 검증하면 모든 해시를 확인하고 손상된 파일을 제외합니다. 복구 시 새 파일을 먼저 검증하고, 교체가 중단되면 다음에 해당 구성 요소의 잠금을 얻은 작업이 복구를 마칩니다. 기존 정상 모델을 먼저 삭제할 필요가 없습니다.
 
-`--model-report` prints the local recommendation and inventory. `--activate-installed <profile-id>` verifies and benchmarks an already present profile and makes it active. It does not download weights. Valid translation profiles are light, balanced, efficient and accurate. The separate speaker check uses speaker.
+선택이 달라지면 작업 프로세스는 최신 설치 목록에서 경로를 찾습니다. 실제 추론이 성공한 뒤 `selection.json`을 원자적으로 갱신합니다. 전환에 실패하면 기존 정상 구성을 유지합니다.
 
-Inference uses local absolute model paths and no model updates. Audio stays as
-mono 16 kHz PCM in the Rust/Python pipe; no temporary audio or transcript files
-are created by the adapters. Qwen keeps a `Session` for repeated calls. Hy-MT3
-uses an app-owned llama-server bound only to `127.0.0.1` with a new random API key,
-web UI/logging disabled, and `--offline`. The Python worker rejects external DNS
-and sockets, ignores proxies, and disables Hub downloads/telemetry. It never
-executes transcript content. Translation uses at most three prior strings as
-context; optional second-pass Qwen recognition accepts at most 30 seconds of
-audio and disables optional alignment and diarization models.
+- `--model-report`로 로컬 추천과 설치 목록을 확인합니다.
+- `--activate-installed <profile-id>`는 설치된 구성을 검증하고 성능을 측정한 뒤 활성화합니다. 모델을 내려받지 않습니다.
+- 번역 구성 ID는 `light`, `balanced`, `efficient`, `accurate`, `advanced`, `maximum`입니다. 별도 화자 검사는 `speaker`를 사용합니다.
 
-Primary recognition calls the native `Session.init_streaming`, `feed_audio`, and
-`finish_streaming` API in the pinned 0.4.4 runtime. One Session/model serves two
-separate channel states (0=system, 1=microphone), avoiding duplicate 1.7B weights.
-`stream_start_for(channel)` performs a one-time discarded 500ms silence warmup
-and creates fresh utterance state; subsequent starts preserve the loaded model.
-`stream_append_for(channel, pcm, finish)` takes ordered 16kHz s16le audio, at most
-one second per append. Call every 250–500ms; the SDK buffers smaller packets and
-decodes every 500ms. An empty result before a full chunk is normal. Set `finish`
-at a VAD pause (an empty final tail is valid), then start the next utterance.
-The SDK bounds the acoustic decode window to 12 seconds and handles silence
-commit, word carry, prefix rollback, and reusable 8-second encoder/KV blocks.
-Each audio window is decoded again as it grows. Two lanes share one worker.
-The production replay records queue lag, capture gaps, and per-call durations
-for each lane on the target Mac.
+## 기기별 모델 추천
 
-`StreamTranscript.text` is the **whole current utterance hypothesis**, not a
-delta. `is_final` records the caller's VAD finish, not model confidence.
-`stable_text` is the SDK's rollback heuristic after checking it is still a prefix
-of the current hypothesis. A later hypothesis may revise it; the SDK exposes no
-separate volatile field. A worker failure/cancellation resets both lane states,
-so both active lanes must be started again after recovering.
+설치 목록은 모든 구성을 담고 있습니다. 선택 화면은 `tiers`의 순서대로 네 가지를 표시합니다. 실행과 설치 조건을 만족할 때만 `recommended`에 추천 ID가 들어갑니다. 앱을 열거나 다시 분석해도 사용자가 선택하기 전에는 다운로드하거나 전환하지 않습니다. 네 칸 밖의 설치 모델도 설정에서 관리할 수 있습니다. 7B 번역 모델 두 가지는 `accurate`와 같은 1.7B 음성 인식 모델을 사용합니다.
 
-Cold model loading is bounded to 90 seconds; warm translation and ASR waits are
-25/40 seconds. Errors kill the whole worker group, so late responses cannot be
-applied to new requests. The app calls `set_cancellation(Arc<AtomicU64>, expected)`
-per job and increments that generation on stop/restart. All waits poll every
-50 ms and cancel the owned process group. `Models::stop()` releases loaded
-workers. Rust Drop sends TERM then KILL and reaps children; Python has EOF/TERM
-cleanup and a parent-death watchdog for app force-quit.
+| 메모리와 추가 조건 | 기본 표시 순서 |
+|---|---|
+| 기본 구성 | 가볍게 → 균형 있게 → 인식 강화 → 정확도 우선 |
+| 32 GiB 이상. Mac은 Metal 한도 20 GiB 이상과 CPU 10코어 이상, CPU 전용은 물리 12코어 이상 | 가볍게 → 균형 있게 → 정확도 우선 → 번역 강화 |
+| 48 GiB 이상. Mac은 Metal 한도 32 GiB 이상과 CPU 12코어 이상, CPU 전용은 물리 16코어 이상 | 가볍게 → 정확도 우선 → 번역 강화 → 최고 사양 |
 
-Offline verification (no model download):
+표시 그룹을 정할 때만 총 메모리를 가장 가까운 GiB로 반올림합니다. 추천에는 실제 가용 메모리와 남은 설치 용량을 사용합니다. 필요하면 기존에 잘 동작하던 구성이나 더 가벼운 대안을 네 칸에 포함합니다. 이 수치는 기기별 성능을 추정하기 위한 설계 기준입니다.
+
+Metal 환경에서 7B Q4와 Q8의 실행 속도를 긍정적으로 추정하려면 각각 공유 메모리 여유가 14 GiB와 22 GiB 이상이고 복사 처리량이 85 GB/s와 150 GB/s 이상이어야 합니다. CPU 검사도 통과해야 하며, 발열과 메모리 압력이 낮고 CPU 부하가 50% 미만이어야 합니다. CPU와 Metal 검사 모두 짧은 측정 세 번의 중앙값을 사용합니다. 복사 처리량은 추론 속도의 간접 지표입니다. CPU 전용 환경에서는 해당 기기에서 내장 음성 검사를 통과한 7B 구성만 추천합니다. VRAM을 시스템 RAM에 더하지 않습니다.
+
+실시간 재생 속도에 맞춘 내장 음성 검사에서 다음 중 하나에 해당하면 지연 가능성을 표시합니다.
+
+- 인식 연산 시간이 음성 길이 이상입니다.
+- 첫 번역이 없거나 표시까지 4.5초를 초과합니다.
+- 음성이 끝난 뒤 번역 확정까지 2초를 초과합니다.
+
+음성 인식 자체가 느리면 같은 인식 모델을 쓰는 미검증 구성에도 반영합니다. 번역 지연만으로 다른 구성을 모두 제외하지 않습니다. 같은 대형 인식 모델과 더 작은 번역 모델을 쓴 결과가 위 시간 한도 중 하나의 80% 이상이면 아직 시험하지 않은 7B 상향 추천을 보류합니다. 80%는 처리 여유를 두기 위한 정책값입니다.
+
+기기 특성, 플랫폼, 샘플, 구성 파일 해시와 검사 방식 버전에 따라 측정값을 재사용합니다. 추론이나 시간 판정 규칙이 바뀌면 `src/setup.rs`의 `BENCHMARK_REVISION`을 올립니다. 키가 없거나 달라지면 측정값만 무효화합니다. 기존 선택, 모델과 세션 기록은 유지합니다.
+
+## 추론과 스트리밍
+
+추론은 로컬 절대 경로의 모델을 사용하며 모델을 갱신하지 않습니다. 어댑터는 16 kHz 모노 PCM을 Rust와 Python 사이의 파이프로 전달하고 임시 음성·전사 파일을 만들지 않습니다. Qwen은 `Session`을 재사용합니다. Hy-MT3는 앱이 시작한 llama-server에 연결합니다. 서버는 `127.0.0.1`에서만 대기하고 매번 임의의 API 키를 생성하며 웹 UI와 로그를 끄고 `--offline`으로 실행됩니다.
+
+Python 작업 프로세스는 외부 DNS와 소켓 연결을 차단하고 프록시를 무시하며 Hub 다운로드와 원격 측정을 끕니다. 전사 내용은 실행하지 않습니다. 번역 어댑터는 이전 문자열을 최대 세 개까지 받습니다. 선택적으로 실행하는 Qwen 2차 인식은 최대 30초의 음성을 받으며 추가 정렬 및 화자 구분 모델을 끕니다.
+
+기본 인식은 0.4.4 런타임의 `Session.init_streaming`, `feed_audio`, `finish_streaming`을 호출합니다. 하나의 세션이 시스템 소리 0번과 마이크 1번의 독립 상태를 관리해 1.7B 가중치를 중복 로드하지 않습니다.
+
+1. `stream_start_for(channel)`은 최초 한 번 500ms 무음으로 예열하고 결과를 버립니다. 새 발화 상태를 만들고 이후에도 모델은 유지합니다.
+2. `stream_append_for(channel, pcm, finish)`에 시간순으로 16 kHz s16le 음성을 한 번에 최대 1초씩 전달합니다. 권장 호출 간격은 250~500ms입니다. SDK가 짧은 패킷을 모아 500ms마다 디코딩하므로 그 전에 빈 결과가 나올 수 있습니다.
+3. 음성 감지기가 휴지를 찾으면 `finish`를 설정합니다. 마지막 패킷이 비어 있어도 됩니다. 이후 새 발화를 시작합니다.
+
+SDK는 최대 12초의 음향 구간을 처리하며 무음 확정, 단어 이월, 앞부분 수정과 8초 단위 인코더·KV 블록 재사용을 관리합니다. 음성 구간이 늘어날 때마다 다시 디코딩합니다. 두 입력은 한 작업 프로세스를 공유합니다.
+
+`StreamTranscript.text`는 현재 발화 전체의 인식 후보입니다. `is_final`은 호출자가 VAD로 판단한 발화 종료를 뜻합니다. `stable_text`는 SDK가 제안한 안정 구간이 현재 결과의 접두사인지 확인한 값입니다. 이후에도 수정될 수 있고 SDK는 변경 가능 부분을 별도 필드로 제공하지 않습니다. 작업 프로세스 실패와 취소는 두 채널의 상태를 모두 초기화하므로 복구 후 두 활성 채널을 다시 시작합니다.
+
+## 중단과 검증
+
+첫 모델 로딩 제한은 90초입니다. 예열 후에는 번역 25초, 음성 인식 40초까지 기다립니다. 오류가 발생하면 해당 작업 프로세스 그룹을 종료해 늦은 응답이 새 요청에 섞이지 않게 합니다. 앱은 작업별로 `set_cancellation(Arc<AtomicU64>, expected)`을 호출하고 정지·재시작 시 세대 번호를 올립니다. 대기 중 50ms마다 취소 여부를 검사합니다.
+
+`Models::stop()`은 로드한 작업 프로세스를 해제합니다. Unix에서 Rust의 Drop은 TERM과 KILL 순서로 종료를 요청하고 자식 프로세스를 회수합니다. Python은 EOF와 TERM을 처리하고 부모 앱의 강제 종료도 감시합니다. 회의 재생 벤치마크는 버전이 고정된 4.38 GB 설치본으로 대상 Mac에서 실행합니다.
+
+다음 검사는 모델을 내려받지 않습니다.
 
 ```sh
 python3 -I -B tests/test_model_support.py
 cargo test --offline --locked models::tests
 ```
 
-Upstream API references:
-[Hy-MT3 model card](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF),
-[mlx-qwen3-asr v0.4.4 Session API](https://github.com/moona3k/mlx-qwen3-asr/blob/v0.4.4/mlx_qwen3_asr/session.py),
-[llama.cpp server at the pinned commit](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/tools/server/README.md).
+관련 구현은 [Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF), [Hy-MT3 7B](https://huggingface.co/tencent/Hy-MT3-7B-GGUF), [mlx-qwen3-asr v0.4.4 세션 API](https://github.com/moona3k/mlx-qwen3-asr/blob/v0.4.4/mlx_qwen3_asr/session.py)와 [고정 커밋의 llama.cpp 서버 문서](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/tools/server/README.md)에서 확인할 수 있습니다.

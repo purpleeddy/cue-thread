@@ -1,4 +1,4 @@
-# CueThread 0.3.0 플랫폼 지원
+# CueThread 플랫폼 지원
 
 Windows와 Linux 패키지는 시험판입니다. 모델은 설치 버튼을 누른 뒤에만 내려받습니다. 실행 파일과 같은 폴더에 있는 `resources`를 함께 유지하세요.
 
@@ -24,6 +24,10 @@ Windows와 Linux에서는 Ctrl+Enter로 번역을 시작하거나 멈춥니다. 
 | 균형 있게 | Qwen3-ASR 0.6B | Hy-MT3 1.8B Q8_0 | 3.79 GB |
 | 인식 강화 | Qwen3-ASR 1.7B | Hy-MT3 1.8B Q4_K_M | 6.05 GB |
 | 정확도 우선 | Qwen3-ASR 1.7B | Hy-MT3 1.8B Q8_0 | 6.61 GB |
+| 번역 강화 | Qwen3-ASR 1.7B | Hy-MT3 7B Q4_K_M | 9.85 GB |
+| 최고 사양 | Qwen3-ASR 1.7B | Hy-MT3 7B Q8_0 | 13.43 GB |
+
+추천 화면은 여섯 구성 중 네 개를 표시합니다. CPU 전용 환경에서는 7B 구성을 표시할 수 있어도 그 기기의 내장 음성 검사에서 지연이 없었던 경우에만 추천합니다. GPU 이름과 VRAM 여유는 CPU 추론 속도 추정에 사용하지 않습니다.
 
 CPU용 Qwen 원본 가중치는 Transformers가 float32로 로드합니다. Mac용 MLX 8비트 파일과 용량 및 메모리 사용량이 다릅니다. 설치기는 CPU 파일을 별도 이름으로 보관합니다. 같은 플랫폼 안에서는 구성 간에 인식과 번역 파일을 공유합니다. 화자 구분에는 선택 설치하는 WeSpeaker ONNX 약 26.5 MB가 추가됩니다. 설치 화면의 여유 공간에는 미완료 파일과 64 MiB 예비 공간이 반영됩니다.
 
@@ -40,7 +44,7 @@ CPU 코어, 부하, 전체·가용 메모리와 디스크, 기존 설치 상태�
 기록은 `Library`, 모델은 `LocalModels`에 보관합니다. 음성은 입력별로 최근 60초까지 메모리에 둡니다. Rust와 데스크톱 호스트는 전용 파이프로 통신합니다. 번역 서버는 임의 키를 생성해 127.0.0.1에만 연결합니다. 모델 작업자는 외부 연결을 차단하고 설치기만 명시적인 설치 요청에서 HTTPS를 사용합니다.
 
 - `src/desktop.rs`, `support/desktop.py`가 창, 권한 설정, 오디오, 휴지통을 연결합니다. Mac 어댑터는 `src/platform.rs`와 `native/`입니다.
-- `src/setup.rs`가 공통 카탈로그의 GGUF와 화자 모델을 CPU 카탈로그에 결합합니다. 설치 시 파일별 SHA-256을 검사합니다. `src/job.rs`는 Windows 작업자와 하위 서버의 수명을 관리합니다.
+- `src/catalog.rs`가 공통 카탈로그의 구성 순서와 번역·화자 모델을 유지하고 음성 인식 파일을 CPU용으로 교체합니다. 설치 시 파일별 SHA-256을 검사합니다. `src/job.rs`는 Windows 작업자와 하위 서버의 수명을 관리합니다.
 - 자막 처리, 번역 검증, 화자 프로필, 세션 저장과 HTML·CSS·JS는 공유합니다. 운영체제별 데이터는 자동 동기화하지 않습니다.
 
 ## 개발 빌드
@@ -56,6 +60,6 @@ python support/build_portable.py target/llama-portable --output dist/local-test
 Ubuntu에서는 `python3`을 사용합니다. 빌드 출력 폴더는 새 경로를 지정합니다. 실행 파일에 `--model-report`를 주면 기기와 모델 목록을 로컬에서 검사합니다. 설치 후 `--model-status`, `--check-local-translation`, `--replay-pcm support/sample.pcm`으로 확인할 수 있습니다. `--activate-installed`는 사용자 선택을 변경하므로 테스트할 때는 별도 절대 경로를 `CUETHREAD_MODEL_HOME`으로 지정합니다.
 
 
-## 0.3.5의 용어와 음성 처리
+## 용어와 음성 처리
 
 작은 시스템 소리 감지와 잡음 확인은 Rust 공통 경로에 있다. 영어 인식용 용어는 macOS의 MLX 스트리밍에만 적용하고, Windows와 Linux는 한국어 표기가 있는 용어를 번역에서만 참고한다. 휴대용 실행 환경에서 지원하지 않는 인식 설정은 숨긴다. 수치 비교와 실제 앱 검증은 Apple Silicon Mac에서 했다.

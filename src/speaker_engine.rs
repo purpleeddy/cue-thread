@@ -59,11 +59,11 @@ impl SpeakerEngine {
     }
 
     fn open_with_timeline(timeline: Option<(PathBuf, PathBuf)>) -> Result<Self, String> {
-        let runtime = if let Some(resources) = crate::models::resources() {
+        let runtime = if let Some(resources) = crate::runtime_process::resources() {
             let python = if cfg!(target_os = "macos") {
                 resources.join("runtime/bin/speaker-python3")
             } else {
-                crate::models::runtime_python()
+                crate::runtime_process::runtime_python()
             };
             let store = crate::models::model_root()?;
             let component = store.join("components/speaker").join(MODEL_NAME);
@@ -89,12 +89,11 @@ impl SpeakerEngine {
         {
             return Err("화자 모델을 사용할 수 없습니다.".into());
         }
-        let speech_model = timeline
-            .is_none()
-            .then(|| std::env::var_os("CUETHREAD_EXPERIMENT_SPEECH_VAD_MODEL"))
-            .flatten()
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute());
+        let speech_model = crate::experiments::OPTIONS
+            .speech_vad
+            .as_ref()
+            .filter(|_| timeline.is_none())
+            .cloned();
         Self::launch(runtime, speech_model, timeline)
     }
 
@@ -128,7 +127,7 @@ impl SpeakerEngine {
         speech_model: Option<PathBuf>,
         timeline: Option<(PathBuf, PathBuf)>,
     ) -> Result<Self, String> {
-        let mut command = crate::models::local_command(&runtime.python);
+        let mut command = crate::runtime_process::local_command(&runtime.python);
         #[cfg(target_os = "macos")]
         command
             .env_clear()
@@ -390,9 +389,7 @@ impl SpeakerEngine {
 }
 
 pub(crate) fn timeline_models() -> Option<(PathBuf, PathBuf)> {
-    let segment = PathBuf::from(std::env::var_os("CUETHREAD_EXPERIMENT_SEGMENTATION")?);
-    let embedding = PathBuf::from(std::env::var_os("CUETHREAD_EXPERIMENT_TIMELINE_EMBEDDING")?);
-    (segment.is_absolute() && embedding.is_absolute()).then_some((segment, embedding))
+    crate::experiments::OPTIONS.timeline.clone()
 }
 
 impl Drop for SpeakerEngine {
@@ -405,7 +402,7 @@ impl Drop for SpeakerEngine {
 fn root() -> Result<PathBuf, String> {
     let path = if let Some(path) = std::env::var_os("CUETHREAD_SPEAKER_HOME") {
         PathBuf::from(path)
-    } else if crate::models::resources().is_some() {
+    } else if crate::runtime_process::resources().is_some() {
         crate::models::model_root()?
             .parent()
             .ok_or("모델 폴더 경로를 찾을 수 없습니다.")?

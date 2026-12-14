@@ -287,3 +287,46 @@ fn generation_change_cancels_cold_load_and_decoding() {
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 }
+
+#[test]
+fn language_changes_invalidate_only_the_recognizer() {
+    let spawn = || {
+        Worker::spawn(
+            fake("import sys; print('{\"ready\":true}'); sys.stdin.read()"),
+            None,
+        )
+        .unwrap()
+    };
+    let mut models = Models {
+        qwen: Some(spawn()),
+        hy: Some(spawn()),
+        ..Models::new()
+    };
+    models.set_bilingual_recognition(false);
+    assert!(models.qwen.is_some());
+    models.set_bilingual_recognition(true);
+    assert!(models.qwen.is_none() && models.hy.is_some());
+    assert!(models.worker_models().bilingual);
+}
+
+#[test]
+fn only_bilingual_asr_overrides_the_inherited_language() {
+    let installation = Installation {
+        release: PathBuf::new(),
+        python: runtime_python(),
+        paths: None,
+    };
+    for (mode, bilingual, expected) in [
+        ("qwen", true, Some(Some("1"))),
+        ("qwen", false, None),
+        ("hy", true, None),
+        ("probe", false, None),
+    ] {
+        let command = installation.command(mode, bilingual);
+        let setting = command
+            .get_envs()
+            .find(|(key, _)| *key == "CUETHREAD_BILINGUAL")
+            .map(|(_, value)| value.map(|v| v.to_str().unwrap()));
+        assert_eq!(setting, expected);
+    }
+}

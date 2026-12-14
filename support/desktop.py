@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
 THEMES = ("dark", "light", "system")
+MODEL_ID = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 ACTIONS = {
     "ready",
     "start",
@@ -68,7 +70,7 @@ class Bridge:
     def __init__(self, send):
         self._send = send
 
-    def post(self, payload):
+    def post(self, payload: object) -> None:
         if not isinstance(payload, dict) or not isinstance(payload.get("type"), str):
             return
         action = payload["type"]
@@ -84,9 +86,10 @@ class Bridge:
                     pass
             return
         if action in MODEL_ACTIONS:
-            if payload.get("id") not in ("light", "balanced", "accurate", "efficient", "speaker"):
+            ident = payload.get("id")
+            if not isinstance(ident, str) or not MODEL_ID.fullmatch(ident):
                 return
-            request["id"] = payload["id"]
+            request["id"] = ident
         elif action == "save_vocabulary":
             value = payload.get("vocabulary")
             if not isinstance(value, dict) or type(value.get("enabled")) is not bool:
@@ -223,6 +226,7 @@ class Capture:
         self.stopped = threading.Event()
         self.lock = threading.Lock()
         self.end_ms = 0
+        self.peak = 0
 
     def event(self, kind, **fields):
         self.send(op="audio", **self.key, data=dict(type=kind, **fields))
@@ -244,9 +248,11 @@ class Capture:
             self.send(
                 op="pcm", **self.key, start_ms=self.end_ms, pcm=base64.b64encode(block).decode("ascii")
             )
+            self.peak = max(self.peak, max(map(abs, memoryview(block).cast("h")), default=0))
             self.end_ms += len(block) // 32
             if self.end_ms % 80 == 0:
-                self.event("pcm", end_ms=self.end_ms)
+                self.event("pcm", end_ms=self.end_ms, peak=self.peak)
+                self.peak = 0
 
     def run(self, hardware):
         source = self.key["source"]

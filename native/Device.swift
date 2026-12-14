@@ -43,17 +43,24 @@ private func availableBytes() -> UInt64 {
 private func copyThroughput(_ device: MTLDevice?) -> Double {
   let count = 8 * 1024 * 1024
   guard let gpu = device, let queue = gpu.makeCommandQueue(),
-    let a = gpu.makeBuffer(length: count), let b = gpu.makeBuffer(length: count),
-    let command = queue.makeCommandBuffer(), let encoder = command.makeBlitCommandEncoder()
+    let a = gpu.makeBuffer(length: count), let b = gpu.makeBuffer(length: count)
   else { return 0 }
-  for _ in 0..<8 {
-    encoder.copy(from: a, sourceOffset: 0, to: b, destinationOffset: 0, size: count)
+  var rates: [Double] = []
+  for _ in 0..<3 {
+    guard let command = queue.makeCommandBuffer(), let encoder = command.makeBlitCommandEncoder()
+    else { return 0 }
+    for _ in 0..<8 {
+      encoder.copy(from: a, sourceOffset: 0, to: b, destinationOffset: 0, size: count)
+    }
+    encoder.endEncoding()
+    command.commit()
+    command.waitUntilCompleted()
+    let duration = command.gpuEndTime - command.gpuStartTime
+    guard command.status == .completed, duration > 0 else { return 0 }
+    rates.append(Double(count * 8) / duration / 1e9)
   }
-  encoder.endEncoding()
-  command.commit()
-  command.waitUntilCompleted()
-  let duration = command.gpuEndTime - command.gpuStartTime
-  return command.status == .completed && duration > 0 ? Double(count * 8) / duration / 1e9 : 0
+  // A single cold command or scheduling delay should not set the throughput class.
+  return rates.sorted()[1]
 }
 
 @_cdecl("ct_device")
@@ -63,10 +70,14 @@ public func ctDevice(_ output: UnsafeMutablePointer<UInt8>, _ capacity: Int) -> 
     let gpu = MTLCreateSystemDefaultDevice()
     let before = cpuTicks()
     let bandwidth = copyThroughput(gpu)
-    let start = DispatchTime.now().uptimeNanoseconds
     var checksum: UInt64 = 1
-    for i in 1...1_000_000 { checksum = (checksum &* 1_664_525) ^ UInt64(i) }
-    let nanos = DispatchTime.now().uptimeNanoseconds - start
+    var durations: [UInt64] = []
+    for _ in 0..<3 {
+      let start = DispatchTime.now().uptimeNanoseconds
+      for i in 1...1_000_000 { checksum = (checksum &* 1_664_525) ^ UInt64(i) }
+      durations.append(DispatchTime.now().uptimeNanoseconds - start)
+    }
+    let nanos = durations.sorted()[1]
     Thread.sleep(forTimeInterval: 0.18)
     var load = -1.0
     if let (a, b) = before, let (c, d) = cpuTicks(), c >= a, d >= b, c + d > a + b {

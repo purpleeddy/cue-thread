@@ -1,7 +1,66 @@
-//! User-owned terminology, separate from session audio, captions and model installs.
+//! User-owned recognition preferences, separate from session audio, captions and model installs.
 use crate::storage;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, fs, io::Write, path::Path};
+use std::{
+    collections::HashSet,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Serialize)]
+pub(crate) struct LanguagePreference {
+    pub bilingual: bool,
+    forced: bool,
+    error: Option<&'static str>,
+    #[serde(skip)]
+    dir: Option<PathBuf>,
+}
+
+impl LanguagePreference {
+    pub fn load(dir: Option<PathBuf>, forced: bool) -> Self {
+        let mut value = Self {
+            bilingual: forced,
+            forced,
+            error: None,
+            dir,
+        };
+        if !forced {
+            let saved = value
+                .dir
+                .as_ref()
+                .map(|dir| fs::read(dir.join("bilingual.json")));
+            match saved {
+                Some(Ok(bytes)) if bytes == b"true" => value.bilingual = true,
+                Some(Ok(bytes)) if bytes == b"false" => (),
+                Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => (),
+                _ => value.error = Some("음성 인식 언어 설정을 읽지 못해 영어로 시작합니다."),
+            }
+        }
+        value
+    }
+
+    pub fn save(&mut self, bilingual: bool) {
+        if self.forced || (self.bilingual == bilingual && self.error.is_none()) {
+            return;
+        }
+        let saved = self.dir.as_ref().is_some_and(|dir| {
+            storage::private_dir().recursive(true).create(dir).is_ok()
+                && crate::models::atomic_write(
+                    &dir.join("bilingual.json"),
+                    if bilingual { b"true" } else { b"false" },
+                )
+                .is_ok()
+        });
+        if saved {
+            self.bilingual = bilingual;
+            self.error = None;
+        } else {
+            self.error =
+                Some("음성 인식 언어를 저장하지 못했습니다. 폴더 권한과 여유 공간을 확인하세요.");
+        }
+    }
+}
 
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

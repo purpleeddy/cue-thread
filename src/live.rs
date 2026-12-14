@@ -9,8 +9,8 @@ use serde::Serialize;
 
 use crate::{
     Event,
+    capture::Capture,
     models::{Models, StreamTranscript},
-    platform,
 };
 
 const SAMPLES_PER_MS: usize = 16;
@@ -83,6 +83,7 @@ pub enum AsrCommand {
     AudioReady(Arc<AudioFeed>),
     Warm {
         session: u64,
+        bilingual: bool,
     },
     Enable {
         session: u64,
@@ -150,6 +151,7 @@ pub fn run(
     events: Sender<Event>,
     active: Arc<AtomicU64>,
     measure_decodes: bool,
+    capture: &dyn Capture,
 ) {
     let mut worker = AsrWorker::new(models);
     worker.measure_decodes = measure_decodes;
@@ -169,7 +171,14 @@ pub fn run(
                 }
             }
         }
-        if worker.step(&active, Instant::now(), &platform::read_audio, &emit) {
+        if worker.step(
+            &active,
+            Instant::now(),
+            &|session, source, epoch, start, end| {
+                capture.read_audio(session, source, epoch, start, end)
+            },
+            &emit,
+        ) {
             continue;
         }
         let command = match worker.wait_duration(Instant::now(), pcm_wakeups) {
@@ -188,12 +197,13 @@ pub fn run(
 }
 
 pub(crate) fn pcm_wakeups_enabled() -> bool {
-    std::env::var("CUETHREAD_EXPERIMENT_AUDIO_WAKE").is_ok_and(|mode| mode == "event")
+    crate::experiments::OPTIONS.audio_wake.as_deref() == Some("event")
 }
 
 // A shared model owns separate SDK stream states, addressed only by source.
 // The small interface also lets scheduling tests use PCM without opening a mic.
 trait StreamingModel {
+    fn set_bilingual(&mut self, _enabled: bool) {}
     fn configure(&mut self, _v: &crate::recognition::Vocabulary) {}
     fn start_with_history(
         &mut self,
@@ -215,6 +225,9 @@ trait StreamingModel {
 }
 
 impl StreamingModel for Models {
+    fn set_bilingual(&mut self, enabled: bool) {
+        self.set_bilingual_recognition(enabled);
+    }
     fn configure(&mut self, v: &crate::recognition::Vocabulary) {
         self.set_user_terms(&v.terms);
         self.set_asr_glossary(v.enabled);
@@ -306,7 +319,7 @@ impl<M: StreamingModel> AsrWorker<M> {
                 feed.wake_queued.swap(false, Ordering::AcqRel);
                 return;
             }
-            AsrCommand::Warm { session }
+            AsrCommand::Warm { session, .. }
             | AsrCommand::Enable { session, .. }
             | AsrCommand::Disable { session, .. }
             | AsrCommand::Finish { session, .. }
@@ -323,6 +336,9 @@ impl<M: StreamingModel> AsrWorker<M> {
         }
         if self.session.is_none() {
             self.session = Some(session);
+            if let AsrCommand::Warm { bilingual, .. } = command {
+                self.models.set_bilingual(bilingual);
+            }
             self.models.set_session(Arc::clone(active), session);
         }
         if let AsrCommand::Finish { source, epoch, .. } = command {
@@ -655,8 +671,7 @@ struct Decoder {
 
 impl Decoder {
     fn new(source: InputSource, epoch: u64) -> Self {
-        let settings =
-            GateSettings::parse(&std::env::var("CUETHREAD_EXPERIMENT_GATE").unwrap_or_default());
+        let settings = GateSettings::parse(&crate::experiments::OPTIONS.gate);
         Self {
             evidence: Default::default(),
             source,

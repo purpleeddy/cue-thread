@@ -20,7 +20,11 @@ pub const PREVIEW_UTTERANCE_MS: i64 = 4_000;
 const PROFILE_WINDOW: usize = 4_000 * SAMPLES_PER_MS;
 const MAX_PROFILES: usize = 32;
 const MATCH_THRESHOLD: f32 = 0.55;
-const NEW_SPEAKER_THRESHOLD: f32 = 0.40;
+const NEW_SPEAKER_THRESHOLD: f32 = 0.46;
+const NEW_BRIEF_SPEAKER_THRESHOLD: f32 = 0.35;
+const CLEAR_MATCH_THRESHOLD: f32 = 0.50;
+const CLEAR_MATCH_MARGIN: f32 = 0.16;
+const RECOVERY_WINDOW_MS: i64 = 10_000;
 const MIN_MARGIN: f32 = 0.09;
 
 /// An opt-in A/B experiment; matching thresholds and profile creation stay
@@ -30,7 +34,7 @@ pub fn minimum_utterance_ms() -> i64 {
 }
 
 fn short_turns_enabled() -> bool {
-    std::env::var("CUETHREAD_EXPERIMENT_SPEAKER").is_ok_and(|value| value == "short")
+    crate::experiments::OPTIONS.speaker.as_deref() == Some("short")
 }
 
 fn minimum_for_policy(short_turns: bool) -> i64 {
@@ -59,6 +63,9 @@ pub struct Work {
     pub session: u64,
     pub id: u64,
     pub stage: Stage,
+    pub source: InputSource,
+    pub epoch: u64,
+    pub end_ms: i64,
     pub pcm: Vec<i16>,
 }
 
@@ -86,10 +93,34 @@ pub(crate) struct SpeechSpan {
     pub profile: Profile,
 }
 
+// Retain one unresolved short turn per input, never its audio.
+struct Unassigned {
+    id: u64,
+    epoch: u64,
+    end_ms: i64,
+    known: usize,
+    embedding: Vec<f32>,
+}
+
+impl Unassigned {
+    fn matches(&self, work: &Work, profile: &Profile, voices: &mut Voices) -> bool {
+        self.epoch == work.epoch
+            && (1..=RECOVERY_WINDOW_MS).contains(&(work.end_ms - self.end_ms))
+            && voices.profiles[self.known..]
+                .iter()
+                .any(|(p, _)| p == profile)
+            && voices
+                .classify_with_adaptation(self.embedding.clone(), Sample::KnownOnly, false)
+                .as_ref()
+                == Some(profile)
+    }
+}
+
 pub struct Detector {
     engine: SpeakerEngine,
     voices: Voices,
     short_turns: bool,
+    pending: [Option<Unassigned>; 2],
 }
 
 impl Detector {
@@ -98,10 +129,36 @@ impl Detector {
             engine: SpeakerEngine::open()?,
             voices: Voices::default(),
             short_turns: short_turns_enabled(),
+            pending: [None, None],
         })
     }
 
+    fn analyze(&mut self, work: &Work) -> Result<(Option<Profile>, Option<u64>), String> {
+        let slot = &mut self.pending[work.source.index()];
+        if slot
+            .as_ref()
+            .is_some_and(|p| p.epoch != work.epoch || work.end_ms - p.end_ms > RECOVERY_WINDOW_MS)
+        {
+            *slot = None;
+        }
+        let profile = self.detect(&work.pcm, Some(work))?;
+        let slot = &mut self.pending[work.source.index()];
+        let recovered = if work.stage == Stage::Final
+            && let (Some(previous), Some(current)) = (slot.as_ref(), profile.as_ref())
+            && previous.matches(work, current, &mut self.voices)
+        {
+            slot.take().map(|p| p.id)
+        } else {
+            None
+        };
+        Ok((profile, recovered))
+    }
+
     pub fn identify(&mut self, pcm: &[i16]) -> Result<Option<Profile>, String> {
+        self.detect(pcm, None)
+    }
+
+    fn detect(&mut self, pcm: &[i16], work: Option<&Work>) -> Result<Option<Profile>, String> {
         if pcm.len() < minimum_for_policy(self.short_turns) as usize * SAMPLES_PER_MS {
             return Ok(None);
         }
@@ -114,16 +171,36 @@ impl Detector {
             // A short acknowledgment can match an established voice, but it
             // must never seed a speaker or pull an established centroid toward
             // a noisy short sample. Confidence and ambiguity gates are intact.
-            embed(&mut self.engine, pcm)?
-                .and_then(|embedding| self.voices.classify_with_adaptation(embedding, None, false))
+            embed(&mut self.engine, pcm)?.and_then(|embedding| {
+                self.voices
+                    .classify_with_adaptation(embedding, Sample::KnownOnly, false)
+            })
         } else {
-            let fresh_cutoff = match pcm.len() / SAMPLES_PER_MS {
-                0..2_200 => None,
-                2_200..4_000 => Some(0.28),
-                _ => Some(NEW_SPEAKER_THRESHOLD),
+            let sample = match pcm.len() / SAMPLES_PER_MS {
+                0..2_200 => Sample::KnownOnly,
+                2_200..4_000 => Sample::Brief,
+                _ => Sample::Full,
             };
-            embed(&mut self.engine, pcm)?
-                .and_then(|embedding| self.voices.classify(embedding, fresh_cutoff))
+            let Some(embedding) = embed(&mut self.engine, pcm)? else {
+                return Ok(None);
+            };
+            if let Some(work) =
+                work.filter(|w| w.stage == Stage::Final && pcm.len() < PROFILE_WINDOW)
+            {
+                let result = self.voices.classify(embedding.clone(), sample);
+                if result.is_none() && self.engine.speech_present(pcm) != Some(false) {
+                    self.pending[work.source.index()] = Some(Unassigned {
+                        id: work.id,
+                        epoch: work.epoch,
+                        end_ms: work.end_ms,
+                        known: self.voices.profiles.len(),
+                        embedding,
+                    });
+                }
+                result
+            } else {
+                self.voices.classify(embedding, sample)
+            }
         };
         // Apply the optional gate after profile creation and centroid updates.
         Ok(speech_supported_label(profile, || {
@@ -236,14 +313,14 @@ pub fn run(queue: Receiver<Command>, events: Sender<Event>, active: Arc<AtomicU6
             continue;
         }
         let result = match &mut detector {
-            Some(detector) => detector.identify(&work.pcm),
+            Some(detector) => detector.analyze(&work),
             None => Detector::open().and_then(|mut next| {
-                let result = next.identify(&work.pcm);
+                let result = next.analyze(&work);
                 detector = Some(next);
                 result
             }),
         };
-        let profile = match result {
+        let (profile, recovered) = match result {
             Ok(profile) => profile,
             Err(error) => {
                 detector = None;
@@ -258,6 +335,7 @@ pub fn run(queue: Receiver<Command>, events: Sender<Event>, active: Arc<AtomicU6
                     session,
                     id: work.id,
                     stage: work.stage,
+                    recovered,
                     profile,
                 })
                 .is_err()
@@ -308,6 +386,13 @@ fn embed(engine: &mut SpeakerEngine, pcm: &[i16]) -> Result<Option<Vec<f32>>, St
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sample {
+    KnownOnly,
+    Brief,
+    Full,
+}
+
 #[derive(Default)]
 struct Voices {
     profiles: Vec<(Profile, Vec<f32>)>,
@@ -315,14 +400,14 @@ struct Voices {
 }
 
 impl Voices {
-    fn classify(&mut self, embedding: Vec<f32>, fresh_cutoff: Option<f32>) -> Option<Profile> {
-        self.classify_with_adaptation(embedding, fresh_cutoff, true)
+    fn classify(&mut self, embedding: Vec<f32>, sample: Sample) -> Option<Profile> {
+        self.classify_with_adaptation(embedding, sample, true)
     }
 
     fn classify_with_adaptation(
         &mut self,
         embedding: Vec<f32>,
-        fresh_cutoff: Option<f32>,
+        sample: Sample,
         adapt: bool,
     ) -> Option<Profile> {
         let mut best = (0, -1.0_f32);
@@ -350,8 +435,20 @@ impl Voices {
             }
             return Some(profile.clone());
         }
-        if fresh_cutoff.is_none_or(|cutoff| best.1 > cutoff) || self.profiles.len() == MAX_PROFILES
+        // Longer clips may identify a clear winner without updating its centroid.
+        // Keep short replies and retrospective matches on the stricter path.
+        if sample == Sample::Full
+            && best.1 >= CLEAR_MATCH_THRESHOLD
+            && best.1 - next >= CLEAR_MATCH_MARGIN
         {
+            return Some(self.profiles[best.0].0.clone());
+        }
+        let cutoff = match sample {
+            Sample::KnownOnly => return None,
+            Sample::Brief => NEW_BRIEF_SPEAKER_THRESHOLD,
+            Sample::Full => NEW_SPEAKER_THRESHOLD,
+        };
+        if best.1 > cutoff || self.profiles.len() == MAX_PROFILES {
             return None;
         }
         let profile = self.new_profile();

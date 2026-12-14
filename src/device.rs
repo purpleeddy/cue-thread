@@ -1,6 +1,8 @@
 //! Device observations stay local. Missing measurements never imply a fast device.
+use crate::catalog;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Default, Deserialize, Serialize, Debug)]
 #[serde(default)]
@@ -30,17 +32,18 @@ fn unknown_load() -> f64 {
 impl Device {
     #[cfg(not(target_os = "macos"))]
     pub fn measure() -> Self {
-        let output = crate::models::local_command(&crate::models::runtime_python())
-            .args([
-                "-I",
-                "-X",
-                "utf8",
-                "-c",
-                include_str!("../support/device_probe.py"),
-            ])
-            .output()
-            .ok()
-            .filter(|o| o.status.success());
+        let output =
+            crate::runtime_process::local_command(&crate::runtime_process::runtime_python())
+                .args([
+                    "-I",
+                    "-X",
+                    "utf8",
+                    "-c",
+                    include_str!("../support/device_probe.py"),
+                ])
+                .output()
+                .ok()
+                .filter(|o| o.status.success());
         Self::from_cpu_probe(output.as_ref().map_or(&[], |o| o.stdout.as_slice()))
     }
 
@@ -57,8 +60,11 @@ impl Device {
             fn ct_device(output: *mut u8, capacity: usize) -> usize;
         }
         let mut buf = [0; 4096];
+        // The synchronous Swift probe borrows at most buf.len() writable bytes.
         let n = unsafe { ct_device(buf.as_mut_ptr(), buf.len()) };
-        serde_json::from_slice(&buf[..n]).unwrap_or_default()
+        buf.get(..n)
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .unwrap_or_default()
     }
     pub fn summary(&self) -> String {
         if self.cpu_only && !self.cpu_observed() {
@@ -112,6 +118,90 @@ impl Device {
             && self.load >= 0.
             && self.load < 0.65
     }
+    // OS-reported usable RAM can be slightly below the nominal DIMM size.
+    // Round only for device grouping, never for checking spare memory.
+    fn nominal_gib(&self) -> u64 {
+        self.total.saturating_add(GIB / 2) / GIB
+    }
+
+    // Keep only a local cache discriminator. The CPU-only GPU description
+    // includes live VRAM availability, which must not invalidate measurements.
+    pub fn hardware_key(&self) -> String {
+        let mut hash = DefaultHasher::new();
+        (
+            self.cpu_only,
+            &self.cpu,
+            self.cores,
+            self.nominal_gib(),
+            (!self.cpu_only).then_some(&self.gpu),
+        )
+            .hash(&mut hash);
+        format!("{:016x}", hash.finish())
+    }
+
+    // Use stable hardware for the base tiers. Reserve one slot for a low-cost fallback.
+    pub fn tiers(&self) -> Vec<&'static str> {
+        let supports = |ram, metal, cores, cpu_cores| {
+            self.nominal_gib() >= ram
+                && if self.cpu_only {
+                    self.cores >= cpu_cores
+                } else {
+                    !self.gpu.is_empty() && self.budget >= metal * GIB && self.cores >= cores
+                }
+        };
+        let excluded = if supports(48u64, 32u64, 12, 16) {
+            ["balanced", "efficient"]
+        } else if supports(32, 20, 10, 12) {
+            ["efficient", "maximum"]
+        } else {
+            ["advanced", "maximum"]
+        };
+        catalog::ids()
+            .filter(|id| !excluded.contains(id))
+            .take(4)
+            .collect()
+    }
+
+    // A known working installation or a targeted fallback may sit between
+    // normal tiers. Never make the recommended profile unreachable in the UI.
+    pub fn display_tiers(&self, recommended: &str) -> Vec<&'static str> {
+        let mut tiers = self.tiers();
+        if let Some(id) = catalog::ids().find(|&id| id == recommended)
+            && !tiers.contains(&id)
+        {
+            // Keep the main 1.7B/1.8B option when a workstation falls back
+            // to the smaller recognizer instead of hiding it between two 7B tiers.
+            let slot =
+                if tiers.get(1) == Some(&"accurate") && matches!(id, "balanced" | "efficient") {
+                    3
+                } else {
+                    1
+                };
+            if let Some(item) = tiers.get_mut(slot) {
+                *item = id;
+            }
+            tiers.sort_by_key(|item| catalog::ids().position(|key| key == *item));
+        }
+        tiers
+    }
+
+    // Memory is shared on Metal. Do not add GPU and host headroom together.
+    // These are provisional margins, not measured inference rates.
+    fn large_translation_ready(&self, id: &str) -> bool {
+        let (free, throughput) = match id {
+            "advanced" => (14, 85.),
+            "maximum" => (22, 150.),
+            _ => return false,
+        };
+        !self.cpu_only
+            && self.tiers().contains(&id)
+            && self.fast()
+            && !self.constrained()
+            && self.load < 0.50
+            && self.available.min(self.budget) >= free * GIB
+            && self.bandwidth >= throughput
+    }
+
     fn cpu_observed(&self) -> bool {
         self.cores > 0
             && self.total > 0
@@ -128,6 +218,8 @@ impl Device {
             "balanced" => (9, 6),
             "efficient" => (13, 8),
             "accurate" => (15, 10),
+            "advanced" => (20, 12),
+            "maximum" => (26, 16),
             _ => return ("unknown", "이 구성의 성능을 추정할 정보가 없습니다."),
         };
         // Even the weights alone exceed this memory budget. Spare RAM and
@@ -136,6 +228,8 @@ impl Device {
             "light" => 5,
             "balanced" => 6,
             "efficient" => 11,
+            "advanced" => 16,
+            "maximum" => 21,
             _ => 12,
         };
         if self.total > 0 && self.total < minimum * GIB {
@@ -154,6 +248,12 @@ impl Device {
             return (
                 "possible_lag",
                 "CPU 또는 메모리 여유가 적어 자막이 밀릴 수 있습니다.",
+            );
+        }
+        if matches!(id, "advanced" | "maximum") {
+            return (
+                "unknown",
+                "CPU 전용 구성입니다. 내장 음성으로 번역 지연을 확인하세요.",
             );
         }
         (
@@ -176,6 +276,9 @@ impl Device {
                 "unknown",
                 "Metal 연결을 확인할 수 없습니다. 기기를 다시 검사하세요.",
             );
+        }
+        if self.cpu_only && self.cpu_suitability(id).0 == "unsupported" {
+            return self.cpu_suitability(id);
         }
         if let (Some(slow), Some(_)) = (measured["slow"].as_bool(), measured["final_ms"].as_u64()) {
             return if slow {
@@ -213,6 +316,14 @@ impl Device {
             );
         }
         match id {
+            "advanced" | "maximum" if self.large_translation_ready(id) => (
+                "estimated_good",
+                "메모리와 데이터 처리 속도에 여유가 있습니다. 설치 후 자막 지연을 확인합니다.",
+            ),
+            "advanced" | "maximum" => (
+                "possible_lag",
+                "큰 번역 모델을 사용하면 자막이 밀릴 수 있습니다.",
+            ),
             "light" if self.available < 2 * GIB || self.budget < 2 * GIB => (
                 "possible_lag",
                 "작은 모델을 사용해도 현재 메모리 여유가 적어 자막이 밀릴 수 있습니다.",
@@ -240,6 +351,59 @@ impl Device {
             _ => ("unknown", "이 구성의 성능을 추정할 정보가 없습니다."),
         }
     }
+    // Propagate only a confirmed recognition bottleneck. A slow translation
+    // does not disqualify other profiles sharing the same speech recognizer.
+    fn shared_asr_slow(profile: &Value, profiles: &[Value]) -> bool {
+        profile["slow"] != false
+            && profile["qwen"].is_string()
+            && profiles.iter().any(|other| {
+                other["qwen"] == profile["qwen"]
+                    && other["slow"] == true
+                    && other["asr_ratio"].as_f64().is_some_and(|r| r >= 1.)
+            })
+    }
+
+    // Leave 20% of the paced sample's latency budget when proposing a
+    // larger, untested translator. A passing result still stands for itself.
+    fn limited_translation_margin(profile: &Value) -> bool {
+        profile["slow"] == true
+            || profile["asr_ratio"]
+                .as_f64()
+                .is_some_and(|ratio| ratio >= 0.8)
+            || profile["final_ms"].as_u64().is_some_and(|ms| ms >= 1600)
+            || profile["first_ms"].as_u64().is_some_and(|ms| ms >= 3600)
+    }
+
+    fn larger_translation_risk(id: &str, profiles: &[Value]) -> bool {
+        matches!(id, "advanced" | "maximum")
+            && profiles.iter().any(|p| {
+                (matches!(p["id"].as_str(), Some("efficient" | "accurate"))
+                    || (id == "maximum" && p["id"] == "advanced"))
+                    && Self::limited_translation_margin(p)
+            })
+    }
+
+    pub fn annotate_related_profiles(profiles: &mut [Value]) {
+        for i in 0..profiles.len() {
+            let profile = &profiles[i];
+            if !profile["slow"].is_null() || profile["suitability"] == "unsupported" {
+                continue;
+            }
+            let reason = if Self::shared_asr_slow(profile, profiles) {
+                "같은 음성 인식 모델을 사용하는 다른 구성에서 인식이 늦었습니다."
+            } else if Self::larger_translation_risk(
+                profile["id"].as_str().unwrap_or_default(),
+                profiles,
+            ) {
+                "작은 번역 모델에서도 처리 여유가 적어 자막이 밀릴 수 있습니다."
+            } else {
+                continue;
+            };
+            profiles[i]["suitability"] = Value::from("possible_lag");
+            profiles[i]["suitability_reason"] = Value::from(reason);
+        }
+    }
+
     pub fn recommend(
         &self,
         profiles: &[Value],
@@ -247,52 +411,60 @@ impl Device {
         slow: bool,
         free: u64,
     ) -> (String, String) {
+        let tiers = self.tiers();
+        let find = |id: &str| profiles.iter().find(|p| p["id"] == id);
+        let measured =
+            |id: &str| find(id).is_some_and(|p| p["slow"] == false && p["installed"] == true);
         let eligible = |id: &str| {
-            profiles.iter().any(|p| {
-                p["id"] == id
+            find(id).is_some_and(|p| {
+                let offered = tiers.contains(&id)
+                    || id == "balanced"
+                    || (p["installed"] == true && (id == active || measured(id)));
+                offered
+                    && catalog::is_profile(id)
                     && p["available"] == true
                     && p["slow"] != true
+                    && !Self::shared_asr_slow(p, profiles)
                     && p["suitability"] != "unsupported"
                     && (p["installed"] == true
                         || p["required_bytes"].as_u64().is_some_and(|n| n <= free))
             })
         };
-        if !self.cpu_only && self.gpu.is_empty() {
-            return (String::new(),"Metal 그래픽 장치에 연결할 수 없습니다. 이 Mac에서 앱을 다시 열고 기기를 재검사하세요.".into());
-        }
-        if !slow
-            && eligible(active)
-            && !active.is_empty()
-            && profiles
-                .iter()
-                .any(|p| p["id"] == active && p["installed"] == true)
-        {
+        if !self.cpu_only && (self.gpu.is_empty() || self.cpu.starts_with("Intel")) {
             return (
-                active.into(),
-                "이미 설치된 구성을 내려받지 않고 사용할 수 있습니다.".into(),
+                String::new(),
+                "Apple Silicon과 Metal 연결을 확인한 뒤 다시 검사하세요.".into(),
             );
         }
         if slow {
-            // Only recommend a lighter configuration. Never promote a heavier
-            // untested option just because the lightest one also fell behind.
+            // When ASR itself cannot keep up, reducing only translation size will not help.
+            let asr_slow = find(active)
+                .and_then(|p| p["asr_ratio"].as_f64())
+                .is_some_and(|r| r >= 1.);
             let lighter: &[&str] = match active {
+                "maximum" | "advanced" | "accurate" if asr_slow => &["balanced", "light"],
+                "maximum" => &["advanced", "accurate", "balanced", "light"],
+                "advanced" => &["accurate", "balanced", "light"],
                 "accurate" => &["balanced", "efficient", "light"],
                 "efficient" | "balanced" => &["light"],
                 _ => &[],
             };
-            if let Some(id) = lighter.iter().filter(|id| eligible(id)).find(|id| {
-                profiles
-                    .iter()
-                    .any(|p| p["id"] == **id && p["installed"] == true && p["slow"] == false)
-            }) {
+            if let Some(id) = lighter
+                .iter()
+                .copied()
+                .find(|id| eligible(id) && measured(id))
+            {
                 return (
-                    id.to_string(),
+                    id.into(),
                     "이 기기의 샘플 검사에서 지연이 적었던 구성입니다.".into(),
                 );
             }
-            if let Some(id) = lighter.iter().find(|id| eligible(id)) {
+            if let Some(id) = lighter.iter().copied().find(|id| {
+                eligible(id)
+                    && (!matches!(*id, "advanced" | "maximum") || self.large_translation_ready(id))
+            }) {
                 return (
-                    id.to_string(),
+                    id.into(),
                     "샘플에서 자막이 밀렸습니다. 더 가벼운 구성으로 바꿔 보세요.".into(),
                 );
             }
@@ -301,48 +473,68 @@ impl Device {
                 "다른 앱을 닫은 뒤 성능을 다시 측정하세요.".into(),
             );
         }
-        let (order, reason) = if self.cpu_only {
-            // Start with 0.6B until an actual sample validates the larger ASR.
-            if self.cpu_suitability("balanced").0 == "estimated_good" {
-                (
-                    ["balanced", "light", "efficient", "accurate"],
-                    "CPU 부담을 줄이면서 번역 품질을 유지하는 구성입니다.",
-                )
-            } else {
-                (
-                    ["light", "balanced", "efficient", "accurate"],
-                    "CPU와 메모리 부담이 가장 작은 구성입니다. 설치 후 내장 음성으로 지연을 확인하세요.",
-                )
-            }
-        } else if self.constrained() {
-            (
-                ["light", "balanced", "efficient", "accurate"],
-                "현재 사용할 수 있는 자원에 맞춰 메모리 부담이 작은 구성을 권합니다.",
-            )
-        } else if self.fast() {
-            (
-                ["accurate", "efficient", "balanced", "light"],
-                "처리 속도와 메모리에 여유가 있어 더 큰 음성 인식 모델을 권합니다.",
-            )
+
+        let constrained = if self.cpu_only {
+            self.cpu_suitability("balanced").0 != "estimated_good"
         } else {
-            (
-                ["balanced", "light", "efficient", "accurate"],
-                "음성 인식 부담을 줄이면서 번역 품질을 유지하는 구성입니다.",
-            )
+            self.constrained()
         };
-        if let Some(id) = order.into_iter().find(|id| eligible(id)) {
-            let why = if id != order[0] {
-                "남은 저장 공간과 설치 상태에 맞춰 선택했습니다."
-            } else {
-                reason
+        let fast_asr = !self.cpu_only && self.fast() && !constrained;
+        let predicted = |id: &str| match id {
+            "light" => true,
+            "balanced" => !constrained,
+            "efficient" | "accurate" => fast_asr,
+            "advanced" | "maximum" => {
+                self.large_translation_ready(id) && !Self::larger_translation_risk(id, profiles)
+            }
+            _ => false,
+        };
+        // Offer a larger eligible option without switching the active model.
+        // Under pressure prefer the current installation or the lightest tier.
+        for id in catalog::ids().rev() {
+            if !eligible(id) {
+                continue;
+            }
+            let current = active == id && find(id).is_some_and(|p| p["installed"] == true);
+            if current && (!constrained || measured(id) || id == "light") {
+                return (
+                    id.into(),
+                    "이미 설치된 구성을 내려받지 않고 사용할 수 있습니다.".into(),
+                );
+            }
+            if measured(id) && !constrained {
+                return (
+                    id.into(),
+                    "이 기기에서 내장 음성을 번역했을 때 자막이 밀리지 않았습니다.".into(),
+                );
+            }
+            if !predicted(id) {
+                continue;
+            }
+            let reason = match id {
+                "maximum" => {
+                    "처리 속도와 메모리에 여유가 있어 번역 정밀도가 가장 높은 구성을 권합니다."
+                }
+                "advanced" => {
+                    "큰 번역 모델을 쓸 수 있어요. 자막 속도를 위해 메모리 부담을 낮췄어요."
+                }
+                "accurate" => "처리 속도와 메모리에 여유가 있어 더 큰 음성 인식 모델을 권합니다.",
+                "efficient" => "번역 모델의 크기를 줄이고 음성 인식에 더 많은 자원을 씁니다.",
+                "balanced" => "음성 인식 부담을 줄이면서 번역 정밀도를 유지하는 구성입니다.",
+                _ => "현재 사용할 수 있는 자원에 맞춰 가장 가벼운 구성을 권합니다.",
             };
-            (id.into(), format!("예상 추천 · {why}"))
-        } else {
-            (
-                String::new(),
-                "저장 공간이나 시스템 부하를 확인한 뒤 다시 검사하세요.".into(),
-            )
+            return (id.into(), format!("예상 추천 · {reason}"));
         }
+        if eligible(active) && find(active).is_some_and(|p| p["installed"] == true) {
+            return (
+                active.into(),
+                "다른 앱을 닫고 기존 구성의 속도를 다시 측정하세요.".into(),
+            );
+        }
+        (
+            String::new(),
+            "저장 공간이나 시스템 부하를 확인한 뒤 다시 검사하세요.".into(),
+        )
     }
 }
 

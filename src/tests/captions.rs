@@ -1,4 +1,5 @@
 use super::*;
+use crate::translation::translation_review;
 
 #[test]
 fn a_live_caption_gets_a_provisional_profile_without_replacing_its_input() {
@@ -363,7 +364,12 @@ fn live_translation_selects_two_turns_from_six_candidates() {
         .find(|w| w.text == dialogue[7])
         .unwrap();
     assert_eq!(last.context.len(), 6);
-    let selected = crate::translation::translation_context(&last.text, &last.context, true, "");
+    let selected = crate::translation::translation_context(
+        &last.text,
+        &last.context,
+        true,
+        crate::translation::Experiment::Default,
+    );
     assert_eq!(
         selected
             .iter()
@@ -782,7 +788,13 @@ fn final_caption_retries_a_failed_draft_once_in_either_order() {
             let english = "Keep the limit at 15.";
             captions.ingest(1, 0, 1900, false, english, vec![], false, now);
             let ready = now + PREVIEW_INTERVAL;
-            let draft = captions.next_translation(ready).unwrap();
+            let mut draft = captions.next_translation(ready).unwrap();
+            draft.diagnostics.initial_context = crate::translation::translation_context(
+                &draft.text,
+                &draft.context,
+                false,
+                crate::translation::Experiment::Default,
+            );
             assert!(!draft.is_final);
             if arrives_after_final {
                 captions.ingest(1, 0, 2050, true, english, vec![], false, ready);
@@ -1226,4 +1238,114 @@ fn consensus_can_correct_the_original_and_queue_retranslation() {
     assert!(captions.translated(&replacement, Ok("50이었습니다.".into())));
     assert_eq!(captions.views()[0].korean, "50이었습니다.");
     assert!(captions.views()[0].revised);
+}
+
+#[test]
+fn recovered_speaker_only_fills_a_single_unassigned_final() {
+    let mut captions = Captions::default();
+    let profile = Profile {
+        id: "one".into(),
+        name: "A".into(),
+        avatar: 0,
+        color: 0,
+    };
+    captions.ingest(
+        1,
+        0,
+        2000,
+        true,
+        "How are you?",
+        vec![],
+        false,
+        Instant::now(),
+    );
+    captions.queue_speaker(1, Stage::Final, || true);
+    captions.recover_speaker(1, &profile);
+    assert!(captions.entries[0].speaker.is_none());
+    assert!(captions.speaker_identified(1, Stage::Final, None));
+    captions.entries[0].source_ids.push(2);
+    captions.recover_speaker(1, &profile);
+    assert!(captions.entries[0].speaker.is_none());
+    captions.entries[0].source_ids.pop();
+    captions.recover_speaker(1, &profile);
+    let other = Profile {
+        id: "two".into(),
+        ..profile.clone()
+    };
+    captions.recover_speaker(1, &other);
+    assert!(captions.entries[0].speaker.as_ref() == Some(&profile));
+}
+
+#[test]
+fn only_contextual_previews_missing_a_duration_need_one_final_correction() {
+    for arrives_after_final in [false, true] {
+        for (contextual, korean, needs_retry) in [
+            (true, "해결했습니다.", true),
+            (true, "여섯 해 동안 해결했습니다.", false),
+            (false, "해결했습니다.", false),
+        ] {
+            let mut captions = Captions::default();
+            let now = Instant::now();
+            if contextual {
+                captions.ingest(1, 0, 1000, true, "We have a deadline.", vec![], false, now);
+                let first = captions.next_translation(now).unwrap();
+                captions.translated(&first, Ok("마감이 있습니다.".into()));
+            }
+            let english = "We worked on this for six years.";
+            captions.ingest(2, 1200, 3800, false, english, vec![], false, now);
+            let ready = now + PREVIEW_INTERVAL;
+            let mut draft = captions.next_translation(ready).unwrap();
+            draft.diagnostics.initial_context = crate::translation::translation_context(
+                &draft.text,
+                &draft.context,
+                false,
+                crate::translation::Experiment::Default,
+            );
+            assert!(!draft.is_final);
+            if arrives_after_final {
+                captions.ingest(2, 1200, 3900, true, english, vec![], false, ready);
+            }
+            assert!(captions.translated(&draft, Ok(korean.into())));
+            if !arrives_after_final {
+                assert!(
+                    captions
+                        .next_translation(ready + PREVIEW_INTERVAL)
+                        .is_none()
+                );
+                captions.ingest(2, 1200, 3900, true, english, vec![], false, ready);
+            }
+            let retry = captions.next_translation(ready);
+            assert_eq!(retry.is_some(), needs_retry);
+            if let Some(retry) = retry {
+                assert!(retry.is_final);
+                assert_eq!(retry.duration_draft.as_deref(), Some(korean));
+                assert!(captions.translated(&retry, Ok(korean.into())));
+            }
+            assert!(
+                captions
+                    .next_translation(ready + PREVIEW_INTERVAL)
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn translation_checks_bind_units_to_values_across_reordering() {
+    for (source, target, valid) in [
+        ("10 ms and 5%.", "5밀리초, 10%입니다.", false),
+        ("10ms and 5 percent.", "5퍼센트, 10밀리초입니다.", true),
+        ("20% growth.", "20 증가.", false),
+        ("20% growth.", "20%p 증가.", false),
+        ("−2.5 percentage points.", "-2.5퍼센트 포인트.", true),
+        ("$1,200 and 25ms", "1200ms 및 25달러", false),
+        ("$1,200 and 25ms", "25ms 및 1,200달러", true),
+        ("2 members", "2명", true),
+    ] {
+        assert_eq!(
+            translation_review(source, target).is_none(),
+            valid,
+            "{source}"
+        );
+    }
 }

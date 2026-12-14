@@ -34,7 +34,7 @@
   const phaseLabels = { idle: '시작 전', starting: '준비 중', live: '번역 중', finishing: '마무리 중', stopped: '번역 종료', error: '확인 필요' };
   const nodes = new Map();
   const emptyLibrary = { show: false, sessions: [], selected: null, message: '', busy: false, can_save: false };
-  let state = { phase: 'idle', status: '이 Mac에서 음성 인식과 번역을 처리합니다.', action: '', elapsed_ms: 0, models: { hy: false, qwen: false, installing: false, message: '' }, inputs: { system: { enabled: true, state: 'ready' }, microphone: { enabled: false, state: 'off' } }, captions: [], history: { older_count: 0, newer_count: 0, evicted: 0, translation_omitted: 0, preview_skipped: 0 }, library: { ...emptyLibrary, show: true } };
+  let state = { phase: 'idle', status: '이 Mac에서 음성 인식과 번역을 처리합니다.', action: '', elapsed_ms: 0, models: { profiles: [], tiers: [], hy: false, qwen: false, installing: false, message: '' }, inputs: { system: { enabled: true, state: 'ready' }, microphone: { enabled: false, state: 'off' } }, captions: [], history: { older_count: 0, newer_count: 0, evicted: 0, translation_omitted: 0, preview_skipped: 0 }, library: { ...emptyLibrary, show: true } };
   let nativeReady = false;
   let elapsedAnchor = performance.now();
   let timer = null;
@@ -86,7 +86,8 @@
     if (!bridge) return;
     const update = () => {
       if (modalOpen()) { bridge.postMessage(null); return; }
-      const button = dom.settingsButton.getBoundingClientRect();
+      // The native drag overlay must pass both title bar controls through to WebKit.
+      const button = $('header-actions').getBoundingClientRect();
       bridge.postMessage({
         width: window.innerWidth, height: window.innerHeight,
         bottom: dom.titleBar.getBoundingClientRect().bottom,
@@ -96,6 +97,7 @@
     };
     const resize = new ResizeObserver(update);
     resize.observe(dom.titleBar);
+    resize.observe($('header-actions'));
     window.addEventListener('resize', update);
     const dialogs = new MutationObserver(update);
     for (const dialog of [dom.settings, dom.discardDialog, dom.trashDialog]) dialogs.observe(dialog, { attributes: true, attributeFilter: ['open'] });
@@ -124,8 +126,8 @@
     node.speakerValue = speaker;
     node.speaker.hidden = !speaker;
     node.article.dataset.speakerId = speaker ? speaker.id : '';
-    if (!speaker) return true;
-    node.speaker.dataset.color = String(speaker.color);
+    if (!speaker) { node.article.style.removeProperty('--voice'); return true; }
+    node.article.style.setProperty('--voice', 'var(--speaker-' + speaker.color + ')');
     setText(node.speakerName, speaker.name);
     node.speaker.title = speaker.name;
     node.speaker.setAttribute('aria-label', '화자 ' + speaker.name);
@@ -260,29 +262,27 @@
     const meta = document.createElement('div'); meta.className = 'caption-meta';
     const time = document.createElement('time'); time.className = 'caption-time';
     const status = document.createElement('span'); status.className = 'caption-state';
-    const revised = document.createElement('span'); revised.className = 'caption-revised'; revised.textContent = '정정됨'; revised.hidden = true;
-    const source = document.createElement('span'); source.className = 'caption-source'; source.hidden = true;
+    const source = document.createElement('span'); source.className = 'caption-source';
     const bubble = document.createElement('div'); bubble.className = 'caption-bubble';
-    const speakerSlot = document.createElement('div'); speakerSlot.className = 'speaker-slot';
     const speaker = document.createElement('span'); speaker.className = 'speaker-badge'; speaker.hidden = true;
     const avatar = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); avatar.setAttribute('viewBox', '0 0 24 24'); avatar.setAttribute('aria-hidden', 'true'); avatar.classList.add('speaker-avatar');
     const avatarIcon = document.createElementNS('http://www.w3.org/2000/svg', 'use');
     avatarIcon.setAttribute('width', '24'); avatarIcon.setAttribute('height', '24');
     avatar.append(avatarIcon);
     const speakerName = document.createElement('span'); speakerName.className = 'speaker-name'; speaker.append(avatar, speakerName);
-    speakerSlot.append(speaker); meta.append(speakerSlot);
-    const labels = document.createElement('div'); labels.className = 'caption-labels'; labels.append(time, source, status, revised);
+    meta.append(time);
+    const labels = document.createElement('div'); labels.className = 'caption-labels'; labels.append(speaker, source, status);
     const translation = document.createElement('p'); translation.className = 'caption-text'; translation.lang = 'ko';
-    const english = document.createElement('p'); english.className = 'original-text'; english.lang = 'en';
+    const english = document.createElement('p'); english.className = 'original-text';
     const review = document.createElement('details'); review.className = 'caption-review';
     const summary = document.createElement('summary'); summary.textContent = '확인 사유';
     const uncertain = document.createElement('p'); uncertain.className = 'uncertain-note';
     review.append(summary, uncertain);
     bubble.append(labels, translation, english, review);
     article.append(meta, bubble);
-    return { article, time, labels, speaker, speakerName, avatarIcon, source, status, revised, translation, review, uncertain, english, caption: null, speakerValue: null, showSource: false, reserveTranslation: false, korean: '', translationValue: '', koreanRevised: false, highlightTimer: null };
+    return { article, time, labels, speaker, speakerName, avatarIcon, source, status, translation, review, uncertain, english, caption: null, speakerValue: null, continued: false, reserveTranslation: false, korean: '', translationValue: '', koreanRevised: false, highlightTimer: null };
   }
-  function updateCaption(node, caption, showSource, reserveTranslation) {
+  function updateCaption(node, caption, continued, reserveTranslation) {
     const speakerChanged = updateSpeaker(node, caption.speaker);
     // A pending retry or recognition revision must never erase already readable Korean.
     const korean = caption.korean || node.korean;
@@ -293,7 +293,7 @@
     const contentChanged = !previous || previous.source !== caption.source || previous.at_ms !== caption.at_ms
       || previous.english !== caption.english || node.korean !== korean || previous.status !== caption.status
       || previous.revised !== caption.revised || previous.reason !== caption.reason
-      || node.showSource !== showSource || node.reserveTranslation !== reserveTranslation;
+      || node.continued !== continued || node.reserveTranslation !== reserveTranslation;
     if (!speakerChanged && !contentChanged) return false;
     const revised = caption.revised || node.koreanRevised;
     const retainedTranslation = caption.status === 'untranslated' && Boolean(korean);
@@ -302,7 +302,8 @@
     if (node.article.getAttribute('aria-label') !== label) node.article.setAttribute('aria-label', label);
     if (!contentChanged) return false;
     node.caption = caption;
-    node.showSource = showSource;
+    node.continued = continued;
+    node.article.classList.toggle('continued', continued);
     node.reserveTranslation = reserveTranslation;
     const pending = !['final', 'uncertain', 'untranslated'].includes(caption.status);
     const sourceOnly = !korean && Boolean(caption.english);
@@ -312,19 +313,28 @@
     node.article.dataset.source = caption.source;
     node.article.setAttribute('aria-busy', String(pending));
     setText(node.time, formatTime(caption.at_ms));
+    node.time.toggleAttribute('data-long', caption.at_ms >= 3600000);
     node.time.setAttribute('datetime', 'PT' + Math.floor(caption.at_ms / 1000) + 'S');
     setText(node.status, sourceOnly && caption.status === 'final' ? '원문' : statusLabel);
     node.status.hidden = caption.status === 'final' && !sourceOnly;
-    node.revised.hidden = !revised;
-    node.source.hidden = !showSource;
-    setText(node.source, inputLabels[caption.source]);
+    node.time.title = revised ? '정정됨' : '';
+    if (!previous || previous.source !== caption.source) {
+      const button = caption.source === 'system' ? dom.systemInput : dom.microphoneInput;
+      const icon = button.querySelector('svg').cloneNode(true);
+      icon.querySelector('.input-muted')?.remove();
+      node.source.replaceChildren(icon, inputLabels[caption.source]);
+    }
     node.translation.hidden = sourceOnly && !reserveTranslation;
     node.translation.setAttribute('aria-hidden', String(reserveTranslation));
     updateTranslation(node, korean, reserveTranslation ? '' : pending ? '한국어로 옮기는 중…' : '번역이 아직 없어요');
     node.translation.classList.toggle('pending', !korean && !reserveTranslation);
     node.review.hidden = (caption.status !== 'uncertain' && !retainedTranslation) || !caption.reason;
     setText(node.uncertain, node.review.hidden ? '' : caption.reason);
-    node.english.hidden = !caption.english;
+    // The source language follows each utterance, independent of the current settings.
+    const koreanSource = /\p{Script=Hangul}/u.test(caption.english);
+    node.english.lang = koreanSource ? 'ko' : 'en';
+    // Keep the source intact for revisions, but expose a Korean passthrough only once.
+    node.english.hidden = !caption.english || (koreanSource && caption.english.trim().normalize() === korean.trim().normalize());
     setText(node.english, caption.english);
     return true;
   }
@@ -333,8 +343,8 @@
     const keep = new Set();
     let changed = false;
     let previous = null;
-    let previousSource = '';
-    const showSources = (state.inputs.system.enabled && state.inputs.microphone.enabled) || new Set(state.captions.map((caption) => caption.source)).size > 1;
+    let previousCaption = null;
+    let groupStart = 0;
     const latest = state.captions[state.captions.length - 1];
     const reservedId = active() && !state.history.newer_count && latest && latest.english && !latest.korean && ['partial', 'translating', 'checking'].includes(latest.status) ? latest.id : '';
     for (const caption of state.captions) {
@@ -342,8 +352,14 @@
       keep.add(caption.id);
       let node = nodes.get(caption.id);
       if (!node) { node = makeCaption(caption.id); nodes.set(caption.id, node); changed = true; }
-      changed = updateCaption(node, caption, showSources && previousSource !== caption.source, caption.id === reservedId) || changed;
-      previousSource = caption.source;
+      // Only collapse adjacent, identified turns. Keep every timed caption in the DOM.
+      const gap = previousCaption ? caption.at_ms - previousCaption.at_ms : 0;
+      const continued = Boolean(caption.speaker && previousCaption?.speaker?.id === caption.speaker.id &&
+        previousCaption.source === caption.source && previousCaption.status === 'final' &&
+        caption.status === 'final' && gap >= 0 && gap <= 12000 && caption.at_ms - groupStart <= 30000);
+      if (!continued) groupStart = caption.at_ms;
+      changed = updateCaption(node, caption, continued, caption.id === reservedId) || changed;
+      previousCaption = caption;
       const expected = previous ? previous.nextElementSibling : dom.list.firstElementChild;
       if (expected !== node.article) dom.list.insertBefore(node.article, expected);
       previous = node.article;
@@ -352,8 +368,7 @@
       if (!keep.has(id)) { clearCaptionHighlight(node); node.article.remove(); nodes.delete(id); changed = true; }
     }
     dom.empty.hidden = state.captions.length > 0 || active();
-    dom.hint.hidden = !active() || state.history.newer_count > 0;
-    renderActivity();
+    dom.hint.hidden = !active() || state.captions.length > 0 || state.history.newer_count > 0;
     renderFollowState();
     if (changed && followLatest) scheduleBottom(wasEmpty);
   }
@@ -363,20 +378,22 @@
     const starting = enabled.filter(([, input]) => input.state === 'starting');
     const stalled = enabled.filter(([, input]) => input.state === 'active' && input.signal === 'stalled');
     const latest = state.captions[state.captions.length - 1];
-    const activityLabels = { partial: '인식한 영어를 정리하는 중', translating: '한국어로 번역하는 중', checking: '인식 결과를 확인하는 중' };
+    const activityLabels = { partial: state.bilingual ? '인식한 말을 정리하는 중' : '인식한 영어를 정리하는 중', translating: '한국어로 번역하는 중', checking: '인식 결과를 확인하는 중' };
     const names = (entries) => entries.map(([source]) => inputLabels[source]).join('·');
     dom.hint.dataset.signal = speaking.length ? 'speech' : stalled.length === enabled.length && stalled.length ? 'stalled' : 'quiet';
     let message;
     if (!enabled.length) message = '입력이 꺼져 있어요. 아래에서 소리나 마이크를 켜세요.';
     else if (state.phase === 'starting') message = '선택한 입력과 음성 인식 모델을 준비하는 중';
-    else if (speaking.length) message = names(speaking) + ' 음성 감지 · 자막을 준비하는 중';
+    else if (speaking.length) message = names(speaking) + ' 듣는 중';
     else if (latest && activityLabels[latest.status]) message = activityLabels[latest.status];
     else if (starting.length) message = names(starting) + ' 연결 중';
     else if (stalled.length === enabled.length) message = names(stalled) + ' 신호 없음 · 입력 장치를 확인해 주세요';
     else if (enabled.every(([, input]) => !input.signal)) message = names(enabled) + ' 연결됨';
     else if (enabled.every(([, input]) => input.signal === 'waiting' || input.signal === 'stalled')) message = names(enabled.filter(([, input]) => input.signal === 'waiting')) + ' 소리 입력을 기다리는 중';
-    else message = names(enabled.filter(([, input]) => input.state === 'active' && input.signal !== 'stalled')) + '의 영어를 기다리는 중';
+    else if (state.captions.length) message = '다음 발화 대기 중';
+    else message = names(enabled.filter(([, input]) => input.state === 'active' && input.signal !== 'stalled')) + (state.bilingual ? '에서 말을 기다리는 중' : '의 영어를 기다리는 중');
     setText(dom.hintText, message);
+    return message;
   }
   function stopBottom() {
     if (pendingFrame) cancelAnimationFrame(pendingFrame);
@@ -390,6 +407,7 @@
     if (wasFollowing && notifyNative && state.captions.length && currentView() !== 'archive') post('pause_caption_follow');
   }
   function renderFollowState() {
+    dom.list.classList.toggle('tracking', followLatest && state.phase === 'live' && !state.history.newer_count);
     dom.jump.hidden = followLatest || state.captions.length === 0 || currentView() === 'archive';
     setText(dom.jump, '↓ 최신 자막' + (state.history.newer_count ? ' · ' + state.history.newer_count.toLocaleString('ko-KR') + '개' : ''));
   }
@@ -422,7 +440,7 @@
     setText(dom.historyRange, first && last ? formatTime(first.at_ms) + '–' + formatTime(last.at_ms) : '자막 기록');
     const notes = [];
     if (evicted) notes.push('보관 한도로 오래된 자막 ' + evicted.toLocaleString('ko-KR') + '개 정리');
-    if (omitted) notes.push('영어로 남긴 구간 ' + omitted.toLocaleString('ko-KR') + '개');
+    if (omitted) notes.push((state.bilingual ? '원문으로 남긴 구간 ' : '영어로 남긴 구간 ') + omitted.toLocaleString('ko-KR') + '개');
     if (skipped) notes.push('중간 미리보기 ' + skipped.toLocaleString('ko-KR') + '회 생략');
     const note = notes.join(' · ');
     dom.dropped.hidden = !note;
@@ -462,7 +480,7 @@
     // Bursts share one layout/scroll pass without delaying visible caption text.
     if (!pendingFrame) pendingFrame = requestAnimationFrame(settleBottom);
   }
-  const profileIds = ['light', 'balanced', 'efficient', 'accurate'];
+  const tierCount = 4;
   const stages = { downloading: '다운로드 중', verifying: '파일 확인 중', testing: '성능 확인 중', paused: '일시 정지됨', error: '확인 필요', ready: '준비 완료' };
   const size = (bytes) => {
     if (!Number.isFinite(bytes) || bytes < 0) return '확인 중';
@@ -498,17 +516,48 @@
     unsupported: ['실행 불가', '실행 불가'],
     unknown: ['확인 필요', '확인 필요']
   };
-  const profileCopy = {
-    light: '저장 공간과 메모리를 적게 사용해요.',
-    balanced: '가벼운 음성 인식과 정밀한 번역을 함께 사용해요.',
-    efficient: '긴 문장 인식에 집중하고 번역 모델은 가볍게 유지해요.',
-    accurate: '큰 음성 인식 모델과 정밀한 번역 모델을 함께 사용해요.'
-  };
+  function readModels(value) {
+    const models = value && typeof value === 'object' ? value : {};
+    const ids = new Set();
+    const profiles = [];
+    for (const profile of Array.isArray(models.profiles) ? models.profiles : []) {
+      const id = text(profile?.id);
+      if (id === 'speaker' || !/^[a-z][a-z0-9_-]{0,63}$/.test(id) || ids.has(id)) continue;
+      ids.add(id);
+      profiles.push(profile);
+    }
+    const order = Array.isArray(models.tiers) ? models.tiers : [];
+    const tiers = [...new Set([...order, ...ids])].filter(id => ids.has(id)).slice(0, tierCount);
+    return {
+      ...models,
+      profiles, tiers,
+      recommended: tiers.includes(models.recommended) ? models.recommended : '',
+      speaker_profile: models.speaker_profile?.id === 'speaker' ? models.speaker_profile : null,
+      hy: models.hy === true, qwen: models.qwen === true,
+      installing: models.installing === true, message: text(models.message)
+    };
+  }
   // Browsing is local to the two pickers. Only the primary button posts a command.
   let browsing = '', warningId = '', dismissedError = null;
-  function selectionId() {
-    const m = state.models;
-    return [browsing, m.recommended, m.active, m.profiles?.[0]?.id].find(id => id && profileById(id));
+  function manageable(p, m) {
+    return m.tiers.includes(p.id) || p.installed || p.id === m.active || p.id === m.previous ||
+      p.previous || p.partial_bytes > 0 || (m.job?.stage === 'paused' && p.id === m.job.id);
+  }
+  function selectionId(m, browsing) {
+    if (m.job?.stage === 'paused' && m.profiles.some(p => p.id === m.job.id)) return m.job.id;
+    if (m.profiles.some(p => p.id === browsing && manageable(p, m))) return browsing;
+    return [m.recommended, m.active, m.tiers[0]].find(id => m.tiers.includes(id));
+  }
+  function pickerIds({tiers, recommended, profiles}, selected) {
+    if (!selected || tiers.includes(selected)) return tiers;
+    // Temporarily show a managed model in the closest slot, preserving the recommendation.
+    const ids = tiers.slice();
+    if (ids.length < tierCount) return [...ids, selected];
+    const profileIds = profiles.map(p => p.id);
+    const distance = id => Math.abs(profileIds.indexOf(id) - profileIds.indexOf(selected));
+    const replace = ids.filter(id => id !== recommended).sort((a,b) => distance(a) - distance(b))[0];
+    ids[ids.indexOf(replace)] = selected;
+    return ids;
   }
   function selectModel(id) {
     if (!profileById(id) || jobBusy() || pendingModel) return;
@@ -533,7 +582,9 @@
     }
     return wave;
   }
-  for (const host of document.querySelectorAll('.welcome-wave')) host.append(modelWave(2));
+  const welcome = document.querySelector('.welcome-wave');
+  welcome.prepend(modelWave(2));
+  welcome.append(modelWave(2));
 
   function setupPicker(card) {
     const picker = card.querySelector('.model-picker');
@@ -543,26 +594,26 @@
     const announcement = picker.querySelector('.model-announcement');
     announcement.id = card.parentElement.id + '-announcement';
     track.setAttribute('aria-describedby', announcement.id);
-    const items = new Map();
-    for (const id of profileIds) {
+    const items = [];
+    for (let i = 0; i < tierCount; i++) {
       const slide = document.createElement('span'), option = document.createElement('button');
       option.type = 'button';
       slide.className = 'model-slide';
       option.className = 'model-option';
-      slide.dataset.id = option.dataset.id = id;
       slide.innerHTML = '<span class="model-heading"><strong></strong><span class="model-tag"></span></span><span class="model-copy"></span>';
-      slide.prepend(modelWave(items.size));
+      slide.prepend(modelWave(i));
       option.innerHTML = '<strong></strong><span class="model-fit"></span>';
       slide.setAttribute('aria-hidden', 'true');
       track.append(slide);
       options.append(option);
-      items.set(id, { slide, option });
-      option.addEventListener('click', () => selectModel(id));
+      items.push({ slide, option });
+      option.addEventListener('click', () => selectModel(option.dataset.id));
     }
     function step(direction) {
-      const list = state.models.profiles;
-      const index = list.findIndex(p => p.id === selectionId());
-      selectModel(list[index + direction]?.id);
+      const m = state.models;
+      const selected = selectionId(m, browsing);
+      const ids = pickerIds(m, selected);
+      selectModel(ids[ids.indexOf(selected) + direction]);
     }
     prev.addEventListener('click', () => step(-1));
     next.addEventListener('click', () => step(1));
@@ -611,23 +662,31 @@
     let lastRender = false;
     return selected => {
       const m = state.models;
-      const key = selected && JSON.stringify([selected.id, m.profiles, m.active, m.recommended,
+      const key = selected && JSON.stringify([selected.id, m.tiers, m.profiles, m.active, m.recommended,
         m.reason, m.free_bytes, m.hy, m.qwen]);
       if (lastRender === key) return;
       lastRender = key;
       picker.hidden = !selected;
       card.classList.toggle('choosing', !!selected);
       if (!selected) return;
-      const index = m.profiles.indexOf(selected);
+      const ids = pickerIds(m, selected.id);
+      const index = ids.indexOf(selected.id);
       prev.disabled = index === 0;
-      next.disabled = index === m.profiles.length - 1;
-      options.style.setProperty('--count', m.profiles.length);
+      next.disabled = index === ids.length - 1;
+      options.style.setProperty('--count', ids.length);
       options.style.setProperty('--position', index);
-      for (const [id, {slide, option}] of items) {
+      for (const [i, {slide, option}] of items.entries()) {
+        const id = ids[i];
+        slide.dataset.id = option.dataset.id = id || '';
+        slide.hidden = option.hidden = !id;
+        if (!id) {
+          slide.classList.remove('selected');
+          option.classList.remove('recommended');
+          option.setAttribute('aria-pressed', 'false');
+          continue;
+        }
         const p = profileById(id);
-        slide.hidden = option.hidden = !p;
-        if (!p) continue;
-        const offset = m.profiles.indexOf(p) - index;
+        const offset = i - index;
         const isSelected = !offset;
         const tag = [id === m.recommended && '추천', id === m.active && m.hy && m.qwen ? '사용 중' : p.installed && '설치됨'].filter(Boolean).join(' · ');
         const fit = fitLabels[p.suitability] || fitLabels.unknown;
@@ -644,7 +703,7 @@
         setText(slide.querySelector('strong'), p.name);
         const caution = ['possible_lag', 'unknown', 'unsupported'].includes(p.suitability);
         const copy = caution ? p.suitability_reason : id === m.recommended && !p.installed ? text(m.reason).replace(/^예상 추천 · /, '') : '';
-        setText(slide.querySelector('.model-copy'), copy || profileCopy[id]);
+        setText(slide.querySelector('.model-copy'), copy || text(p.description) || text(p.reason));
         setText(option.querySelector('.model-fit'), fit[1]);
         if (isSelected) {
           setText(announcement, label + '. ' + slide.querySelector('.model-copy').textContent);
@@ -691,7 +750,7 @@
   inlineSetup.primary.id = 'install-recommended';
 
   function setupAction(profile, job) {
-    if (!profile) return ['analyze_device', '이 Mac 다시 분석'];
+    if (!profile) return ['analyze_device', '기기 다시 분석'];
     if (job.stage === 'paused') return ['resume_install', '이어서 받기'];
     if (job.stage === 'downloading') return ['pause_install', '일시 정지'];
     if (job.stage !== 'error') return profile.installed
@@ -708,7 +767,7 @@
       case 'install':
         if (!profile.installed) return ['install_models', '설치 다시 시도'];
         return job.id === 'speaker' ? ['verify_models', '설치 확인'] : ['activate_profile', '이 모델 사용'];
-      default: return ['analyze_device', '이 Mac 다시 분석'];
+      default: return ['analyze_device', '기기 다시 분석'];
     }
   }
 
@@ -717,7 +776,7 @@
     const busy = jobBusy();
     const failed = job.stage === 'error' && dismissedError !== JSON.stringify(job);
     const ready = m.hy && m.qwen;
-    const profile = busy || failed ? profileById(job.id) : profileById(selectionId());
+    const profile = busy || failed ? profileById(job.id) : profileById(selectionId(m, browsing));
     const name = profile?.name || (job.id === 'speaker' ? '화자 구분' : '음성 인식과 번역');
     const choosing = !busy && !failed && !!profile;
     const current = choosing && ready && profile.id === m.active;
@@ -757,7 +816,7 @@
     ui.cancel.disabled = locked;
     const home = currentView() === 'library';
     const blocked = choosing && profile.suitability === 'unsupported';
-    const [command, label] = blocked && profile.available ? ['analyze_device', '이 Mac 다시 분석'] : current ? (home ? ['prepare', '새 번역'] : ['start', '번역 시작']) : setupAction(profile, job);
+    const [command, label] = blocked && profile.available ? ['analyze_device', '기기 다시 분석'] : current ? (home ? ['prepare', '새 번역'] : ['start', '번역 시작']) : setupAction(profile, job);
     ui.primary.hidden = !command || checking || (current && ((!home && currentView() !== 'translation') || active())) || (busy && !transfer) ||
       (command === 'analyze_device' && ui === settingsSetup);
     ui.primary.dataset.command = command;
@@ -777,13 +836,15 @@
 
   function renderProfiles(locked) {
     const m = state.models;
-    const key = JSON.stringify([selectionId(), m.profiles, m.recommended, m.active, m.previous, m.free_bytes, m.hy, m.qwen]);
+    const selected = selectionId(m, browsing);
+    const key = JSON.stringify([selected, m.tiers, state.bilingual, m.profiles, m.recommended, m.active, m.previous, m.free_bytes, m.hy, m.qwen]);
     const list = $('profile-list');
     if (key !== comparisonKey) {
       comparisonKey = key;
       list.replaceChildren();
-      for (const profile of m.profiles || []) {
-        if (profile.id !== selectionId()) continue;
+      const visible = pickerIds(m, selected);
+      const others = m.profiles.filter(p => manageable(p, m) && !visible.includes(p.id));
+      for (const profile of [profileById(selected), ...others].filter(Boolean)) {
         const row = document.createElement('section');
         row.className = 'profile-option';
         const current = m.active === profile.id;
@@ -797,9 +858,24 @@
         add('strong', profile.name);
         const tags = [m.recommended === profile.id && '추천', current ? (m.hy && m.qwen ? '사용 중' : '실행 확인 필요') : previous ? '이전 모델' : profile.installed && '설치됨'];
         if (tags.some(Boolean)) add('span', tags.filter(Boolean).join(' · ')).className = 'model-state ready';
+        if (profile.id !== selected) {
+          const choose = add('button', '선택');
+          choose.type = 'button';
+          choose.className = 'text-button';
+          choose.dataset.id = profile.id;
+          choose.setAttribute('aria-label', profile.name + ' 선택');
+          choose.addEventListener('click', () => {
+            if (state.models.job?.stage === 'error') dismissedError = JSON.stringify(state.models.job);
+            selectModel(profile.id);
+            dom.settings.scrollTop = 0;
+            settingsSetup.card.querySelector('.model-track').focus({ preventScroll: true });
+          });
+          list.append(row);
+          continue;
+        }
         if (profile.suitability_reason) add('p', profile.suitability_reason);
         if (profile.reason) add('p', profile.reason);
-        add('p', '영어 인식 ' + profile.asr + '  →  한국어 번역 ' + profile.translation);
+        add('p', (state.bilingual ? '한영 인식 ' : '영어 인식 ') + profile.asr + '  →  한국어 번역 ' + profile.translation);
         if (!profile.installed || profile.installed_bytes) add('p', space(profile));
         if (previous) add('p', '이전 설정으로 돌아갈 수 있도록 이 모델은 삭제할 수 없습니다.');
         else if (profile.legacy) add('p', '이전 버전에서 설치한 모델은 여기서 삭제할 수 없습니다.');
@@ -848,9 +924,37 @@
     setText(dom.speakerNotice, [state.speaker_notice || (m.speaker ? '설치됨 · 목소리별로 자막에 이름을 붙입니다.' : '목소리별로 자막에 이름을 붙입니다.'),
       !m.speaker && speaker && (speaker.available ? space(speaker) : speaker.reason)].filter(Boolean).join(' '));
   }
+  // Seven recent peaks per input. Level updates never reconcile the transcript.
+  const meters = new Map();
+  for (const [source, button] of [['system', dom.systemInput], ['microphone', dom.microphoneInput]]) {
+    const wave = document.createElement('span');
+    wave.className = 'input-meter';
+    wave.setAttribute('aria-hidden', 'true');
+    const bars = Array.from({ length: 7 }, () => wave.appendChild(document.createElement('i')));
+    button.append(wave);
+    meters.set(source, { wave, bars, levels: bars.map(() => 0), timer: null });
+  }
+  function clearMeter(meter) {
+    if (!meter.timer) return;
+    clearTimeout(meter.timer);
+    meter.timer = null;
+    meter.wave.classList.remove('moving');
+    meter.levels.fill(0);
+  }
+  function updateMeter(source, peak) {
+    const meter = meters.get(source);
+    if (!meter || !Number.isFinite(peak) || peak <= 0 || state.phase !== 'live' || state.inputs[source].state !== 'active') return;
+    meter.levels.shift();
+    meter.levels.push(Math.min(1, Math.max(0, Math.log2(peak / 8) / 11)));
+    meter.bars.forEach((bar, i) => { bar.style.height = (2 + 16 * meter.levels[i]) + 'px'; });
+    meter.wave.classList.add('moving');
+    clearTimeout(meter.timer);
+    meter.timer = setTimeout(() => clearMeter(meter), 260);
+  }
   function renderInputs() {
     for (const [source, button, label, shortcut] of [['system', dom.systemInput, dom.systemState, '1'], ['microphone', dom.microphoneInput, dom.microphoneState, '2']]) {
       const input = state.inputs[source];
+      if (state.phase !== 'live' || input.state !== 'active' || input.signal === 'stalled') clearMeter(meters.get(source));
       button.disabled = state.phase === 'finishing';
       button.setAttribute('aria-pressed', String(input.enabled));
       const recovered = source === 'microphone' && state.action === 'microphone_permissions' &&
@@ -1040,7 +1144,67 @@
       setText(dom.noticeText, state.notice_message || state.status);
     }
   }
+  const speechLanguage = $('speech-language');
+  const route = $('language-route');
+  const languageMenu = $('language-menu');
+  const languageOptions = [...languageMenu.querySelectorAll('button')];
+  function toggleLanguageMenu(open) {
+    languageMenu.hidden = !open;
+    route.setAttribute('aria-expanded', String(open));
+    if (open) languageOptions.find(option => !option.disabled && option.getAttribute('aria-pressed') === 'true')?.focus();
+  }
+  route.addEventListener('click', () => toggleLanguageMenu(languageMenu.hidden));
+  document.addEventListener('pointerdown', event => {
+    if (!languageMenu.hidden && !route.contains(event.target) && !languageMenu.contains(event.target)) toggleLanguageMenu(false);
+  });
+  document.addEventListener('focusin', event => {
+    if (!languageMenu.hidden && event.target !== route && !languageMenu.contains(event.target)) toggleLanguageMenu(false);
+  });
+  document.addEventListener('keydown', event => {
+    if (languageMenu.hidden) return;
+    if (event.key === 'Escape') {
+      event.preventDefault(); toggleLanguageMenu(false); route.focus();
+    } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      languageOptions.find(option => option !== document.activeElement)?.focus();
+    }
+  });
+  for (const option of languageOptions) {
+    option.addEventListener('click', () => {
+      toggleLanguageMenu(false); route.focus();
+      if (speechLanguage.disabled || speechLanguage.value === option.dataset.mode) return;
+      speechLanguage.value = option.dataset.mode;
+      speechLanguage.dispatchEvent(new Event('change'));
+    });
+  }
+  function renderLanguage() {
+    const language = state.language;
+    $('recognition-language').hidden = !language;
+    speechLanguage.disabled = !language || active() || language.forced;
+    speechLanguage.value = state.bilingual ? 'auto' : 'en';
+    setText($('language-help'), language?.error || (language?.forced
+      ? '실행 환경에서 자동 인식을 지정했습니다.'
+      : active() ? '번역을 마친 뒤 변경할 수 있어요.'
+      : '영어와 한국어를 번갈아 말하는 회의에서는 자동을 선택하세요. 한 문장 안에서 섞어 쓰면 인식이 부정확할 수 있어요.'));
+    setText($('source-language'), state.bilingual ? '한·영 자동' : '영어');
+    route.disabled = !language;
+    if (!language && !languageMenu.hidden) toggleLanguageMenu(false);
+    route.setAttribute('aria-label', state.bilingual ? '영어·한국어 자동 인식, 한국어 자막' : '영어 고정, 한국어 자막');
+    for (const option of languageOptions) {
+      option.disabled = speechLanguage.disabled;
+      option.setAttribute('aria-pressed', String(option.dataset.mode === speechLanguage.value));
+    }
+    setText($('route-notice'), language?.error || (speechLanguage.disabled ? $('language-help').textContent : '자막 언어는 한국어로 고정됩니다.'));
+    setText($('library-language'), state.bilingual ? '영어와 한국어가 오가는 회의를 한국어 자막으로 읽어 보세요.' : '영어 영상이나 회의를 한국어 자막으로 읽어 보세요.');
+  }
+  speechLanguage.addEventListener('change', () => {
+    if (!speechLanguage.disabled && post('set_bilingual', { enabled: speechLanguage.value === 'auto' })) {
+      speechLanguage.disabled = true;
+      for (const option of languageOptions) option.disabled = true;
+    } else renderLanguage();
+  });
   function render() {
+    renderLanguage();
     const readingAnchor = captureReadingAnchor();
     const recording = active();
     const action = recoveryAction();
@@ -1077,7 +1241,14 @@
     };
     setText(dom.noticeTitle, notices[action] || (inputError ? '오디오 입력을 확인해 주세요' : '번역을 계속할 수 없어요'));
     setText(dom.noticeText, state.notice_message || (action === 'models' ? state.models.message || '음성 인식과 번역 모델이 필요합니다.' : state.status));
-    setText(dom.status, !recording && state.models.installing ? '모델 작업 중입니다. 설정에서 진행 상황을 확인하세요.' : noInputs() ? (recording ? '입력을 켜면 이어집니다. 지금까지의 자막은 유지돼요.' : '시스템 소리나 마이크를 켜서 입력을 선택하세요.') : needsAttention ? '영어 → 한국어 · 이 Mac에서 처리' : state.status || (recording ? '선택한 입력에서 영어를 듣고 있어요.' : '이 Mac에서 음성 인식과 번역을 처리합니다.'));
+    const languageRoute = state.bilingual ? '영어·한국어 → 한국어' : '영어 → 한국어';
+    const activity = recording ? renderActivity() : '';
+    const listening = state.bilingual ? '선택한 입력에서 음성을 듣고 있어요.' : '선택한 입력에서 영어를 듣고 있어요.';
+    setText(dom.status, !recording && state.models.installing ? '모델 작업 중입니다. 설정에서 진행 상황을 확인하세요.'
+      : noInputs() ? (recording ? '입력을 켜면 이어집니다. 지금까지의 자막은 유지돼요.' : '시스템 소리나 마이크를 켜서 입력을 선택하세요.')
+      : needsAttention ? languageRoute + ' · 이 Mac에서 처리'
+      : state.phase === 'live' && state.captions.length ? activity
+      : state.status || (recording ? listening : '이 Mac에서 음성 인식과 번역을 처리합니다.'));
     dom.recovery.hidden = prepareModels || (inputError && !action);
     const recovery = {
       permissions: '시스템 설정 열기',
@@ -1092,7 +1263,7 @@
     setText($('empty-title'), slower ? '자막이 밀릴 수 있어요' : noInputs() ? '소리를 선택해 주세요' : measured ? '번역할 준비가 됐어요' : '실시간 번역');
     $('suggest-model').hidden = !slower;
     if (slower) setText($('suggest-model'), suggested && suggested.id !== state.models.active ? suggested.name + ' 구성 보기' : '성능 다시 확인하기');
-    setText($('empty-instruction'), slower ? text(state.models.reason) : noInputs() ? '아래에서 시스템 소리나 마이크를 켜세요.' : state.inputs.microphone.enabled ? '번역을 시작하면 선택한 입력에서 들리는 영어가 한국어 자막으로 표시돼요.' : '영어 영상이나 회의를 재생한 뒤 번역 시작을 누르세요.');
+    setText($('empty-instruction'), slower ? text(state.models.reason) : noInputs() ? '아래에서 시스템 소리나 마이크를 켜세요.' : state.bilingual ? '번역을 시작하면 영어와 한국어를 인식해 한국어 자막으로 표시해요.' : state.inputs.microphone.enabled ? '번역을 시작하면 선택한 입력에서 들리는 영어가 한국어 자막으로 표시돼요.' : '영어 영상이나 회의를 재생한 뒤 번역 시작을 누르세요.');
     renderAccess(action);
     renderLibrary(); renderInputs(); syncTimer();
     if (view !== 'library') {
@@ -1204,8 +1375,8 @@
   });
 
   window.cueReceive = (snapshot) => {
+    if (snapshot?.meter) { updateMeter(snapshot.meter, snapshot.peak); return; }
     if (!snapshot || typeof snapshot !== 'object' || !phases.has(snapshot.phase)) return;
-    const models = snapshot.models && typeof snapshot.models === 'object' ? snapshot.models : {};
     const history = {};
     for (const key of ['older_count', 'newer_count', 'evicted', 'translation_omitted', 'preview_skipped']) history[key] = Math.floor(finiteMs(snapshot.history && snapshot.history[key]));
     const inputs = {};
@@ -1229,12 +1400,10 @@
     }
     if (!library.can_save && !active() && !captions.length) dom.titleInput.value = '';
     state = {
+      language: snapshot.language, bilingual: snapshot.language?.bilingual === true,
       phase: snapshot.phase, status: text(snapshot.status), notice_message: text(snapshot.notice_message), speaker_notice: text(snapshot.speaker_notice),
       action: ['permissions', 'microphone_permissions', 'models', 'retry_translation'].includes(snapshot.action) ? snapshot.action : '',
-      elapsed_ms: finiteMs(snapshot.elapsed_ms), models: {
-        ...models,
-        profiles: Array.isArray(models.profiles) ? profileIds.map(id => models.profiles.find(p => p?.id === id)).filter(Boolean) : [],
-        hy: models.hy === true, qwen: models.qwen === true, installing: models.installing === true, message: text(models.message) },
+      elapsed_ms: finiteMs(snapshot.elapsed_ms), models: readModels(snapshot.models),
       inputs, captions, history, library
     };
     receiveTerms(snapshot.vocabulary);
@@ -1432,7 +1601,7 @@
   });
   dom.list.addEventListener('toggle', () => { if (followLatest) scheduleBottom(); }, true);
   document.addEventListener('keydown', (event) => {
-    if (event.isComposing || modalOpen()) return;
+    if (event.isComposing || modalOpen() || !languageMenu.hidden) return;
     const command = (desktop ? event.ctrlKey && !event.metaKey : event.metaKey && !event.ctrlKey) && !event.altKey && !event.repeat;
     const view = currentView();
     if (command && event.key === 'Enter') {

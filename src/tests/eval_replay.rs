@@ -8,12 +8,13 @@ fn translation_trace_distinguishes_initial_and_corrective_context() {
     }];
     let source = "Lunch starts after the inspection.";
     let trace = TranslationDiagnostics {
+        initial_context: context.to_vec(),
         echo_detected: true,
         no_context_retry_attempted: true,
         no_context_correction_used: true,
-        unresolved_echo: false,
+        ..Default::default()
     };
-    let input = translation_input(source, &context, true, &trace);
+    let input = translation_input(source, &trace);
     assert_eq!(input["initial_context_turns"], 1);
     assert_eq!(input["selected_context_turns"], 0);
     assert_ne!(
@@ -22,8 +23,6 @@ fn translation_trace_distinguishes_initial_and_corrective_context() {
     );
     let unresolved = translation_input(
         source,
-        &context,
-        true,
         &TranslationDiagnostics {
             unresolved_echo: true,
             ..trace

@@ -167,3 +167,187 @@ fn missing_cpu_probe_is_inconclusive() {
     assert!(!d.summary().contains("0%"));
     assert_eq!(d.recommend(&profiles(), "", false, 10).0, "light");
 }
+
+fn full_catalog(d: &Device) -> Vec<Value> {
+    let data = catalog::catalog().unwrap();
+    let mut profiles = data["profiles"].as_array().unwrap().clone();
+    for (index, p) in profiles.iter_mut().enumerate() {
+        let id = p["id"].as_str().unwrap();
+        assert_eq!(catalog::ids().nth(index), Some(id));
+        p["suitability"] = json!(d.suitability(id, &Value::Null).0);
+        p["available"] = json!(true);
+        p["required_bytes"] = json!((index as u64 + 1) * GIB);
+    }
+    profiles
+}
+
+fn workstation(ram: u64) -> Device {
+    Device {
+        total: ram * GIB,
+        available: (ram - 8) * GIB,
+        budget: ram * 3 * GIB / 4,
+        bandwidth: 185.,
+        cores: 16,
+        ..machine()
+    }
+}
+
+#[test]
+fn devices_get_four_sorted_choices_and_one_reachable_recommendation() {
+    for (ram, expected, top) in [
+        (16, "accurate", "accurate"),
+        (24, "accurate", "accurate"),
+        (32, "advanced", "advanced"),
+        (48, "maximum", "maximum"),
+        (64, "maximum", "maximum"),
+    ] {
+        let mut d = workstation(ram);
+        let all = full_catalog(&d);
+        let (id, _) = d.recommend(&all, "", false, 12 * GIB);
+        assert_eq!(id, expected);
+        assert_eq!(d.display_tiers(&id)[3], top);
+        d.hot = true;
+        assert_eq!(d.recommend(&all, "", false, 12 * GIB).0, "light");
+        assert_eq!(d.tiers()[3], top);
+        d.hot = false;
+        for bandwidth in [0., 18., 30., 86., 150.] {
+            d.bandwidth = bandwidth;
+            for load in [0.1, 0.6, 0.94] {
+                d.load = load;
+                let profiles = full_catalog(&d);
+                for free in 0..=6 {
+                    let (id, _) = d.recommend(&profiles, "", false, free * GIB);
+                    let shown = d.display_tiers(&id);
+                    assert_eq!(shown.len(), 4);
+                    assert_eq!(shown[0], "light");
+                    assert!(
+                        shown
+                            .windows(2)
+                            .all(|pair| catalog::ids().position(|x| x == pair[0])
+                                < catalog::ids().position(|x| x == pair[1]))
+                    );
+                    if free == 0 {
+                        assert!(id.is_empty());
+                    } else {
+                        assert!(shown.contains(&id.as_str()));
+                        let p = profiles.iter().find(|p| p["id"] == id).unwrap();
+                        assert!(p["required_bytes"].as_u64().unwrap() <= free * GIB);
+                        assert_ne!(p["suitability"], "unsupported");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn spare_memory_bandwidth_and_thermal_pressure_limit_large_translators() {
+    let mut d = workstation(64);
+    let choose = |d: &Device| d.recommend(&full_catalog(d), "", false, 10 * GIB).0;
+    d.available = 18 * GIB;
+    assert_eq!(choose(&d), "advanced");
+    d.available = 9 * GIB;
+    assert_eq!(choose(&d), "accurate");
+    d.available = 34 * GIB;
+    d.bandwidth = 70.;
+    assert_eq!(choose(&d), "accurate");
+    d.bandwidth = 120.;
+    assert_eq!(choose(&d), "advanced");
+    d.pressure = 2;
+    assert_eq!(choose(&d), "light");
+    d.pressure = 1;
+    d.cpu_ns = 0;
+    assert_eq!(choose(&d), "balanced");
+}
+
+#[test]
+fn a_slow_recognizer_affects_other_profiles_even_if_activation_was_declined() {
+    let d = workstation(64);
+    let mut profiles = full_catalog(&d);
+    profiles[4]["slow"] = json!(true);
+    profiles[4]["asr_ratio"] = json!(1.12);
+    let mut annotated = profiles.clone();
+    Device::annotate_related_profiles(&mut annotated);
+    assert_eq!(annotated[5]["suitability"], "possible_lag");
+    assert_eq!(annotated[3]["suitability"], "possible_lag");
+    assert_eq!(annotated[1]["suitability"], "estimated_good");
+    for active in ["", "advanced"] {
+        let id = d
+            .recommend(&profiles, active, !active.is_empty(), 12 * GIB)
+            .0;
+        assert_eq!(id, "balanced");
+        assert!(d.display_tiers(&id).contains(&"balanced"));
+    }
+    profiles[4]["asr_ratio"] = json!(0.4);
+    assert_eq!(d.recommend(&profiles, "", false, 12 * GIB).0, "accurate");
+    profiles[4]["slow"] = json!(false);
+    profiles[3]["installed"] = json!(true);
+    assert_eq!(
+        d.recommend(&profiles, "accurate", false, 12 * GIB).0,
+        "maximum"
+    );
+    assert_eq!(d.recommend(&profiles, "accurate", false, 0).0, "accurate");
+}
+
+#[test]
+fn hardware_cache_ignores_transient_observations_but_detects_migration() {
+    let mut d = machine();
+    let key = d.hardware_key();
+    d.load = 0.93;
+    d.bandwidth = 0.;
+    d.available = 2 * GIB;
+    assert_eq!(d.hardware_key(), key);
+    d.cpu = "new CPU".into();
+    assert_ne!(d.hardware_key(), key);
+    d.cpu_only = true;
+    let cpu = d.hardware_key();
+    d.gpu = "VRAM 4GB".into();
+    assert_eq!(cpu, d.hardware_key());
+    d.total = 8 * GIB;
+    assert_eq!(
+        d.suitability("accurate", &json!({"slow":false,"final_ms":400}))
+            .0,
+        "unsupported"
+    );
+}
+
+#[test]
+fn large_cpu_machines_require_a_successful_sample_before_promoting_7b() {
+    let mut d = workstation(48);
+    d.cpu_only = true;
+    d.total -= GIB / 4;
+    d.gpu.clear();
+    assert_eq!(d.tiers()[3], "maximum");
+    let mut profiles = full_catalog(&d);
+    let id = d.recommend(&profiles, "", false, 14 * GIB).0;
+    assert_eq!(id, "balanced");
+    assert!(d.display_tiers(&id).contains(&"balanced"));
+    profiles[1]["installed"] = json!(true);
+    profiles[1]["slow"] = json!(false);
+    assert_eq!(d.recommend(&profiles, "balanced", false, 0).0, "balanced");
+    profiles[4]["installed"] = json!(true);
+    profiles[4]["slow"] = json!(false);
+    assert_eq!(d.recommend(&profiles, "balanced", false, 0).0, "advanced");
+    assert_eq!(d.recommend(&profiles, "advanced", false, 0).0, "advanced");
+}
+
+#[test]
+fn tight_sample_margin_limits_only_untested_upgrades() {
+    let d = workstation(64);
+    for (key, value) in [
+        ("asr_ratio", json!(0.81)),
+        ("first_ms", json!(3600)),
+        ("final_ms", json!(1610)),
+    ] {
+        let mut p = full_catalog(&d);
+        p[3]["installed"] = json!(true);
+        p[3]["slow"] = json!(false);
+        p[3][key] = value;
+        Device::annotate_related_profiles(&mut p);
+        assert_eq!(p[4]["suitability"], "possible_lag");
+        assert_eq!(d.recommend(&p, "accurate", false, 10 * GIB).0, "accurate");
+        p[4]["installed"] = json!(true);
+        p[4]["slow"] = json!(false);
+        assert_eq!(d.recommend(&p, "accurate", false, 10 * GIB).0, "advanced");
+    }
+}

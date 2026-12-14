@@ -18,6 +18,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 CHUNK = 1024 * 1024
@@ -145,6 +146,8 @@ class Store:
         self.root = root
         self.parts = catalog["components"]
         self.profiles = {p["id"]: p for p in catalog["profiles"]}
+        check(len(self.profiles) == len(catalog["profiles"]) and "speaker" not in self.profiles)
+        self.translator_uses = Counter(p["hy"] for p in self.profiles.values())
         self.profiles["speaker"] = dict(id="speaker", name="화자 구분", asr="", translation="")
         self.legacy = {}
         for key, part in self.parts.items():
@@ -371,6 +374,21 @@ class Store:
             retained = {k for p in protected if p for k in self.keys(p)} if remove else set()
             if remove:
                 check(ident not in protected, "현재 모델이나 이전 모델은 삭제할 수 없습니다.")
+                # A unique translator identifies an installed pair. Preserve its shared
+                # ASR in either removal direction without pinning implicit combinations.
+                if ident != "speaker":
+                    asr, translator = keys
+                    if any(
+                        other != ident
+                        and profile.get("qwen") == asr
+                        and (
+                            self.translator_uses[translator] == 1
+                            or self.translator_uses[profile["hy"]] == 1
+                        )
+                        and self.status(other)["installed"]
+                        for other, profile in self.profiles.items()
+                    ):
+                        retained.add(asr)
                 check(
                     any(k not in retained and (self.root / "components" / k).exists() for k in keys),
                     "기존 설치 또는 사용 중인 공유 모델은 삭제할 수 없습니다.",

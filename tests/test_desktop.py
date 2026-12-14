@@ -49,6 +49,25 @@ class DesktopTests(unittest.TestCase):
             self.assertIn('data-theme="light" data-desktop=', html)
             self.assertIn("connect-src 'none'", html)
 
+    def test_bridge_checks_model_id_syntax_before_catalog_validation(self):
+        api = desktop.Bridge(self.send)
+        for ident in (None, [], "", "-file", "../file", "test/path", "A", "한글", "a\n", "x" * 65):
+            api.post({"type": "install_models", "id": ident})
+        self.assertEqual(self.messages, [])
+        for ident in ("future_v2-3", "x" * 64):
+            payload = {"type": "install_models", "id": ident}
+            api.post({**payload, "path": "/ignored"})
+            self.assertEqual(self.messages.pop(), {"op": "ui", "data": payload})
+
+    def test_model_actions_accept_all_portable_profiles(self):
+        catalog = json.loads((Path(desktop.__file__).parent / "catalog.json").read_bytes())
+        api = desktop.Bridge(self.send)
+        for profile in catalog["profiles"]:
+            for action in desktop.MODEL_ACTIONS:
+                payload = {"type": action, "id": profile["id"]}
+                api.post(payload)
+                self.assertEqual(self.messages.pop(), {"op": "ui", "data": payload})
+
     def test_vocabulary_is_translation_only_on_portable(self):
         bridge = desktop.Bridge(self.send)
         for terms in ([["CueThread"]], [["a", 1]], [["a", "b"]] * 9, [["CueThread", "큐스레드"]]):
@@ -120,6 +139,7 @@ class DesktopTests(unittest.TestCase):
                 events = [m["data"] for m in messages if m["op"] == "audio"]
                 self.assertEqual([e["type"] for e in events], ["progress", "ready", "progress", "pcm"])
                 self.assertEqual(events[-1]["end_ms"], 80)
+                self.assertEqual(events[-1]["peak"], 1)
                 pcm = [m for m in messages if m["op"] == "pcm"]
                 self.assertEqual([m["start_ms"] for m in pcm], list(range(0, 100 + source * 20, 20)))
                 self.assertTrue(all(base64.b64decode(m["pcm"]) == block for m in pcm))

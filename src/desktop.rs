@@ -1,5 +1,5 @@
 //! Private pipes to the WebView and sound host. Never serve UI or audio over TCP.
-use crate::{Event, Request, captions::AudioEvent, live::InputSource, models};
+use crate::{Event, Request, captions::AudioEvent, live::InputSource, runtime_process};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -149,7 +149,7 @@ fn send(message: Value) {
 }
 
 pub fn run(events: Sender<Event>) {
-    let mut command = models::local_command(&models::runtime_python());
+    let mut command = runtime_process::local_command(&runtime_process::runtime_python());
     command
         .args([
             "-I",
@@ -169,7 +169,8 @@ pub fn run(events: Sender<Event>) {
             return;
         }
     };
-    let mut input = child.stdin.take().unwrap();
+    // Both pipes are requested above and have exactly one reader and writer.
+    let mut input = child.stdin.take().expect("piped desktop input");
     let (tx, rx) = mpsc::channel::<String>();
     let html = crate::interface()
         .replace("이 Mac을", "이 기기를")
@@ -189,7 +190,7 @@ pub fn run(events: Sender<Event>) {
             }
         }
     });
-    for line in models::line_channel(child.stdout.take().unwrap()) {
+    for line in runtime_process::line_channel(child.stdout.take().expect("piped desktop output")) {
         let Ok(line) = line else { break };
         if let Ok(message) = serde_json::from_slice(&line) {
             receive(message, &events);
@@ -204,9 +205,6 @@ pub fn show(json: String) {
     }
 }
 pub fn start_audio(session: u64, source: InputSource, epoch: u64) {
-    if crate::eval_replay::start_audio(session, source, epoch) {
-        return;
-    }
     AUDIO.lock().unwrap()[source.index()] = Ring {
         key: (session, epoch),
         ..Default::default()
@@ -214,9 +212,6 @@ pub fn start_audio(session: u64, source: InputSource, epoch: u64) {
     send(json!({"op":"start","session":session,"source":source.index(),"epoch":epoch}));
 }
 pub fn stop_audio(session: u64, source: InputSource, epoch: u64) {
-    if crate::eval_replay::is_active() {
-        return;
-    }
     send(json!({"op":"stop","session":session,"source":source.index(),"epoch":epoch}));
     let r = &mut AUDIO.lock().unwrap()[source.index()];
     if r.key == (session, epoch) {
@@ -224,9 +219,6 @@ pub fn stop_audio(session: u64, source: InputSource, epoch: u64) {
     }
 }
 pub fn freeze_audio(session: u64, source: InputSource, epoch: u64) -> i64 {
-    if crate::eval_replay::is_active() || cfg!(test) {
-        return 0;
-    }
     let index = source.index();
     send(json!({"op":"freeze","session":session,"source":index,"epoch":epoch}));
     let (mut rings, _) = FROZEN
@@ -242,9 +234,6 @@ pub fn freeze_audio(session: u64, source: InputSource, epoch: u64) -> i64 {
     r.end
 }
 pub fn read_audio(session: u64, source: InputSource, epoch: u64, start: i64, end: i64) -> Vec<i16> {
-    if let Some(v) = crate::eval_replay::read_audio(session, source, epoch, start, end) {
-        return v;
-    }
     let r = &AUDIO.lock().unwrap()[source.index()];
     if r.key != (session, epoch) {
         return vec![];
@@ -259,9 +248,15 @@ pub fn open_microphone_permissions() {
 }
 
 pub fn session_timestamp(epoch_ms: u64) -> Option<String> {
-    let result=models::local_command(&models::runtime_python()).args(["-I","-c",
-    "import datetime,sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1])//1000).strftime('%Y-%m-%d_%H-%M-%S'))"])
-    .arg(epoch_ms.to_string()).output().ok()?;
+    const FORMAT: &str = concat!(
+        "import datetime,sys; ",
+        "print(datetime.datetime.fromtimestamp(int(sys.argv[1])//1000).strftime('%Y-%m-%d_%H-%M-%S'))"
+    );
+    let result = runtime_process::local_command(&runtime_process::runtime_python())
+        .args(["-I", "-c", FORMAT])
+        .arg(epoch_ms.to_string())
+        .output()
+        .ok()?;
     let stamp = String::from_utf8(result.stdout).ok()?.trim().to_string();
     (result.status.success() && stamp.len() == 19 && stamp.is_ascii()).then_some(stamp)
 }
@@ -275,7 +270,7 @@ pub fn reveal_record(path: &Path) {
     .status();
 }
 pub fn trash_record(path: &Path) -> bool {
-    models::local_command(&models::runtime_python())
+    runtime_process::local_command(&runtime_process::runtime_python())
         .args([
             "-I",
             "-c",

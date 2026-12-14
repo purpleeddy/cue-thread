@@ -7,13 +7,15 @@ use crate::{
     live::InputSource,
     sentences::{has_question_ending, with_question_mark},
     speakers::{Profile, Stage},
+    translation::{
+        CONTEXT_CANDIDATES, CONTEXT_ECHO_REVIEW, ContextTurn, MAX_CONTEXT_GAP_MS,
+        TranslationDiagnostics, cardinal, important_numbers,
+    },
 };
 
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(550);
 const PREVIEW_GROWTH_WORDS: usize = 3;
 const FRAGMENT_GRACE: Duration = Duration::from_millis(800);
-pub(crate) const MAX_CONTEXT_GAP_MS: i64 = 15_000;
-pub(crate) const CONTEXT_CANDIDATES: usize = 6;
 const MAX_CAPTIONS: usize = 8192;
 pub(crate) const HISTORY_PAGE: usize = 120;
 pub(crate) const HISTORY_STEP: usize = HISTORY_PAGE / 2;
@@ -25,6 +27,8 @@ pub enum AudioEvent {
     Ready,
     Pcm {
         end_ms: i64,
+        #[serde(default)]
+        peak: u16,
     },
     Progress {
         message: String,
@@ -118,23 +122,6 @@ impl EvaluationCaption<'_> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ContextTurn {
-    pub english: String,
-    pub korean: String,
-}
-
-pub const CONTEXT_ECHO_REVIEW: &str =
-    "이전 발언의 번역이 반복되어 확인이 필요합니다. 원문을 확인하거나 다시 번역해 주세요.";
-
-#[derive(Clone, Debug, Default, serde::Serialize)]
-pub struct TranslationDiagnostics {
-    pub echo_detected: bool,
-    pub no_context_retry_attempted: bool,
-    pub no_context_correction_used: bool,
-    pub unresolved_echo: bool,
-}
-
 #[derive(Clone)]
 pub struct Work {
     pub id: u64,
@@ -143,6 +130,7 @@ pub struct Work {
     pub is_final: bool,
     pub context: Vec<ContextTurn>,
     pub diagnostics: TranslationDiagnostics,
+    pub duration_draft: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -171,6 +159,7 @@ struct Caption {
     korean: String,
     translated_source: String,
     translated_as_final: bool,
+    preview_omits_duration: bool,
     preview_text: String,
     next_preview: Instant,
     ready_after: Instant,
@@ -606,6 +595,7 @@ impl Captions {
                 korean: String::new(),
                 translated_source: String::new(),
                 translated_as_final: false,
+                preview_omits_duration: false,
                 preview_text: String::new(),
                 next_preview: now + PREVIEW_INTERVAL,
                 ready_after: now,
@@ -682,6 +672,9 @@ impl Captions {
             if text.split_whitespace().count() <= 2 {
                 caption.ready_after = now + FRAGMENT_GRACE;
             }
+            if caption.preview_omits_duration && caption.translated_source == text {
+                caption.retry_requested = true;
+            }
             if caption.failed {
                 // Final translation gets one attempt even if the draft failed
                 // and the recognizer did not change the source.
@@ -745,6 +738,18 @@ impl Captions {
             caption.speaker = None;
             caption.speaker_pending = false;
             caption.speaker_filled = false;
+        }
+    }
+
+    pub fn recover_speaker(&mut self, id: u64, profile: &Profile) {
+        if let Some(caption) = self.entries.iter_mut().find(|c| c.source_ids == [id])
+            && caption.final_input
+            && caption.speaker_stage == Some(Stage::Final)
+            && !caption.speaker_pending
+            && caption.speaker.is_none()
+        {
+            caption.speaker = Some(profile.clone());
+            caption.speaker_filled = true;
         }
     }
 
@@ -970,6 +975,10 @@ impl Captions {
             text: caption.candidate().to_string(),
             is_final: caption.final_input,
             context: context.into_iter().rev().collect(),
+            duration_draft: (caption.final_input
+                && caption.preview_omits_duration
+                && caption.translated_source == caption.english)
+                .then(|| caption.korean.clone()),
             diagnostics: TranslationDiagnostics::default(),
         })
     }
@@ -998,7 +1007,7 @@ impl Captions {
                 caption.failed = false;
                 caption.needs_review = false;
                 caption.failure_reason.clear();
-                if let Some(reason) = translation_review(&work.text, &text) {
+                if let Some(reason) = work.diagnostics.review(&work.text, &text) {
                     if retry_final {
                         caption.retry_requested = true;
                         return true;
@@ -1015,6 +1024,10 @@ impl Captions {
                 if !caption.korean.is_empty() && caption.korean != text {
                     caption.revised = true;
                 }
+                caption.preview_omits_duration =
+                    !work.is_final && work.diagnostics.context_omits_duration(&work.text, &text);
+                caption.retry_requested =
+                    retry_final && caption.preview_omits_duration && caption.english == work.text;
                 caption.korean = text;
                 caption.translated_source = work.text.clone();
                 caption.translated_as_final = work.is_final;
@@ -1092,6 +1105,7 @@ impl Captions {
                 text: caption.check_source.clone(),
                 is_final: caption.final_input,
                 context: Vec::new(),
+                duration_draft: None,
                 diagnostics: TranslationDiagnostics::default(),
             },
             caption.start_ms.saturating_sub(220).max(0),
@@ -1180,62 +1194,6 @@ impl Captions {
             .iter_mut()
             .find(|caption| caption.id == work.id && caption.revision == work.revision)
     }
-}
-
-pub fn translation_review(english: &str, korean: &str) -> Option<&'static str> {
-    let translated_numbers = important_numbers(korean);
-    if important_numbers(english)
-        .iter()
-        .any(|number| !translated_numbers.contains(number))
-    {
-        return Some("원문과 번역의 숫자 또는 부호가 다릅니다.");
-    }
-    let source = english.to_ascii_lowercase().replace('’', "'");
-    let target = korean.to_lowercase();
-    let word = |test: &str| {
-        source
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|token| token == test)
-    };
-    let units: &[(bool, &[&str])] = &[
-        (
-            word("ms") || word("millisecond") || word("milliseconds"),
-            &["밀리초", "ms"],
-        ),
-        (
-            word("usd") || word("dollars") || source.contains('$'),
-            &["달러", "usd", "$"],
-        ),
-        (
-            source.contains("percentage point") || source.contains("%p"),
-            &["퍼센트포인트", "퍼센트 포인트", "%p"],
-        ),
-        (
-            source.contains("basis point") || word("bp"),
-            &["베이시스", "기준점", "bp"],
-        ),
-    ];
-    if units.iter().any(|(used, alternatives)| {
-        *used
-            && !alternatives
-                .iter()
-                .any(|alternative| target.contains(alternative))
-    }) {
-        return Some("번역에서 원문의 단위가 확인되지 않습니다.");
-    }
-    let forbids = ["do not ", "don't ", "never "]
-        .iter()
-        .any(|prefix| source.trim_start().starts_with(prefix));
-    if forbids
-        && ![
-            "지 마", "지마", "지 말", "지 않", "안 ", "안됩", "안 됩", "금지", "불가",
-        ]
-        .iter()
-        .any(|cue| target.contains(cue))
-    {
-        return Some("금지나 부정을 나타내는 표현을 다시 확인하세요.");
-    }
-    None
 }
 
 fn source_prefix(prefix: &str, source: &str) -> bool {
@@ -1343,89 +1301,31 @@ fn canonical(text: &str) -> String {
         .join(" ")
 }
 
-fn important_numbers(text: &str) -> Vec<String> {
-    // Attach signs and decimal points to the literal. Ignore thousands separators.
-    let mut numbers = Vec::new();
-    let mut literal = String::new();
-    for (index, ch) in text.char_indices() {
-        let after = text[index + ch.len_utf8()..].chars().next();
-        match ch {
-            '0'..='9' => literal.push(ch),
-            '-' | '−' | '+' if literal.is_empty() && after.is_some_and(|c| c.is_ascii_digit()) => {
-                literal.push(if ch == '−' { '-' } else { ch });
-            }
-            '.' if literal.chars().last().is_some_and(|c| c.is_ascii_digit())
-                && after.is_some_and(|c| c.is_ascii_digit()) =>
-            {
-                literal.push(ch)
-            }
-            ',' if literal.chars().last().is_some_and(|c| c.is_ascii_digit())
-                && after.is_some_and(|c| c.is_ascii_digit()) => {}
-            _ if !literal.is_empty() => numbers.push(std::mem::take(&mut literal)),
-            _ => {}
-        }
-    }
-    if !literal.is_empty() {
-        numbers.push(literal);
-    }
-    numbers
-}
-
 pub(crate) fn important_words(text: &str) -> Vec<String> {
     let line = canonical(text).replace('’', "'");
     let mut flags = important_numbers(text);
     flags.extend(
         line.split_whitespace()
             .filter(|word| {
-                matches!(
-                    *word,
-                    "zero"
-                        | "one"
-                        | "two"
-                        | "three"
-                        | "four"
-                        | "five"
-                        | "six"
-                        | "seven"
-                        | "eight"
-                        | "nine"
-                        | "ten"
-                        | "eleven"
-                        | "twelve"
-                        | "thirteen"
-                        | "fourteen"
-                        | "fifteen"
-                        | "sixteen"
-                        | "seventeen"
-                        | "eighteen"
-                        | "nineteen"
-                        | "twenty"
-                        | "thirty"
-                        | "forty"
-                        | "fifty"
-                        | "sixty"
-                        | "seventy"
-                        | "eighty"
-                        | "ninety"
-                        | "hundred"
-                        | "thousand"
-                        | "million"
-                        | "billion"
-                        | "percent"
-                        | "minus"
-                        | "plus"
-                        | "dollar"
-                        | "dollars"
-                        | "milliseconds"
-                        | "never"
-                        | "not"
-                        | "no"
-                        | "unless"
-                        | "except"
-                        | "sorry"
-                        | "correction"
-                        | "instead"
-                ) || word.ends_with("n't")
+                cardinal(word)
+                    || matches!(
+                        *word,
+                        "percent"
+                            | "minus"
+                            | "plus"
+                            | "dollar"
+                            | "dollars"
+                            | "milliseconds"
+                            | "never"
+                            | "not"
+                            | "no"
+                            | "unless"
+                            | "except"
+                            | "sorry"
+                            | "correction"
+                            | "instead"
+                    )
+                    || word.ends_with("n't")
             })
             .map(str::to_owned),
     );

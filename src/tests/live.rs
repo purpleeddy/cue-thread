@@ -44,6 +44,7 @@ fn microphone_rejects_click_and_hum_then_accepts_speech() {
 
 #[derive(Default)]
 struct MockModel {
+    languages: Vec<bool>,
     starts: Vec<InputSource>,
     appends: Vec<(InputSource, Vec<i16>, bool)>,
     streams: [bool; 2],
@@ -55,6 +56,9 @@ struct MockModel {
 }
 
 impl StreamingModel for MockModel {
+    fn set_bilingual(&mut self, enabled: bool) {
+        self.languages.push(enabled);
+    }
     fn set_session(&mut self, active: Arc<AtomicU64>, session: u64) {
         self.cancellation = Some((active, session));
     }
@@ -695,13 +699,42 @@ fn stop_during_model_loading_and_stale_commands_cannot_revive_a_session() {
         events.borrow_mut().push((session, event));
         true
     };
-    worker.command(AsrCommand::Warm { session: 7 }, &active, &emit);
+    worker.command(
+        AsrCommand::Warm {
+            session: 7,
+            bilingual: false,
+        },
+        &active,
+        &emit,
+    );
     assert!(events.borrow().is_empty());
     assert_eq!(worker.session, None);
-    worker.command(AsrCommand::Warm { session: 7 }, &active, &emit);
+    worker.command(
+        AsrCommand::Warm {
+            session: 7,
+            bilingual: false,
+        },
+        &active,
+        &emit,
+    );
     assert!(worker.models.starts.is_empty());
-    worker.command(AsrCommand::Warm { session: 8 }, &active, &emit);
-    worker.command(AsrCommand::Warm { session: 8 }, &active, &emit);
+    worker.command(
+        AsrCommand::Warm {
+            session: 8,
+            bilingual: true,
+        },
+        &active,
+        &emit,
+    );
+    worker.command(
+        AsrCommand::Warm {
+            session: 8,
+            bilingual: false,
+        },
+        &active,
+        &emit,
+    );
+    assert_eq!(worker.models.languages, [false, true]);
     worker.command(AsrCommand::Release { session: 7 }, &active, &emit);
     assert_eq!(worker.session, Some(8));
     assert_eq!(worker.models.starts, vec![InputSource::System]);
