@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.event.pull_request.number || github.ref }}
+  group: package-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
@@ -28,6 +28,8 @@ jobs:
             runner: windows-2025
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    env:
+      CUETHREAD_MODEL_HOME: ${{ github.workspace }}/target/ci-models
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,7 +61,15 @@ jobs:
           brew list --versions python@3.12 || brew install python@3.12
           bash support/prepare-macos.sh
           bash support/build-app.sh
-          dist/CueThread.app/Contents/MacOS/CueThread --model-report
+      - name: Verify and archive macOS
+        if: runner.os == 'macOS'
+        run: |
+          app=dist/CueThread.app
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/Resources/runtime/bin/python3" -I -c 'import ssl, certifi, numpy'
+          "$app/Contents/Resources/runtime/bin/speaker-python3" -I -c 'import sherpa_onnx'
+          "$app/Contents/Resources/llama-server" --version
+          "$app/Contents/MacOS/CueThread" --model-report > "$RUNNER_TEMP/model-report.json"
           ditto -c -k --keepParent dist/CueThread.app dist/CueThread-macos-arm64.zip
           cd dist
           shasum -a 256 CueThread-macos-arm64.zip > CueThread-macos-arm64.zip.sha256
@@ -76,8 +86,8 @@ jobs:
           python support/build_portable.py target/asr/llama --output dist/CueThread
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Set-Location dist
-          ./CueThread/CueThread.exe --model-report
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $process = Start-Process -FilePath ./CueThread/CueThread.exe -ArgumentList '--model-report' -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/model-report.json"
+          if ($process.ExitCode -ne 0) { throw 'Model scan failed' }
           $zip = 'CueThread-windows-x64.zip'
           7z a -tzip -mx=3 $zip CueThread
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

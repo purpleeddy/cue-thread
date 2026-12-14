@@ -63,3 +63,23 @@ Ubuntu에서는 `python3`을 사용합니다. 빌드 출력 폴더는 새 경로
 ## 용어와 음성 처리
 
 작은 시스템 소리 감지와 잡음 확인은 Rust 공통 경로에 있다. 영어 인식용 용어는 macOS의 MLX 스트리밍에만 적용하고, Windows와 Linux는 한국어 표기가 있는 용어를 번역에서만 참고한다. 휴대용 실행 환경에서 지원하지 않는 인식 설정은 숨긴다. 수치 비교와 실제 앱 검증은 Apple Silicon Mac에서 했다.
+
+## GitHub Actions 빌드
+
+[Desktop builds](../.github/workflows/build.yml)는 main에 푸시하거나 버전 태그를 만들 때, main 대상 PR과 수동 실행에서 두 운영체제를 각각 검사하고 빌드합니다. PR에서는 패키지를 올리지 않습니다. 다른 실행에서는 Actions 결과의 아티팩트를 내려받아 압축을 풀면 배포 ZIP과 SHA-256 파일이 나옵니다. 보관 기간은 5일입니다. 모델 가중치, 개인 녹음과 사용자 설정은 패키지에 넣지 않습니다.
+
+| 아티팩트 | 용도 |
+|---|---|
+| `CueThread-macos-arm64` | Apple Silicon 테스트용 임시 서명 앱 |
+| `CueThread-windows-x64` | Windows x64용 서명 없는 실행 파일과 런타임 |
+| `CueThread-macos-arm64-signed` | 별도 서명 작업에서 만든 Developer ID 서명 앱 |
+
+macOS 배포 ZIP은 압축을 푼 폴더에서 `shasum -a 256 -c CueThread-macos-arm64-signed.zip.sha256`으로 확인합니다. Windows에서는 PowerShell의 `Get-FileHash .\CueThread-windows-x64.zip` 결과를 같은 폴더의 SHA-256 파일과 비교합니다.
+
+### macOS 서명
+
+저장소 소유자가 Actions에서 **Sign macOS → Run workflow**를 열고 main을 선택합니다. 입력란에 main의 Desktop builds 실행 ID를 넣습니다. 실행 주소의 `/actions/runs/` 뒤에 표시되는 숫자입니다. [서명 작업](../.github/workflows/sign.yml)은 해당 실행의 macOS 작업이 성공했고 앱 소스가 현재 main과 동일한지 확인한 후 별도 러너에서 ZIP을 다시 서명합니다.
+
+개발자 인증서와 개인 키를 포함하는 암호화된 PKCS#12의 Base64 값은 `macos-signing` 환경의 `MACOS_CERTIFICATE_P12`, 암호는 `MACOS_CERTIFICATE_PASSWORD` Secret으로 관리합니다. 환경에서는 main 브랜치만 허용합니다. 인증서 갱신 시 두 값을 함께 교체합니다. 서명 단계 종료 시 임시 키체인을 삭제합니다. 저장소가 공개되거나 협업자가 추가되면 환경 승인자와 main 보호 규칙을 재검토하세요.
+
+서명만으로 Apple 공증이 완료되지는 않습니다. 이 워크플로는 공증 제출과 GitHub Releases 게시를 수행하지 않습니다.

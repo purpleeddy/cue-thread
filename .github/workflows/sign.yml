@@ -1,0 +1,85 @@
+name: Sign macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Desktop builds run ID from main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    environment: macos-signing
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a trusted main build and a successful macOS job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.build_run }}
+        run: |
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN"
+          gh api "$endpoint" > "$RUNNER_TEMP/run.json"
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .head_repository.full_name == $repo and .head_branch == "main" and
+            .path == ".github/workflows/build.yml" and
+            (.event == "push" or .event == "workflow_dispatch")
+          ' "$RUNNER_TEMP/run.json"
+          sha=$(jq -r .head_sha "$RUNNER_TEMP/run.json")
+          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+          git diff --quiet "$sha" "$GITHUB_SHA" -- Cargo.toml Cargo.lock build.rs src native ui support ':!support/sign*.sh'
+          gh api "$endpoint/jobs" | jq -e 'any(.jobs[]; .name == "macos-arm64" and .conclusion == "success")'
+          echo "Source commit: $sha" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: CueThread-macos-arm64
+          path: incoming
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+      - name: Verify package
+        run: |
+          cd incoming
+          shasum -a 256 -c CueThread-macos-arm64.zip.sha256
+          ditto -x -k CueThread-macos-arm64.zip .
+          test -z "$(find CueThread.app -type l -print -quit)"
+          codesign --verify --strict --deep CueThread.app
+          test "$(plutil -extract CFBundleIdentifier raw CueThread.app/Contents/Info.plist)" = com.cuethread.mac
+      - name: Sign with Developer ID
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: bash support/sign-ci-macos.sh incoming/CueThread.app
+      - name: Smoke test and archive
+        env:
+          CUETHREAD_MODEL_HOME: ${{ github.workspace }}/target/ci-models
+        run: |
+          cd incoming
+          app=CueThread.app
+          "$app/Contents/Resources/runtime/bin/python3" -I -c 'import ssl, certifi, numpy, mlx.core'
+          "$app/Contents/Resources/runtime/bin/speaker-python3" -I -c 'import sherpa_onnx'
+          "$app/Contents/Resources/llama-server" --version
+          "$app/Contents/MacOS/CueThread" --model-report > "$RUNNER_TEMP/model-report.json"
+          ditto -c -k --keepParent "$app" CueThread-macos-arm64-signed.zip
+          shasum -a 256 CueThread-macos-arm64-signed.zip > CueThread-macos-arm64-signed.zip.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CueThread-macos-arm64-signed
+          path: incoming/CueThread-macos-arm64-signed.zip*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
