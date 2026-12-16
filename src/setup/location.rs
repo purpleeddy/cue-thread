@@ -1,0 +1,152 @@
+//! An interrupted copy leaves the active store untouched. Commit its locator last.
+use super::*;
+use std::path::PathBuf;
+
+const MARKER: &str = ".cuethread-store";
+const MISSING: &str = "모델 저장 장치를 연결하거나 설정에서 기본 위치를 복원하세요.";
+
+fn data() -> Result<PathBuf> {
+    crate::storage::data_dir().ok_or_else(|| "사용자 데이터 경로를 찾을 수 없습니다.".into())
+}
+
+fn marker(root: &Path) -> Option<String> {
+    let path = root.join(MARKER);
+    if root.is_symlink() || path.is_symlink() {
+        return None;
+    }
+    read_json(&path)["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+pub(crate) fn configured() -> Result<PathBuf> {
+    let home = data()?;
+    let path = home.join("model-location.json");
+    if !path.try_exists().map_err(|_| MISSING)? {
+        return Ok(home.join("LocalModels"));
+    }
+    let state = read_json(&path);
+    if state["default"] == true {
+        return Ok(home.join("LocalModels"));
+    }
+    let root = PathBuf::from(state["root"].as_str().ok_or(MISSING)?);
+    if !root.is_absolute() || marker(&root).as_deref() != Some(state["id"].as_str().ok_or(MISSING)?)
+    {
+        return Err(MISSING.into());
+    }
+    Ok(root)
+}
+
+fn destination(parent: &str, home: &Path) -> Result<(PathBuf, Value)> {
+    if parent.is_empty() {
+        return Ok((home.join("LocalModels"), json!({"default":true})));
+    }
+    let base = Path::new(parent);
+    if !base.is_absolute() || !base.is_dir() || base.is_symlink() || parent.starts_with(r"\\") {
+        return Err("로컬 디스크의 폴더를 선택하세요.".into());
+    }
+    let root = if base.file_name().is_some_and(|s| s == "CueThread Models") {
+        base.to_owned()
+    } else {
+        base.join("CueThread Models")
+    };
+    if !root.exists() {
+        crate::storage::private_dir()
+            .create(&root)
+            .map_err(|_| "모델 폴더를 만들 수 없습니다.")?;
+        let id = format!("{}-{:?}", std::process::id(), std::time::SystemTime::now());
+        models::atomic_write(&root.join(MARKER), json!({"id":id}).to_string().as_bytes())?;
+    }
+    let id = marker(&root).ok_or("기존 폴더와 이름이 겹칩니다. 다른 위치를 선택하세요.")?;
+    Ok((root.clone(), json!({"root":root,"id":id})))
+}
+
+pub(super) fn change(parent: &str, signal: &AtomicU64) -> Result<()> {
+    if std::env::var_os("CUETHREAD_MODEL_HOME").is_some()
+        || std::env::var_os("CUETHREAD_SPEAKER_HOME").is_some()
+    {
+        return Err("환경 변수로 지정한 모델 위치는 설정에서 변경할 수 없습니다.".into());
+    }
+    let home = data()?;
+    let _location_lock = lock_operation(&home)?;
+    let source = configured();
+    if let Ok(src) = &source
+        && !parent.is_empty()
+        && Path::new(parent).starts_with(src)
+        && Path::new(parent) != src
+    {
+        return Err("현재 모델 폴더 밖의 위치를 선택하세요.".into());
+    }
+    let (target, locator) = destination(parent, &home)?;
+    if source.as_ref().ok() == Some(&target) {
+        return Ok(());
+    }
+    let _target_lock = lock_operation(&target)?;
+    let mut state = selection(&target);
+    if target.join("selection.json").exists() && !state.is_object() {
+        return Err("대상 폴더의 모델 설정을 확인하세요.".into());
+    }
+    if target.join("pending.json").exists() {
+        return Err("대상 폴더에 진행 중인 다운로드가 있습니다.".into());
+    }
+    let _source_lock;
+    let scan = if let Ok(src) = source {
+        if src.join("pending.json").exists() {
+            return Err("다운로드를 마치거나 취소한 뒤 위치를 변경하세요.".into());
+        }
+        _source_lock = lock_operation(&src)?;
+        let old = store::run(&src, "scan", "", || false, |_| {})?;
+        let saved = if src.join("selection.json").exists() {
+            selection(&src)
+        } else {
+            json!({})
+        };
+        if !saved.is_object() {
+            return Err("기존 모델 설정을 확인하세요.".into());
+        }
+        let active = active_id(&old, &saved);
+        state = json!({"active":false,"previous":saved["previous"]});
+        if !active.is_empty() {
+            state["active"] = json!({"id":active});
+        }
+        store::run(
+            &target,
+            "import",
+            src.to_str().ok_or(MISSING)?,
+            || signal.load(Ordering::Acquire) != 0,
+            |_| {},
+        )?
+    } else {
+        // Never create the missing mount path or adopt another machine's selection.
+        if !parent.is_empty() {
+            state = json!({"active":false});
+        }
+        store::run(&target, "scan", "", || false, |_| {})?
+    };
+    let active = active_id(&scan, &state);
+    if !active.is_empty() {
+        store::run(&target, "verify", active, || false, |_| {})?;
+        let mut candidate = Models::for_candidate(&target, &scan["paths"][active])?;
+        benchmark(&mut candidate)?;
+    } else if state["active"].is_object() {
+        return Err("사용 중인 모델을 복사할 수 없습니다.".into());
+    }
+    if scan["speaker"]["installed"] == true {
+        store::run(&target, "verify", "speaker", || false, |_| {})?;
+        crate::speaker_engine::SpeakerEngine::open_at(target.clone())?
+            .embed(&samples()[..32000])?;
+    }
+    if signal.load(Ordering::Acquire) != 0
+        || (!parent.is_empty() && marker(&target).as_deref() != locator["id"].as_str())
+    {
+        return Err(MISSING.into());
+    }
+    if state.is_object() {
+        models::atomic_write(&target.join("selection.json"), state.to_string().as_bytes())?;
+    }
+    models::atomic_write(
+        &home.join("model-location.json"),
+        locator.to_string().as_bytes(),
+    )
+}

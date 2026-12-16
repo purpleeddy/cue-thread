@@ -59,6 +59,246 @@
       "hy": "hy7q8",
       "description": "가장 큰 번역 모델을 높은 정밀도로 실행해요.",
       "detail": "큰 번역 모델을 높은 정밀도로 실행합니다."
+    },
+    {
+      "id": "qwen06_hy7q4",
+      "name": "Qwen 0.6B 8-bit · 7B Q4_K_M",
+      "asr": "Qwen3-ASR 0.6B 8-bit",
+      "translation": "Hy-MT3 7B Q4_K_M",
+      "qwen": "qwen06",
+      "hy": "hy7q4",
+      "description": "작은 Qwen 모델로 음성을 인식해요.",
+      "detail": "4비트 양자화로 7B 번역 모델의 메모리 사용량을 줄입니다."
+    },
+    {
+      "id": "qwen06_hy7q8",
+      "name": "Qwen 0.6B 8-bit · 7B Q8_0",
+      "asr": "Qwen3-ASR 0.6B 8-bit",
+      "translation": "Hy-MT3 7B Q8_0",
+      "qwen": "qwen06",
+      "hy": "hy7q8",
+      "description": "작은 Qwen 모델로 음성을 인식해요.",
+      "detail": "7B 번역 모델을 8비트 정밀도로 실행합니다."
+    },
+    {
+      "id": "qwen06_hy7iq2",
+      "name": "Qwen 0.6B 8-bit · 7B IQ2",
+      "asr": "Qwen3-ASR 0.6B 8-bit",
+      "translation": "Hy-MT3 7B IQ2",
+      "qwen": "qwen06",
+      "hy": "hy7iq2",
+      "description": "작은 Qwen 모델로 음성을 인식해요.",
+      "detail": "7B 번역 모델 중 용량이 가장 작습니다."
+    },
+    {
+      "id": "qwen17_hy7iq2",
+      "name": "Qwen 1.7B 8-bit · 7B IQ2",
+      "asr": "Qwen3-ASR 1.7B 8-bit",
+      "translation": "Hy-MT3 7B IQ2",
+      "qwen": "qwen17",
+      "hy": "hy7iq2",
+      "description": "1.7B 모델로 긴 발화를 인식해요.",
+      "detail": "7B 번역 모델 중 용량이 가장 작습니다."
+    },
+    {
+      "id": "turbo_hy18q4",
+      "name": "Turbo · 1.8B Q4_K_M",
+      "asr": "Whisper Large v3 Turbo Q8_0",
+      "translation": "Hy-MT3 1.8B Q4_K_M",
+      "qwen": "turbo",
+      "hy": "hy18q4",
+      "description": "Whisper의 대형 모델을 속도에 맞춰 최적화했어요.",
+      "detail": "번역에는 용량이 작은 1.8B 모델을 사용합니다."
+    },
+    {
+      "id": "turbo_hy18q8",
+      "name": "Turbo · 1.8B Q8_0",
+      "asr": "Whisper Large v3 Turbo Q8_0",
+      "translation": "Hy-MT3 1.8B Q8_0",
+      "qwen": "turbo",
+      "hy": "hy18q8",
+      "description": "Whisper의 대형 모델을 속도에 맞춰 최적화했어요.",
+      "detail": "1.8B 번역 모델을 8비트 정밀도로 실행합니다."
+    },
+    {
+      "id": "turbo_hy7q4",
+      "name": "Turbo · 7B Q4_K_M",
+      "asr": "Whisper Large v3 Turbo Q8_0",
+      "translation": "Hy-MT3 7B Q4_K_M",
+      "qwen": "turbo",
+      "hy": "hy7q4",
+      "description": "Whisper의 대형 모델을 속도에 맞춰 최적화했어요.",
+      "detail": "4비트 양자화로 7B 번역 모델의 메모리 사용량을 줄입니다."
+    },
+    {
+      "id": "turbo_hy7q8",
+      "name": "Turbo · 7B Q8_0",
+      "asr": "Whisper Large v3 Turbo Q8_0",
+      "translation": "Hy-MT3 7B Q8_0",
+      "qwen": "turbo",
+      "hy": "hy7q8",
+      "description": "Whisper의 대형 모델을 속도에 맞춰 최적화했어요.",
+      "detail": "7B 번역 모델을 8비트 정밀도로 실행합니다."
+    },
+    {
+      "id": "turbo_hy7iq2",
+      "name": "Turbo · 7B IQ2",
+      "asr": "Whisper Large v3 Turbo Q8_0",
+      "translation": "Hy-MT3 7B IQ2",
+      "qwen": "turbo",
+      "hy": "hy7iq2",
+      "description": "Whisper의 대형 모델을 속도에 맞춰 최적화했어요.",
+      "detail": "7B 번역 모델 중 용량이 가장 작습니다."
+    },
+    {
+      "id": "wsmall_hy18q4",
+      "name": "Whisper Small · 1.8B Q4_K_M",
+      "asr": "Whisper Small Q5_1",
+      "translation": "Hy-MT3 1.8B Q4_K_M",
+      "qwen": "wsmall",
+      "hy": "hy18q4",
+      "description": "용량이 작은 Whisper 모델로 음성을 인식해요.",
+      "detail": "번역에는 용량이 작은 1.8B 모델을 사용합니다."
+    },
+    {
+      "id": "wsmall_hy18q8",
+      "name": "Whisper Small · 1.8B Q8_0",
+      "asr": "Whisper Small Q5_1",
+      "translation": "Hy-MT3 1.8B Q8_0",
+      "qwen": "wsmall",
+      "hy": "hy18q8",
+      "description": "용량이 작은 Whisper 모델로 음성을 인식해요.",
+      "detail": "1.8B 번역 모델을 8비트 정밀도로 실행합니다."
+    },
+    {
+      "id": "wsmall_hy7q4",
+      "name": "Whisper Small · 7B Q4_K_M",
+      "asr": "Whisper Small Q5_1",
+      "translation": "Hy-MT3 7B Q4_K_M",
+      "qwen": "wsmall",
+      "hy": "hy7q4",
+      "description": "용량이 작은 Whisper 모델로 음성을 인식해요.",
+      "detail": "4비트 양자화로 7B 번역 모델의 메모리 사용량을 줄입니다."
+    },
+    {
+      "id": "wsmall_hy7q8",
+      "name": "Whisper Small · 7B Q8_0",
+      "asr": "Whisper Small Q5_1",
+      "translation": "Hy-MT3 7B Q8_0",
+      "qwen": "wsmall",
+      "hy": "hy7q8",
+      "description": "용량이 작은 Whisper 모델로 음성을 인식해요.",
+      "detail": "7B 번역 모델을 8비트 정밀도로 실행합니다."
+    },
+    {
+      "id": "wsmall_hy7iq2",
+      "name": "Whisper Small · 7B IQ2",
+      "asr": "Whisper Small Q5_1",
+      "translation": "Hy-MT3 7B IQ2",
+      "qwen": "wsmall",
+      "hy": "hy7iq2",
+      "description": "용량이 작은 Whisper 모델로 음성을 인식해요.",
+      "detail": "7B 번역 모델 중 용량이 가장 작습니다."
+    },
+    {
+      "id": "qwen06lite_hy18q4",
+      "name": "Qwen 0.6B 4-bit · 1.8B Q4_K_M",
+      "asr": "Qwen3-ASR 0.6B 4-bit",
+      "translation": "Hy-MT3 1.8B Q4_K_M",
+      "qwen": "qwen06lite",
+      "hy": "hy18q4",
+      "description": "4비트 양자화로 작은 Qwen 모델의 용량을 줄였어요.",
+      "detail": "번역에는 용량이 작은 1.8B 모델을 사용합니다."
+    },
+    {
+      "id": "qwen06lite_hy18q8",
+      "name": "Qwen 0.6B 4-bit · 1.8B Q8_0",
+      "asr": "Qwen3-ASR 0.6B 4-bit",
+      "translation": "Hy-MT3 1.8B Q8_0",
+      "qwen": "qwen06lite",
+      "hy": "hy18q8",
+      "description": "4비트 양자화로 작은 Qwen 모델의 용량을 줄였어요.",
+      "detail": "1.8B 번역 모델을 8비트 정밀도로 실행합니다."
+    },
+    {
+      "id": "qwen06lite_hy7q4",
+      "name": "Qwen 0.6B 4-bit · 7B Q4_K_M",
+      "asr": "Qwen3-ASR 0.6B 4-bit",
+      "translation": "Hy-MT3 7B Q4_K_M",
+      "qwen": "qwen06lite",
+      "hy": "hy7q4",
+      "description": "4비트 양자화로 작은 Qwen 모델의 용량을 줄였어요.",
+      "detail": "4비트 양자화로 7B 번역 모델의 메모리 사용량을 줄입니다."
+    },
+    {
+      "id": "qwen06lite_hy7q8",
+      "name": "Qwen 0.6B 4-bit · 7B Q8_0",
+      "asr": "Qwen3-ASR 0.6B 4-bit",
+      "translation": "Hy-MT3 7B Q8_0",
+      "qwen": "qwen06lite",
+      "hy": "hy7q8",
+      "description": "4비트 양자화로 작은 Qwen 모델의 용량을 줄였어요.",
+      "detail": "7B 번역 모델을 8비트 정밀도로 실행합니다."
+    },
+    {
+      "id": "qwen06lite_hy7iq2",
+      "name": "Qwen 0.6B 4-bit · 7B IQ2",
+      "asr": "Qwen3-ASR 0.6B 4-bit",
+      "translation": "Hy-MT3 7B IQ2",
+      "qwen": "qwen06lite",
+      "hy": "hy7iq2",
+      "description": "4비트 양자화로 작은 Qwen 모델의 용량을 줄였어요.",
+      "detail": "7B 번역 모델 중 용량이 가장 작습니다."
+    },
+    {
+      "id": "qwen17lite_hy18q4",
+      "name": "Qwen 1.7B 4-bit · 1.8B Q4_K_M",
+      "asr": "Qwen3-ASR 1.7B 4-bit",
+      "translation": "Hy-MT3 1.8B Q4_K_M",
+      "qwen": "qwen17lite",
+      "hy": "hy18q4",
+      "description": "4비트 양자화로 1.7B 음성 인식 모델의 용량을 줄였어요.",
+      "detail": "번역에는 용량이 작은 1.8B 모델을 사용합니다."
+    },
+    {
+      "id": "qwen17lite_hy18q8",
+      "name": "Qwen 1.7B 4-bit · 1.8B Q8_0",
+      "asr": "Qwen3-ASR 1.7B 4-bit",
+      "translation": "Hy-MT3 1.8B Q8_0",
+      "qwen": "qwen17lite",
+      "hy": "hy18q8",
+      "description": "4비트 양자화로 1.7B 음성 인식 모델의 용량을 줄였어요.",
+      "detail": "1.8B 번역 모델을 8비트 정밀도로 실행합니다."
+    },
+    {
+      "id": "qwen17lite_hy7q4",
+      "name": "Qwen 1.7B 4-bit · 7B Q4_K_M",
+      "asr": "Qwen3-ASR 1.7B 4-bit",
+      "translation": "Hy-MT3 7B Q4_K_M",
+      "qwen": "qwen17lite",
+      "hy": "hy7q4",
+      "description": "4비트 양자화로 1.7B 음성 인식 모델의 용량을 줄였어요.",
+      "detail": "4비트 양자화로 7B 번역 모델의 메모리 사용량을 줄입니다."
+    },
+    {
+      "id": "qwen17lite_hy7q8",
+      "name": "Qwen 1.7B 4-bit · 7B Q8_0",
+      "asr": "Qwen3-ASR 1.7B 4-bit",
+      "translation": "Hy-MT3 7B Q8_0",
+      "qwen": "qwen17lite",
+      "hy": "hy7q8",
+      "description": "4비트 양자화로 1.7B 음성 인식 모델의 용량을 줄였어요.",
+      "detail": "7B 번역 모델을 8비트 정밀도로 실행합니다."
+    },
+    {
+      "id": "qwen17lite_hy7iq2",
+      "name": "Qwen 1.7B 4-bit · 7B IQ2",
+      "asr": "Qwen3-ASR 1.7B 4-bit",
+      "translation": "Hy-MT3 7B IQ2",
+      "qwen": "qwen17lite",
+      "hy": "hy7iq2",
+      "description": "4비트 양자화로 1.7B 음성 인식 모델의 용량을 줄였어요.",
+      "detail": "7B 번역 모델 중 용량이 가장 작습니다."
     }
   ],
   "components": {
@@ -225,6 +465,152 @@
           "size": 26534404,
           "sha256": "6928c40c3b5c695352998c261cb6f2250c4e52a991e324c0f63c2e10fe7c31f8",
           "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx"
+        }
+      ]
+    },
+    "turbo": {
+      "files": [
+        {
+          "path": "model.bin",
+          "size": 874188075,
+          "sha256": "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
+          "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q8_0.bin?download=true"
+        }
+      ]
+    },
+    "wsmall": {
+      "files": [
+        {
+          "path": "model.bin",
+          "size": 190085487,
+          "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+          "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin?download=true"
+        }
+      ]
+    },
+    "hy7iq2": {
+      "files": [
+        {
+          "path": "Hy-MT3-7B-IQ2.gguf",
+          "size": 3868365664,
+          "sha256": "78a1aea29301d7aab917ce9fe29ed22f37713ea4c2a61bd0459d307930977e50",
+          "url": "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/4447cb3fa166b0a9b7219fe942a7fa979ac46423/Hy-MT3-7B-IQ2.gguf?download=true"
+        }
+      ]
+    },
+    "qwen06lite": {
+      "files": [
+        {
+          "path": "chat_template.json",
+          "size": 1161,
+          "sha256": "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit/resolve/313d850181767edf09f00a9c289becca70e58cd0/chat_template.json?download=true"
+        },
+        {
+          "path": "config.json",
+          "size": 7187,
+          "sha256": "923618cf5ca452fda0253a6be5c1a17f94a2e4851d3b98beb45848565587bd72",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit/resolve/313d850181767edf09f00a9c289becca70e58cd0/config.json?download=true"
+        },
+        {
+          "path": "generation_config.json",
+          "size": 142,
+          "sha256": "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit/resolve/313d850181767edf09f00a9c289becca70e58cd0/generation_config.json?download=true"
+        },
+        {
+          "path": "merges.txt",
+          "size": 1671853,
+          "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit/resolve/313d850181767edf09f00a9c289becca70e58cd0/merges.txt?download=true"
+        },
+        {
+          "path": "model.safetensors",
+          "size": 708236945,
+          "sha256": "70c7e67e588062adce4f10796e47ad42ead51c6671eda61a0987eae38ca95ddf",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit/resolve/313d850181767edf09f00a9c289becca70e58cd0/model.safetensors?download=true"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "size": 71814,
+          "sha256": "e3bb80ef0fd42a5be07b04e90c97d60460bbde8af3531e0bfe9100a61404d81a",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit/resolve/313d850181767edf09f00a9c289becca70e58cd0/model.safetensors.index.json?download=true"
+        },
+        {
+          "path": "preprocessor_config.json",
+          "size": 330,
+          "sha256": "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit/resolve/313d850181767edf09f00a9c289becca70e58cd0/preprocessor_config.json?download=true"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 12487,
+          "sha256": "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit/resolve/313d850181767edf09f00a9c289becca70e58cd0/tokenizer_config.json?download=true"
+        },
+        {
+          "path": "vocab.json",
+          "size": 2776833,
+          "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-0.6B-4bit/resolve/313d850181767edf09f00a9c289becca70e58cd0/vocab.json?download=true"
+        }
+      ]
+    },
+    "qwen17lite": {
+      "files": [
+        {
+          "path": "chat_template.json",
+          "size": 1161,
+          "sha256": "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit/resolve/78a389c776a5483b2d0d4ea5494e11012e0d6159/chat_template.json?download=true"
+        },
+        {
+          "path": "config.json",
+          "size": 7188,
+          "sha256": "539c6c9d482349066e2e740241e39896f3bf4de0866c245f6539c85dbb19d93c",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit/resolve/78a389c776a5483b2d0d4ea5494e11012e0d6159/config.json?download=true"
+        },
+        {
+          "path": "generation_config.json",
+          "size": 142,
+          "sha256": "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit/resolve/78a389c776a5483b2d0d4ea5494e11012e0d6159/generation_config.json?download=true"
+        },
+        {
+          "path": "merges.txt",
+          "size": 1671853,
+          "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit/resolve/78a389c776a5483b2d0d4ea5494e11012e0d6159/merges.txt?download=true"
+        },
+        {
+          "path": "model.safetensors",
+          "size": 1603081617,
+          "sha256": "9848eaf7a5c1589c671b35035ac27b72e248dd0c604eacae547e7e403d29db45",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit/resolve/78a389c776a5483b2d0d4ea5494e11012e0d6159/model.safetensors?download=true"
+        },
+        {
+          "path": "model.safetensors.index.json",
+          "size": 78968,
+          "sha256": "2612ab715223843b3dec0742737bc85f50914ca1484ade45955f99b4e012f2bb",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit/resolve/78a389c776a5483b2d0d4ea5494e11012e0d6159/model.safetensors.index.json?download=true"
+        },
+        {
+          "path": "preprocessor_config.json",
+          "size": 330,
+          "sha256": "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit/resolve/78a389c776a5483b2d0d4ea5494e11012e0d6159/preprocessor_config.json?download=true"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "size": 12487,
+          "sha256": "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit/resolve/78a389c776a5483b2d0d4ea5494e11012e0d6159/tokenizer_config.json?download=true"
+        },
+        {
+          "path": "vocab.json",
+          "size": 2776833,
+          "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+          "url": "https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-4bit/resolve/78a389c776a5483b2d0d4ea5494e11012e0d6159/vocab.json?download=true"
         }
       ]
     }

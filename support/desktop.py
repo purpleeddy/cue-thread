@@ -27,6 +27,8 @@ ACTIONS = {
     "pause_caption_follow",
     "show_latest_captions",
     "analyze_device",
+    "reveal_models",
+    "restore_model_folder",
     "open_permissions",
     "open_microphone_permissions",
     "refresh",
@@ -36,6 +38,7 @@ ACTIONS = {
 }
 MODEL_ACTIONS = {
     "install_models",
+    "download_models",
     "pause_install",
     "resume_install",
     "cancel_install",
@@ -43,6 +46,7 @@ MODEL_ACTIONS = {
     "benchmark_models",
     "activate_profile",
     "remove_profile",
+    "remove_current_profile",
 }
 
 
@@ -76,6 +80,13 @@ class Bridge:
             return
         action = payload["type"]
         request = {"type": action}
+        if action == "choose_model_folder":
+            import webview
+
+            paths = webview.windows[0].create_file_dialog(webview.FileDialog.FOLDER)
+            if paths:
+                self._send(op="ui", data={"type": action, "parent": str(paths[0])})
+            return
         if action == "set_theme":
             theme = payload.get("theme")
             if theme in THEMES:
@@ -91,6 +102,11 @@ class Bridge:
             if not isinstance(ident, str) or not MODEL_ID.fullmatch(ident):
                 return
             request["id"] = ident
+        elif action == "clear_models":
+            token = payload.get("token")
+            if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token):
+                return
+            request["token"] = token
         elif action == "save_vocabulary":
             value = payload.get("vocabulary")
             if not isinstance(value, dict) or type(value.get("enabled")) is not bool:

@@ -185,9 +185,11 @@ impl Models {
 
     pub(crate) fn with_asr_evaluation_model(mut self, path: Option<&Path>) -> Result<Self, String> {
         if path.is_some_and(|path| {
-            !path.is_absolute() || !path.is_dir() || !path.join("config.json").is_file()
+            !path.is_absolute()
+                || !path.is_dir()
+                || !(path.join("config.json").is_file() || path.join("model.bin").is_file())
         }) {
-            return Err("--qwen-model requires an absolute path to a local checkpoint directory containing config.json.".into());
+            return Err("--qwen-model requires an absolute path to a local checkpoint directory containing config.json or model.bin.".into());
         }
         self.eval_qwen_path = path.map(Path::to_path_buf);
         Ok(self)
@@ -196,6 +198,13 @@ impl Models {
     /// The UI increments `generation` on stop/restart. Both cold loading and
     /// decoding observe it every 50ms, including while stdin is backpressured.
     pub fn set_cancellation(&mut self, generation: Arc<AtomicU64>, expected: u64) {
+        if self
+            .cancellation
+            .as_ref()
+            .is_none_or(|old| old.expected != expected)
+        {
+            self.refresh_root();
+        }
         self.cancellation = Some(Cancellation {
             generation,
             expected,
@@ -453,7 +462,16 @@ impl Models {
         result
     }
 
-    /// Explicitly release model memory on meeting stop, as well as on Drop.
+    pub(crate) fn refresh_root(&mut self) {
+        let root = model_root();
+        if self.root != root {
+            self.stop();
+            self.root = root;
+            self.candidate = None;
+            self.invalidate();
+        }
+    }
+
     pub fn stop(&mut self) {
         self.hy.take();
         self.qwen.take();
@@ -463,6 +481,7 @@ impl Models {
         let installation = Installation::candidate(root, paths)
             .ok_or("모델 파일 또는 앱에 포함된 실행 환경을 확인하세요.")?;
         let mut models = Self::new();
+        models.root = Ok(root.to_path_buf());
         models.candidate = Some(installation);
         Ok(models)
     }
@@ -678,7 +697,7 @@ fn parse_stream_result(result: &Value, finish: bool) -> Result<StreamTranscript,
     }
     let decoded_chunks = result["decoded_chunks"].as_u64().unwrap_or(1);
     let pending_samples = result["pending_samples"].as_u64().unwrap_or(0);
-    let preview_limit = if cfg!(target_os = "macos") {
+    let preview_limit = if cfg!(target_os = "macos") && result["windowed"] != true {
         16_000
     } else {
         64_000
@@ -1090,9 +1109,7 @@ pub(crate) fn model_root() -> Result<PathBuf, String> {
             Err("CUETHREAD_MODEL_HOME은 절대 경로여야 합니다.".into())
         };
     }
-    Ok(crate::storage::data_dir()
-        .ok_or("사용자 데이터 경로를 찾을 수 없습니다.")?
-        .join("LocalModels"))
+    crate::setup::location::configured()
 }
 
 pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {

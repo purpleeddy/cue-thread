@@ -10,9 +10,15 @@ llama.cpp 커밋 `1579b02545274244eb159d204218d8dfab37baf0`, CMake, 개발용 �
 
 입력이 바뀌면 `CUETHREAD_REBUILD_RUNTIME=1 bash support/build-app.sh`로 캐시를 갱신합니다. 빌드 스크립트는 사용 가능한 Developer ID가 있으면 해당 인증서로 서명하고, 없으면 임시 서명을 사용합니다. 공증은 별도 단계입니다. 공개 배포 전에 외부 구성 요소의 재배포 조건을 확인하세요.
 
+## 음성 인식 실행기
+
+첫 빌드에서 `support/build_whisper.py`가 whisper.cpp v1.8.3 소스를 받아 SHA-256을 확인합니다. macOS는 Metal, Windows와 Linux는 CPU용 라이브러리를 빌드합니다. 가중치는 앱에 포함하지 않습니다. `model.bin`은 Whisper 전용이며 다른 인식 모델과 번역 모델을 따로 설치할 수 있습니다.
+
+`--model-report`에서 플랫폼별 구성 ID를 확인합니다. 예를 들어 `turbo_hy18q8`은 Whisper Large v3 Turbo Q8과 Hy-MT3 1.8B Q8을 사용합니다. 실행기 시험은 `CUETHREAD_TEST_WHISPER`에 `model.bin`이 있는 절대 경로를 지정하고 `python3 -B -m unittest tests.test_whisper`를 실행합니다.
+
 ## 모델 저장과 복구
 
-Rust 실행 파일에 포함되는 `support/catalog.json`은 파일마다 크기, SHA-256, 다운로드 주소를 지정합니다. 목록의 구성 순서와 설명은 기기 추천과 선택 화면에서 함께 씁니다. Windows와 Linux의 음성 인식 파일은 `support/portable_catalog.json`에서 가져옵니다. 여러 구성이 같은 모델을 쓰면 구성 요소 ID를 공유합니다. 사용자가 설치를 선택하면 부족한 부분만 받습니다. 임시 파일과 최종 파일은 같은 볼륨에 두며, 필요한 여유 공간은 남은 다운로드 용량에 작업 공간 64 MiB를 더한 값입니다. 파일을 검증한 후 설치 위치로 옮깁니다. 전송이 중단되면 HTTP Range로 이어받을 수 있습니다.
+Rust 실행 파일에 포함되는 `support/catalog.json`은 파일마다 크기, SHA-256, 다운로드 주소를 지정합니다. 추천용 기본 구성과 직접 선택 목록은 분리되어 있습니다. Windows와 Linux의 음성 인식 파일은 `support/portable_catalog.json`에서 가져옵니다. 여러 구성이 같은 모델을 쓰면 구성 요소 ID를 공유합니다. 사용자가 설치를 선택하면 부족한 부분만 받습니다. 임시 파일과 최종 파일은 같은 볼륨에 두며, 필요한 여유 공간은 남은 다운로드 용량에 작업 공간 64 MiB를 더한 값입니다. 파일을 검증한 후 설치 위치로 옮깁니다. 전송이 중단되면 HTTP Range로 이어받을 수 있습니다.
 
 `~/Library/Application Support/CueThread/LocalModels`에 모델 파일, 미완료 전송과 선택 상태를 저장합니다. 평가 환경을 분리하려면 `CUETHREAD_MODEL_HOME`에 절대 경로를 지정합니다. 이전 버전의 1세대 설치본은 읽기 전용으로 유지합니다.
 
@@ -22,7 +28,7 @@ Rust 실행 파일에 포함되는 `support/catalog.json`은 파일마다 크기
 
 - `--model-report`로 로컬 추천과 설치 목록을 확인합니다.
 - `--activate-installed <profile-id>`는 설치된 구성을 검증하고 성능을 측정한 뒤 활성화합니다. 모델을 내려받지 않습니다.
-- 번역 구성 ID는 `light`, `balanced`, `efficient`, `accurate`, `advanced`, `maximum`입니다. 별도 화자 검사는 `speaker`를 사용합니다.
+- 기본 추천 구성 ID는 `light`, `balanced`, `efficient`, `accurate`, `advanced`, `maximum`입니다. 별도 화자 검사는 `speaker`를 사용합니다.
 
 ## 기기별 모델 추천
 

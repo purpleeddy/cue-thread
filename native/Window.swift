@@ -69,8 +69,10 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
   private let acceptedMessages: Set<String> = [
     "ready", "start", "stop", "cancel_to_home", "toggle_system", "toggle_microphone",
     "load_older_captions", "load_newer_captions", "pause_caption_follow", "show_latest_captions",
-    "install_models", "pause_install", "resume_install", "cancel_install", "verify_models",
-    "benchmark_models", "activate_profile", "remove_profile", "analyze_device", "set_theme",
+    "install_models", "download_models", "pause_install", "resume_install", "cancel_install",
+    "verify_models", "benchmark_models", "activate_profile", "remove_profile",
+    "remove_current_profile", "clear_models", "analyze_device", "reveal_models", "set_theme",
+    "choose_model_folder", "restore_model_folder",
     "open_permissions", "open_microphone_permissions", "refresh", "retry_system",
     "retry_microphone",
     "prepare_session", "open_library", "set_bilingual", "save_vocabulary", "save_session",
@@ -212,19 +214,36 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
     if type == "ready" || type == "refresh" { updateMicrophoneAccess() }
     var request: [String: Any] = ["type": type]
     switch type {
+    case "choose_model_folder":
+      let panel = NSOpenPanel()
+      panel.canChooseFiles = false
+      panel.canChooseDirectories = true
+      panel.canCreateDirectories = true
+      panel.prompt = "선택"
+      panel.message = "선택한 위치에 CueThread Models 폴더를 만듭니다. 기존 파일은 유지됩니다."
+      guard panel.runModal() == .OK, let url = panel.url,
+        (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
+      else { return }
+      request["parent"] = url.path
     case "set_theme":
       guard let value = payload["theme"] as? String, ["dark", "light", "system"].contains(value)
       else { return }
       UserDefaults.standard.set(value, forKey: "CueThread.theme")
       applyTheme(value)
       return
-    case "install_models", "pause_install", "resume_install", "cancel_install", "verify_models",
-      "benchmark_models", "activate_profile", "remove_profile":
+    case "install_models", "download_models", "pause_install", "resume_install", "cancel_install",
+      "verify_models", "benchmark_models", "activate_profile", "remove_profile",
+      "remove_current_profile":
       guard let id = payload["id"] as? String,
         id.utf8.count <= 64,
         id.range(of: #"\A[a-z][a-z0-9_-]*\z"#, options: .regularExpression) != nil
       else { return }
       request["id"] = id
+    case "clear_models":
+      guard let token = payload["token"] as? String,
+        token.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+      else { return }
+      request["token"] = token
     case "open_session", "trash_session":
       guard let id = payload["id"] as? String, id.utf8.count <= 64 else { return }
       request["id"] = id

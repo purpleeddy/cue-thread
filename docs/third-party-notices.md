@@ -16,6 +16,8 @@
 - Windows 빌드에는 [Microsoft Edge WebView2 Evergreen 설치 도구](https://developer.microsoft.com/microsoft-edge/webview2/), [.NET Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0), [Visual C++ 재배포 파일](https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files)이 포함됩니다. 각 구성 요소에는 해당 배포자의 라이선스가 적용됩니다.
 - [pywebview](https://github.com/r0x0r/pywebview)의 Windows 폴더 선택 코드는 .NET Desktop의 공개 API를 사용하도록 수정했습니다. BSD 3-Clause 라이선스 원문은 배포 폴더의 `resources/runtime/Lib/site-packages/pywebview-6.2.1.dist-info/licenses/LICENSE`에 있습니다.
 
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) v1.8.3을 음성 인식에 사용합니다. 라이선스 원문은 macOS 앱의 `Contents/Resources/RuntimeLicenses/whisper.cpp.txt`와 다른 플랫폼의 `resources/licenses/whisper.cpp.txt`에 포함합니다. [Whisper 가중치](https://huggingface.co/ggerganov/whisper.cpp)는 모델을 선택할 때 따로 받습니다.
+
 ## 회의 영상
 
 README의 GIF와 MP4는 LWyatt (WMF)의 [February 2023 Wikimedia Enterprise API community conversation meeting](https://commons.wikimedia.org/wiki/File:February_2023_Wikimedia_Enterprise_API_community_conversation_meeting.webm)을 발췌해 제작했습니다. 원본과 두 편집본에는 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)이 적용됩니다.

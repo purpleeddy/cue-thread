@@ -346,3 +346,15 @@ fn only_bilingual_asr_overrides_the_inherited_language() {
         assert_eq!(setting, expected);
     }
 }
+
+#[test]
+fn windowed_asr_buffers_previews_but_must_flush_every_sample() {
+    let mut response =
+        json!({"text":"", "is_final":false, "pending_samples":24000,"windowed":true});
+    assert!(parse_stream_result(&response, false).is_ok());
+    response["pending_samples"] = json!(64000);
+    assert!(parse_stream_result(&response, false).is_err());
+    response["pending_samples"] = json!(1);
+    response["is_final"] = json!(true);
+    assert!(parse_stream_result(&response, true).is_err());
+}

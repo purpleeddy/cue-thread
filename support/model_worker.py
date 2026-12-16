@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import ctypes
 import http.client
 import importlib.metadata
 import ipaddress
@@ -1093,7 +1094,67 @@ class PortableQwenRecognizer(QwenRecognizer):
             "is_final": finish,
             "decoded_chunks": int(decode),
             "pending_samples": pending,
+            "windowed": True,
         }
+
+
+def whisper_library():
+    # Never resolve executable code relative to user-selected model directories.
+    suffix = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
+    library = ctypes.CDLL(str(Path(sys.prefix) / ("ct_whisper" + suffix)))
+    library.ct_load.argtypes = [ctypes.c_char_p]
+    library.ct_load.restype = ctypes.c_void_p
+    library.ct_decode.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_int,
+    ]
+    library.ct_decode.restype = ctypes.c_int
+    library.ct_free.argtypes = [ctypes.c_void_p]
+    library.ct_free.restype = None
+    return library
+
+
+class WhisperRecognizer(PortableQwenRecognizer):
+    """Share the bounded preview and flush protocol, with one stateless decode per window."""
+
+    def __init__(self, model: Path):
+        if not model.is_absolute() or not model.is_file():
+            raise ValueError("Expected a local Whisper checkpoint")
+        import numpy as np
+
+        self.np = np
+        self.streams = {}
+        self.library = whisper_library()
+        self.session = self.library.ct_load(str(model).encode("utf-8"))
+        if not self.session:
+            raise RuntimeError("Cannot load Whisper checkpoint")
+
+    def transcribe(self, audio):
+        samples = self.np.ascontiguousarray(audio, dtype=self.np.float32)
+        output = ctypes.create_string_buffer(16001)
+        language = b"auto" if recognition_language() is None else b"en"
+        if self.library.ct_decode(
+            self.session, samples.ctypes.data, len(samples), language, output, len(output)
+        ):
+            raise RuntimeError("Whisper decode failed")
+        return output.value.decode("utf-8").strip()
+
+    def close(self):
+        if self.session:
+            self.library.ct_free(self.session)
+        super().close()
+
+
+def recognizer_for(release, evaluation_model):
+    model = (evaluation_model or release / "qwen") / "model.bin"
+    if model.is_file():
+        return WhisperRecognizer(model)
+    recognizer = QwenRecognizer if sys.platform == "darwin" else PortableQwenRecognizer
+    return recognizer(release, evaluation_model)
 
 
 def handle_request(adapter: HyTranslator | QwenRecognizer, mode: str, request: dict) -> dict:
@@ -1117,7 +1178,7 @@ def handle_request(adapter: HyTranslator | QwenRecognizer, mode: str, request: d
     return result
 
 
-def probe(release, server=None):
+def probe(release, server=None, evaluation_model=None):
     result = {"hy": False, "qwen": False}
     binary = server or default_server(release)
     if binary.is_file() and os.access(binary, os.X_OK):
@@ -1139,7 +1200,11 @@ def probe(release, server=None):
         except (OSError, subprocess.TimeoutExpired):
             pass
     try:
-        if sys.platform != "darwin":
+        if ((evaluation_model or release / "qwen") / "model.bin").is_file():
+            import numpy as np
+
+            result["qwen"] = callable(whisper_library().ct_decode) and np.dtype("float32").itemsize == 4
+        elif sys.platform != "darwin":
             import torch
             from qwen_asr import Qwen3ASRModel
 
@@ -1158,7 +1223,7 @@ def probe(release, server=None):
                 callable(getattr(Session, name, None))
                 for name in ("init_streaming", "feed_audio", "finish_streaming")
             )
-    except (ImportError, OSError, RuntimeError, importlib.metadata.PackageNotFoundError):
+    except (AttributeError, ImportError, OSError, RuntimeError, importlib.metadata.PackageNotFoundError):
         pass
     return result
 
@@ -1191,15 +1256,14 @@ def main():
         contextlib.redirect_stderr(null),
     ):
         if args.mode == "probe":
-            emit(probe(args.release, args.server))
+            emit(probe(args.release, args.server, args.eval_qwen_model))
             return
         adapter = None
         try:
-            recognizer = QwenRecognizer if sys.platform == "darwin" else PortableQwenRecognizer
             adapter = (
                 HyTranslator(args.release, args.eval_hy_model, args.server)
                 if args.mode == "hy"
-                else recognizer(args.release, args.eval_qwen_model)
+                else recognizer_for(args.release, args.eval_qwen_model)
             )
             emit({"ready": True})
             while True:

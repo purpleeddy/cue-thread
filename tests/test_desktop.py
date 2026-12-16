@@ -83,6 +83,15 @@ class DesktopTests(unittest.TestCase):
             api.post({**payload, "path": "/ignored"})
             self.assertEqual(self.messages.pop(), {"op": "ui", "data": payload})
 
+    def test_clear_models_requires_preview_token(self):
+        api = desktop.Bridge(self.send)
+        for token in (None, "", "a" * 65, "../", "x" * 64):
+            api.post({"type": "clear_models", "token": token})
+        self.assertEqual(self.messages, [])
+        payload = {"type": "clear_models", "token": "a" * 64}
+        api.post({**payload, "path": "/ignored"})
+        self.assertEqual(self.messages, [{"op": "ui", "data": payload}])
+
     def test_model_actions_accept_all_portable_profiles(self):
         catalog = json.loads((Path(desktop.__file__).parent / "catalog.json").read_bytes())
         api = desktop.Bridge(self.send)

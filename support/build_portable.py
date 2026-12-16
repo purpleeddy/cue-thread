@@ -138,6 +138,7 @@ def main():
             shutil.copytree(next(py.glob("cpython-3.12.*-windows-*")), runtime)
             bundle(base)
         configure(res, source, windows)
+        run(sys.executable, SUPPORT / "build_whisper.py", res)
         interpreter = runtime / ("python.exe" if windows else "bin/python3")
         packages = runtime / ("Lib" if windows else "lib/python3.12") / "site-packages"
         pip = ["uv", "pip", "install", "--python", interpreter, "--target", packages]

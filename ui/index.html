@@ -248,7 +248,31 @@
     <div class="dialog-heading"><h2 id="models-heading" tabindex="-1" autofocus>모델 선택</h2><button id="close-models" class="icon-button" type="button" aria-label="모델 선택 닫기"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
     <section class="settings-section models-section" aria-label="음성 인식과 번역">
       <div class="section-heading"><span id="setup-device" class="setup-device"></span><button id="analyze-device" class="text-button" type="button">기기 다시 분석</button></div>
+      <div id="model-modes" role="group" aria-label="모델 선택 방식" hidden>
+        <button id="model-presets" type="button" aria-pressed="true">추천 구성</button>
+        <button id="model-custom" type="button" aria-pressed="false">직접 선택</button>
+        <button id="model-installed" type="button" aria-pressed="false">설치됨</button>
+      </div>
+      <div id="model-customize" hidden>
+        <label>음성 인식<select id="model-asr"></select></label>
+        <label>한국어 번역<select id="model-mt" aria-describedby="model-pair"></select></label>
+        <p id="model-pair" role="status"></p>
+        <div class="custom-result" aria-live="polite">
+          <div><strong id="custom-name"></strong><span id="custom-fit" class="model-fit"></span></div>
+          <p id="custom-reason"></p>
+        </div>
+      </div>
       <div id="setup-models"></div>
+      <div id="model-library" hidden>
+        <div class="section-heading"><h3 id="installed-total"></h3><button class="text-button" id="reveal-models" type="button">모델 폴더 보기 ↗</button></div>
+        <p id="installed-note"></p>
+        <div id="installed-heading" class="installed-grid" aria-hidden="true"><span>설치된 구성</span><span>인식 속도</span><span>최종 지연</span></div>
+        <div id="installed-profiles"></div>
+        <p id="installed-message" role="status"></p>
+        <button id="browse-models" class="text-button" type="button" hidden>추천 구성 보기</button>
+        <button id="clear-models" class="text-button remove-model" type="button" hidden>다운로드한 모델 모두 삭제</button>
+        <p id="clear-reason" class="model-message"></p>
+      </div>
       <details id="model-details">
         <summary>모델 상세 정보 및 관리</summary>
         <p id="device-info" class="model-message"></p>
@@ -281,7 +305,7 @@
         <button class="text-button" id="add-term" type="button">＋ 용어 추가</button>
         <div id="term-asr">
           <label><input type="checkbox" id="use-asr-terms">영어 음성 인식에도 사용</label>
-          <p>낯선 이름을 알아듣는 데 도움이 됩니다. 비슷한 소리가 등록한 용어로 잘못 인식될 수 있어요.</p>
+          <p id="asr-terms-help">낯선 이름을 알아듣는 데 도움이 됩니다. 비슷한 소리가 등록한 용어로 잘못 인식될 수 있어요.</p>
         </div>
         <div class="term-actions"><button type="button" class="text-button" id="undo-terms">되돌리기</button><button type="button" class="library-secondary" id="save-terms">저장</button></div>
       </fieldset>
@@ -303,6 +327,17 @@
       </select>
     </section>
 
+    <section class="setting-row settings-section" id="model-location">
+      <div>
+        <h3>모델 저장 위치</h3>
+        <p id="model-folder"></p>
+        <p id="folder-status" role="status"></p>
+      </div>
+      <div>
+        <button class="text-button" id="choose-model-folder" type="button">폴더 변경</button>
+        <button class="text-button" id="restore-model-folder" type="button" hidden>기본 위치 복원</button>
+      </div>
+    </section>
     <section class="settings-section permissions-section" aria-labelledby="permissions-title">
       <div class="section-heading"><h3 id="permissions-title">오디오 권한</h3><button id="refresh-status" class="text-button" type="button" data-testid="refresh-status">권한 다시 확인</button></div>
       <div class="setting-row"><div><h3>시스템 소리 <span class="access-state" id="system-access"></span></h3><p id="system-access-help">영상과 회의에서 재생되는 영어를 번역합니다.</p></div><button id="open-permissions" class="text-button" type="button" data-testid="open-permissions">시스템 설정 <span aria-hidden="true">↗</span></button></div>
@@ -313,9 +348,10 @@
       <span id="settings-intro">음성 인식과 번역은 이 기기에서 처리합니다.<br>음성과 자막은 외부로 보내지 않습니다.</span>
     </div>
   </dialog>
-  <dialog id="remove-dialog" class="settings-dialog discard-dialog" aria-labelledby="remove-title">
+  <dialog id="remove-dialog" class="settings-dialog discard-dialog" aria-labelledby="remove-title" aria-describedby="remove-impact">
     <h2 id="remove-title">모델을 삭제할까요?</h2>
-    <p>저장된 번역 기록은 유지됩니다. 다시 사용하려면 다운로드해야 합니다.</p>
+    <p id="remove-impact"></p>
+    <p>번역 기록과 녹음은 유지됩니다. 삭제한 파일은 다시 받을 수 있습니다.</p>
     <form method="dialog" class="dialog-footer">
       <button class="text-button" value="cancel" autofocus>취소</button>
       <button class="text-button" value="remove" id="confirm-remove">모델 삭제</button>
@@ -346,6 +382,7 @@
       <div class="setup-message" role="status"></div>
       <div class="setup-actions">
         <button class="install-button" type="button"></button>
+        <button class="download-only" type="button" hidden>다운로드만</button>
         <button class="text-button setup-cancel" type="button" hidden>설치 취소</button>
       </div>
       <button class="text-button model-other" type="button" hidden>다른 모델 보기</button>

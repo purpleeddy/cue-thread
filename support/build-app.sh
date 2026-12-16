@@ -14,6 +14,7 @@ for input in support/{package_runtime.py,build-server.sh,runtime-main.c,model-re
         break
     fi
 done
+python3 -B support/build_whisper.py "$runtime" >&2
 cargo build --release --locked "$@"
 bin="${CARGO_TARGET_DIR:-target}/release/cue-thread"
 app="${CUETHREAD_APP_OUTPUT:-dist/CueThread.app}"

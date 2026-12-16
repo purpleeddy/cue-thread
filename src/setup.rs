@@ -21,13 +21,37 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod location;
+mod transfer;
+
 const SAMPLE: &[u8] = include_bytes!("../support/sample.pcm");
 const PAUSE: u64 = 1;
 const CANCEL: u64 = 2;
 type Result<T> = std::result::Result<T, String>;
 
+// Hold the same lock across the transfer, runtime check and selection commit.
+// The installer subprocess has a separate, shorter lock around component writes.
+fn lock_operation(root: &Path) -> Result<fs::File> {
+    let path = root.join(".operation.lock");
+    if root.is_symlink() || path.is_symlink() {
+        return Err("모델 보관 위치를 확인하세요.".into());
+    }
+    crate::storage::private_dir()
+        .recursive(true)
+        .create(root)
+        .map_err(|_| "모델 폴더를 만들 수 없습니다.")?;
+    let file = crate::storage::private_file_options()
+        .write(true)
+        .create(true)
+        .open(path)
+        .map_err(|_| "모델 폴더의 쓰기 권한을 확인하세요.")?;
+    file.try_lock()
+        .map_err(|_| "다른 모델 작업이 진행 중입니다. 잠시 후 다시 시도하세요.")?;
+    Ok(file)
+}
+
 // Bump when pacing, inference settings or latency thresholds change.
-const BENCHMARK_REVISION: u32 = 1;
+const BENCHMARK_REVISION: u32 = 2;
 
 // This local cache key never substitutes for SHA-256 file verification.
 fn measurement_key(catalog: &Value, id: &str, sample: &[u8], revision: u32) -> Option<String> {
@@ -38,6 +62,7 @@ fn measurement_key(catalog: &Value, id: &str, sample: &[u8], revision: u32) -> O
     let mut hash = DefaultHasher::new();
     (
         revision,
+        env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
         sample,
@@ -80,8 +105,12 @@ pub struct Manager {
     signal: Arc<AtomicU64>,
     pub busy: bool,
     current: String,
+    transfer: transfer::State,
 }
 impl Manager {
+    pub fn scanning(&self) -> bool {
+        self.busy && self.current.is_empty()
+    }
     pub fn interrupt(&self, id: &str, cancel: bool) {
         if self.busy && self.current == id {
             self.signal
@@ -116,12 +145,36 @@ impl Manager {
             };
 
             let mut ready = (false, false);
-            let result = models::model_root()
-                .and_then(|root| task.run(&root, action, Some((&mut models, &mut ready))));
+            let result = if action == "move" {
+                let change = location::change(&id, &task.signal);
+                models.refresh_root();
+                models::model_root().and_then(|root| {
+                    let scan = Task { id:"", ..task };
+                    let mut details = scan.run(&root, "scan",Some((&mut models, &mut ready)))?;
+                    details["job"]=match change {
+                        Ok(())=>json!({"stage":"done","action":"move","message":"저장 위치를 확인했습니다. 기존 파일은 유지됩니다."}),
+                        Err(message)=>json!({"stage":"error","action":"move","message":message}),
+                    };
+                    Ok(details)
+                })
+            } else {
+                models.refresh_root();
+                models::model_root()
+                    .and_then(|root| task.run(&root, action, Some((&mut models, &mut ready))))
+            };
             let _ = events.send(Event::SetupFinished(result, ready));
         }));
     }
 }
+fn pending_action(saved: &Value) -> &'static str {
+    if saved["action"] == "download" {
+        "download"
+    } else {
+        // Older pending files predate download-only mode.
+        "install"
+    }
+}
+
 struct Task<'a> {
     signal: Arc<AtomicU64>,
     events: &'a Sender<Event>,
@@ -129,17 +182,23 @@ struct Task<'a> {
 }
 impl Task<'_> {
     fn progress(&self, mut job: Value) {
-        job["id"] = json!(self.id);
+        job["id"] = if job["action"] == "clear" {
+            json!("")
+        } else {
+            json!(self.id)
+        };
         let _ = self.events.send(Event::InstallUpdate(job));
     }
-    fn script(&self, root: &Path, action: &str, state: &Value) -> Result<Value> {
+    fn script(&self, root: &Path, action: &str) -> Result<Value> {
         store::run(
             root,
             action,
             self.id,
-            state,
             || self.signal.load(Ordering::Acquire) != 0,
-            |job| self.progress(job),
+            |mut job| {
+                job["action"] = json!(action);
+                self.progress(job)
+            },
         )
     }
 
@@ -148,16 +207,20 @@ impl Task<'_> {
             "activate" | "benchmark" => "verify",
             other => other,
         };
-        let scan = self.script(root, command, state)?;
+        let mut scan = self.script(root, command)?;
         let mut job = json!({"id":self.id,"stage":"ready","message":"파일 검증이 완료되었습니다."});
         match action {
-            "remove" | "cancel" => {
+            "remove" | "remove_current" | "clear" | "cancel" => {
                 job = json!({"stage":"idle"});
+            }
+            "download" => {
+                job["message"] = json!("모델 다운로드와 파일 확인을 마쳤습니다.");
             }
             "scan" => {
                 job = json!({"stage":"idle"});
-                if let Some(id) = read_json(&root.join("pending.json"))["id"].as_str() {
-                    job = json!({"id":id,"stage":"paused","message":"중단된 설치를 이어받을 수 있습니다."});
+                let pending = read_json(&root.join("pending.json"));
+                if let Some(id) = pending["id"].as_str() {
+                    job = json!({"id":id,"action":pending_action(&pending),"stage":"paused","message":"중단된 설치를 이어받을 수 있습니다."});
                 }
             }
             "install" | "activate" | "benchmark" => {
@@ -180,12 +243,14 @@ impl Task<'_> {
                         return Err("작업 중단".into());
                     }
                     let slow = stats["slow"] == true;
-                    let before = active_id(&scan, state);
+                    let before = active_id(&scan, state).to_owned();
                     let keep =
                         slow && !before.is_empty() && before != self.id && action == "install";
                     if action != "benchmark" && !keep {
                         if before != self.id && !before.is_empty() {
                             state["previous"] = json!({"id":before});
+                        } else if state["previous"]["id"] == self.id {
+                            state["previous"] = Value::Null;
                         }
                         state["active"] = json!({"id":self.id});
                     }
@@ -194,6 +259,10 @@ impl Task<'_> {
                         &root.join("selection.json"),
                         state.to_string().as_bytes(),
                     )?;
+                    if action != "benchmark" && !keep && before != self.id {
+                        // Refresh removal previews with the new active and previous profiles.
+                        scan = self.script(root, "scan")?;
+                    }
                     let note = if keep {
                         "자막이 밀릴 수 있어 기존 구성을 유지했습니다."
                     } else if slow {
@@ -231,6 +300,9 @@ impl Task<'_> {
         if action != "scan" && !crate::catalog::allows(action, self.id) {
             return Err("등록되지 않은 모델입니다.".into());
         }
+        let _operation = (action != "scan")
+            .then(|| lock_operation(root))
+            .transpose()?;
         let mut state = selection(root);
         if !state.is_object() {
             state = json!({});
@@ -239,29 +311,56 @@ impl Task<'_> {
         bind_measurements(&mut state, &device);
         retain_current_measurements(&mut state, catalog()?);
         let pending = root.join("pending.json");
-        if action == "install" {
-            fs::create_dir_all(root).map_err(|_| "모델 폴더를 만들 수 없습니다.")?;
-            models::atomic_write(&pending, json!({"id":self.id}).to_string().as_bytes())?;
+        let action = if action == "resume" {
+            let saved = read_json(&pending);
+            if saved["id"] != self.id {
+                return Err("이어받을 모델을 다시 확인하세요.".into());
+            }
+            pending_action(&saved)
+        } else {
+            action
+        };
+        let transfer = matches!(action, "install" | "download");
+        if transfer {
+            if pending.exists() && read_json(&pending)["id"] != self.id {
+                return Err("기존 다운로드를 마치거나 취소하세요.".into());
+            }
+            models::atomic_write(
+                &pending,
+                json!({"id":self.id,"action":action}).to_string().as_bytes(),
+            )?;
         }
         let result = self.execute(root, action, &mut state);
         let (scan, mut job) = match (result, self.signal.load(Ordering::Acquire)) {
             (Ok(done), _) => done,
-            (Err(_), CANCEL) if action == "install" => (
-                self.script(root, "cancel", &state)?,
-                json!({"stage":"idle"}),
-            ),
-            (Err(_), PAUSE) if action == "install" => (
-                self.script(root, "scan", &state)?,
+            (Err(_), CANCEL) if transfer => (self.script(root, "cancel")?, json!({"stage":"idle"})),
+            (Err(_), PAUSE) if transfer => (
+                self.script(root, "scan")?,
                 json!({"id":self.id,"stage":"paused","message":"다운로드를 일시 정지했습니다."}),
             ),
             (Err(e), _) if action != "scan" => (
-                self.script(root, "scan", &state)?,
+                self.script(root, "scan")?,
                 json!({"stage":"error","id":self.id,"message":e,"action":action}),
             ),
             (Err(e), _) => return Err(e),
         };
-        if matches!(action, "install" | "cancel" | "activate")
-            && read_json(&pending)["id"] == self.id
+        if matches!(action, "remove" | "remove_current" | "clear" | "download") {
+            // The installer owns deselection and download-only repair under its lock.
+            let saved = selection(root);
+            for key in ["active", "previous"] {
+                state[key] = saved[key].clone();
+            }
+        }
+        if action == "clear" {
+            job["id"] = json!("");
+        }
+        if transfer || action == "clear" {
+            job["action"] = json!(action);
+        }
+        if matches!(
+            action,
+            "install" | "download" | "cancel" | "activate" | "remove" | "remove_current"
+        ) && read_json(&pending)["id"] == self.id
             && job["stage"] != "paused"
             && (job["stage"] != "error" || scan["paths"][self.id].is_object())
         {
@@ -303,6 +402,21 @@ impl Task<'_> {
             p["final_ms"] = measured["final_ms"].clone();
             p["first_ms"] = measured["first_ms"].clone();
         }
+        let mut stored = std::collections::HashSet::new();
+        let mut unique_bytes = 0;
+        for p in &mut list {
+            for (field, size, installed) in [
+                ("qwen", "asr_bytes", "asr_installed"),
+                ("hy", "mt_bytes", "mt_installed"),
+            ] {
+                let key = p[field].as_str().ok_or("모델 구성 오류")?;
+                let bytes = crate::catalog::component_bytes(key).ok_or("모델 크기 오류")?;
+                if p[installed] == true && stored.insert(key.to_owned()) {
+                    unique_bytes += bytes;
+                }
+                p[size] = json!(bytes);
+            }
+        }
         Device::annotate_related_profiles(&mut list);
         if job["stage"] == "paused" {
             let item = if job["id"] == "speaker" {
@@ -342,8 +456,13 @@ impl Task<'_> {
             }
         }
         Ok(
-            json!({"tiers":device.display_tiers(&recommended, active),"profiles":list,"speaker_profile":scan["speaker"],"speaker":scan["speaker"]["installed"],
+            json!({"custom_folder":root.join(".cuethread-store").is_file(),
+                "model_folder":if root.join(".cuethread-store").is_file() {root.parent().and_then(Path::file_name).and_then(|s|s.to_str()).unwrap_or("사용자 지정")}else{"기본 위치"},
+                "unique_bytes":unique_bytes,"tiers":device.display_tiers(&recommended, active),"profiles":list,"speaker_profile":scan["speaker"],"speaker":scan["speaker"]["installed"],
             "active":active,"previous":crate::inventory::selected_id(&state,"previous"),"recommended":recommended,"reason":reason,
+            "clear_bytes":scan["clear_bytes"],"clear_profiles":scan["clear_profiles"],
+            "clear_token":scan["clear_token"],"clear_reason":scan["clear_reason"],
+            "model_folder_available":root.is_dir() && !root.is_symlink(),
             "free_bytes":scan["free_bytes"],"device":device.summary(),"job":job}),
         )
     }
@@ -397,6 +516,9 @@ fn benchmark(models: &mut Models) -> Result<Value> {
         let last = i * 8000 + chunk.len() == pcm.len();
         let update = models.stream_append(chunk, last)?;
         compute += tick.elapsed();
+        if last && (!update.is_final || update.text.trim().is_empty()) {
+            return Err("최종 음성 인식 결과가 없습니다. 모델을 재검사하세요.".into());
+        }
         if !update.text.trim().is_empty() {
             english.get_or_insert(start.elapsed().as_millis());
             text = update.text;
@@ -486,6 +608,34 @@ mod tests {
         assert!(data.iter().any(|s| s.unsigned_abs() > 1000));
     }
     #[test]
+    fn competing_operations_leave_pending_selection_untouched() {
+        let root = std::env::temp_dir().join(format!("ct-model-lock-{}", std::process::id()));
+        let guard = lock_operation(&root).unwrap();
+        let pending = root.join("pending.json");
+        fs::write(&pending, br#"{"id":"light","action":"download"}"#).unwrap();
+        let (tx, _) = mpsc::channel();
+        let task = Task {
+            events: &tx,
+            id: "balanced",
+            signal: Arc::default(),
+        };
+        for action in ["install", "download", "activate", "benchmark", "remove"] {
+            assert!(
+                task.run(&root, action, None)
+                    .unwrap_err()
+                    .contains("다른 모델 작업")
+            );
+        }
+        assert_eq!(
+            read_json(&pending),
+            json!({"id":"light","action":"download"})
+        );
+        drop(guard);
+        drop(lock_operation(&root).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn unknown_install_cannot_overwrite_pending_selection() {
         let root = std::env::temp_dir().join(format!("ct-unknown-install-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
@@ -517,7 +667,7 @@ mod tests {
             id: "light",
             signal: Arc::default(),
         };
-        let scan = task.script(&root, "scan", &Value::Null).unwrap();
+        let scan = task.script(&root, "scan").unwrap();
         assert!(scan["paths"].as_object().unwrap().is_empty());
         assert!(!root.exists());
         let catalog = catalog().unwrap();
@@ -528,7 +678,16 @@ mod tests {
         models::atomic_write(&root.join("pending.json"), br#"{"id":"light"}"#).unwrap();
         let (_, job) = task.execute(&root, "scan", &mut Value::Null).unwrap();
         assert_eq!(job["stage"], "paused");
-        task.script(&root, "cancel", &Value::Null).unwrap();
+        assert_eq!(job["action"], "install");
+        models::atomic_write(
+            &root.join("pending.json"),
+            br#"{"id":"light","action":"download"}"#,
+        )
+        .unwrap();
+        let (_, job) = task.execute(&root, "scan", &mut Value::Null).unwrap();
+        assert_eq!(job["stage"], "paused");
+        assert_eq!(job["action"], "download");
+        task.script(&root, "cancel").unwrap();
         assert!(!partial.exists());
         fs::remove_dir_all(root).unwrap();
     }

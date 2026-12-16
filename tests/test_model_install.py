@@ -65,6 +65,43 @@ class OfflineInstaller(unittest.TestCase):
     def store(self):
         return installer.Store(self.root, copy.deepcopy(self.catalog))
 
+    def test_background_transfer_never_publishes_or_changes_selection(self):
+        store = self.store()
+        store.install("accurate")
+        installer.atomic_json(self.root / "selection.json", {"active": {"id": "accurate"}})
+        self.requests.clear()
+        store.run("stage", "turbo_hy18q8", [])
+        self.assertFalse(store.status("turbo_hy18q8")["installed"])
+        self.assertEqual(store.status("turbo_hy18q8")["download_bytes"], 0)
+        self.assertEqual(len(self.requests), 1)
+        store.run("download", "turbo_hy18q8", [])
+        self.assertEqual(len(self.requests), 1)
+        self.assertTrue(store.status("turbo_hy18q8")["installed"])
+        self.assertEqual(store.selection()["active"]["id"], "accurate")
+
+    def test_verified_copy_is_repeatable_and_does_not_copy_private_files(self):
+        src = self.store()
+        src.install("accurate")
+        src.install("turbo_hy18q8")
+        src.install("speaker")
+        (self.root / "private.txt").write_text("private")
+        dest = self.root.parent / "한글 테스트"
+        dest.mkdir()
+        (dest / ".cuethread-store").touch()
+        target = installer.Store(dest, self.catalog)
+        self.requests.clear()
+        target.import_files(src)
+        target.import_files(src)
+        self.assertFalse((dest / "private.txt").exists())
+        self.assertEqual(self.requests, [])
+        for ident in ("accurate", "turbo_hy18q8", "speaker"):
+            self.assertTrue(src.status(ident)["installed"])
+            self.assertTrue(target.status(ident)["installed"])
+        (dest / "components/turbo/turbo.bin").write_bytes(b"xxxxx")
+        with self.assertRaises(ValueError):
+            target.import_files(src)
+        self.assertTrue(src.status("turbo_hy18q8")["installed"])
+
     def test_cli_isolated_scan(self):
         result = subprocess.run(
             [
@@ -85,9 +122,80 @@ class OfflineInstaller(unittest.TestCase):
         scan = json.loads(result.stdout)
         self.assertFalse(list(self.root.iterdir()))
         self.assertEqual(scan["paths"], {})
-        self.assertEqual(len(scan["profiles"]), 6)
+        self.assertEqual(len(scan["profiles"]), 30)
         self.assertFalse(scan["speaker"]["installed"])
         self.assertEqual(scan["profiles"][0]["download_bytes"], 1_010_771_234 + 1_348_432_160)
+
+    def test_catalog_pins_and_combinations(self):
+        profiles = CATALOG["profiles"]
+        self.assertEqual(
+            [p["id"] for p in profiles[:6]],
+            ["light", "balanced", "efficient", "accurate", "advanced", "maximum"],
+        )
+        for p in profiles[6:]:
+            self.assertEqual(p["id"], f"{p['qwen']}_{p['hy']}")
+        self.assertCountEqual(
+            [(p["qwen"], p["hy"]) for p in profiles],
+            [
+                (a, t)
+                for a in ("qwen06", "qwen17", "qwen06lite", "qwen17lite", "turbo", "wsmall")
+                for t in ("hy18q4", "hy18q8", "hy7iq2", "hy7q4", "hy7q8")
+            ],
+        )
+        for key, size, filename in (
+            ("turbo", 874_188_075, "ggml-large-v3-turbo-q8_0.bin"),
+            ("wsmall", 190_085_487, "ggml-small-q5_1.bin"),
+            ("hy7iq2", 3_868_365_664, "Hy-MT3-7B-IQ2.gguf"),
+            ("qwen06lite", 712_778_752, "model.safetensors"),
+            ("qwen17lite", 1_607_630_579, "model.safetensors"),
+        ):
+            files = CATALOG["components"][key]["files"]
+            self.assertEqual(sum(f["size"] for f in files), size)
+            weight = max(files, key=lambda f: f["size"])
+            self.assertTrue(weight["url"].endswith(f"/{filename}?download=true"))
+            self.assertEqual(weight["path"], "model.bin" if filename.endswith(".bin") else filename)
+            for f in files:
+                self.assertRegex(f["url"], r"/resolve/[a-f0-9]{40}/")
+
+    def test_new_pairs_reuse_downloads_and_keep_shared_files(self):
+        store = self.store()
+        store.install("turbo_hy7iq2")
+        self.assertTrue(store.status("turbo_hy18q4")["asr_installed"])
+        self.assertFalse(store.status("turbo_hy18q4")["mt_installed"])
+        self.assertTrue(store.status("wsmall_hy7iq2")["mt_installed"])
+        self.assertFalse(store.status("wsmall_hy7iq2")["asr_installed"])
+        store.install("wsmall_hy7iq2")
+        store.install("turbo_hy18q4")
+        self.assertEqual(len(self.requests), 4)
+        with self.assertRaises(ValueError):
+            store.run("remove", "turbo_hy7iq2", [])
+        store.run("remove", "wsmall_hy7iq2", [])
+        store.run("verify", "turbo_hy7iq2", [])
+        store.run("verify", "turbo_hy18q4", [])
+
+    def test_pre_receipt_7b_installation_survives_shared_removal(self):
+        for old, new in (("advanced", "turbo_hy7q4"), ("maximum", "wsmall_hy7q8")):
+            with self.subTest(old=old):
+                store = self.store()
+                store.install(old)
+                store.receipt(old).unlink()
+                store.install("accurate")
+                store.run("remove", "accurate", [])
+                self.assertFalse(store.receipt(old).exists())
+                store.run("verify", old, [])
+                store.install(new)
+                store.run("remove", new, [])
+                store.run("verify", old, [])
+                store.run("remove", old, [])
+
+    def test_new_implicit_7b_pair_does_not_claim_shared_files(self):
+        store = self.store()
+        store.install("accurate")
+        store.install("turbo_hy7q4")
+        self.assertTrue(store.status("advanced")["installed"])
+        store.run("remove", "turbo_hy7q4", [])
+        self.assertFalse((self.root / "components/hy7q4").exists())
+        store.run("verify", "accurate", [])
 
     def test_unknown_or_ambiguous_profile_never_starts_a_transfer(self):
         with self.assertRaises(ValueError):
@@ -290,6 +398,154 @@ class OfflineInstaller(unittest.TestCase):
         self.assertEqual(original.read_bytes(), b"x" * entry["size"])
         self.assertIn("components/qwen17", store.scan()["paths"]["accurate"]["qwen"])
 
+    def test_clear_breaks_shared_pair_cycle_without_touching_other_data(self):
+        store = self.store()
+        for ident in ("light", "accurate", "speaker"):
+            store.install(ident)
+        selection = self.root / "selection.json"
+        selection.write_text('{"active":{"id":"balanced"},"previous":{"id":"efficient"}}')
+        partial = self.root / "partial/hy7q4/hy7q4.bin"
+        partial.parent.mkdir(parents=True)
+        partial.write_bytes(b"hy")
+        extra = self.root / "components/custom"
+        extra.mkdir()
+        (extra / "notes.txt").write_text("keep")
+        scan = store.scan()
+        self.assertFalse(any(p["removable"] for p in scan["profiles"]))
+        self.assertCountEqual(scan["clear_profiles"], ["light", "balanced", "efficient", "accurate"])
+        self.assertEqual(scan["clear_bytes"], len(b"qwen06qwen17hy18q4hy18q8"))
+        store.run("clear", scan["clear_token"], [])
+        self.assertEqual(json.loads(selection.read_bytes()), {"active": False})
+        self.assertEqual(set(store.scan()["paths"]), {"speaker"})
+        self.assertEqual(store.scan()["clear_bytes"], 0)
+        self.assertEqual(partial.read_bytes(), b"hy")
+        self.assertEqual((extra / "notes.txt").read_text(), "keep")
+        self.assertFalse(store.receipt("light").exists())
+        self.assertFalse(store.receipt("accurate").exists())
+
+    def test_clear_finds_a_detached_recognizer(self):
+        store = self.store()
+        store.install("light")
+        store.install("advanced")
+        store.run("remove", "advanced", [])
+        store.run("remove", "light", [])
+        scan = store.scan()
+        self.assertEqual(scan["clear_profiles"], [])
+        self.assertEqual(scan["clear_bytes"], len(b"qwen17"))
+        store.run("clear", scan["clear_token"], [])
+        self.assertFalse((self.root / "components/qwen17").exists())
+
+    def test_clear_requires_fresh_confirmation_and_rechecks_content(self):
+        store = self.store()
+        store.install("light")
+        stale = store.scan()["clear_token"]
+        store.install("accurate")
+        for token in ("", stale):
+            with self.assertRaises(ValueError):
+                store.run("clear", token, [])
+        selection = self.root / "selection.json"
+        stale = store.scan()["clear_token"]
+        selection.write_text('{"active":{"id":"accurate"}}')
+        with self.assertRaises(ValueError):
+            store.run("clear", stale, [])
+        foreign = self.root / "components/qwen17/qwen17.bin"
+        foreign.write_bytes(b"custom")
+        with self.assertRaisesRegex(ValueError, "무결성"):
+            store.run("clear", store.scan()["clear_token"], [])
+        self.assertEqual(json.loads(selection.read_bytes()), {"active": {"id": "accurate"}})
+        self.assertEqual(foreign.read_bytes(), b"custom")
+        self.assertTrue(store.status("light")["installed"])
+        self.assertTrue(store.status("accurate")["installed"])
+
+    def test_clear_is_blocked_by_repair_backup_or_unrecognized_contents(self):
+        store = self.store()
+        store.install("light")
+        for path in ("components/.qwen06.previous", "components/hy18q4/notes"):
+            other = self.root / path
+            other.mkdir()
+            scan = store.scan()
+            self.assertEqual(scan["clear_bytes"], 0)
+            self.assertTrue(scan["clear_reason"])
+            self.assertEqual(scan["clear_token"], "")
+            other.rmdir()
+
+    def test_first_download_only_leaves_selection_empty(self):
+        store = self.store()
+        store.run("download", "accurate", [])
+        self.assertFalse((self.root / "selection.json").exists())
+        self.assertIn("accurate", store.scan()["paths"])
+        self.assertEqual(store.selected(store.selection(), store.scan()["paths"]), "")
+
+    def test_download_only_and_removing_previous_preserve_current(self):
+        store = self.store()
+        store.install("light")
+        selection = self.root / "selection.json"
+        state = {"active": {"id": "light"}, "previous": {"id": "balanced"}}
+        selection.write_text(json.dumps(state))
+        store.run("download", "balanced", [])
+        self.assertEqual(json.loads(selection.read_bytes()), state)
+        self.requests.clear()
+        store.run("remove", "balanced", [])
+        self.assertEqual(json.loads(selection.read_bytes()), {"active": {"id": "light"}})
+        self.assertEqual(set(store.scan()["paths"]), {"light"})
+        self.assertEqual(self.requests, [])
+
+    def test_explicit_current_removal_never_falls_back(self):
+        store = self.store()
+        store.install("light")
+        store.install("accurate")
+        selection = self.root / "selection.json"
+        state = {"active": {"id": "light"}, "previous": {"id": "accurate"}}
+        selection.write_text(json.dumps(state))
+        profiles = {p["id"]: p for p in store.scan()["profiles"]}
+        self.assertCountEqual(profiles["light"]["removal_affects"], ["balanced", "efficient"])
+        self.assertEqual(profiles["light"]["removal_bytes"], profiles["light"]["installed_bytes"])
+        self.assertFalse(profiles["balanced"]["removable"])
+        with self.assertRaises(ValueError):
+            store.run("remove", "light", [])
+        with self.assertRaises(ValueError):
+            store.run("remove_current", "accurate", [])
+        self.assertEqual(json.loads(selection.read_bytes()), state)
+        store.run("remove_current", "light", [])
+        self.assertEqual(
+            json.loads(selection.read_bytes()), {"active": False, "previous": {"id": "accurate"}}
+        )
+        self.assertEqual(set(store.scan()["paths"]), {"accurate"})
+        self.assertEqual(store.selected(store.selection(), store.scan()["paths"]), "")
+
+    def test_download_does_not_restore_a_stale_active_selection(self):
+        store = self.store()
+        store.install("accurate")
+        selection = self.root / "selection.json"
+        selection.write_text('{"active":{"id":"light"},"previous":{"id":"accurate"}}')
+        store.run("download", "light", [])
+        self.assertEqual(store.selected(store.selection(), store.scan()["paths"]), "accurate")
+
+    def test_unselected_download_keeps_shared_translator_or_asr(self):
+        store = self.store()
+        for ident in ("light", "balanced", "accurate"):
+            store.run("download", ident, [])
+        store = self.store()
+        with self.assertRaises(ValueError):
+            store.run("remove", "balanced", [])
+        store.run("remove", "light", [])
+        self.assertEqual(set(store.scan()["paths"]), {"balanced", "accurate"})
+        store.run("remove", "accurate", [])
+        self.assertEqual(set(store.scan()["paths"]), {"balanced"})
+
+    def test_removal_preflight_protects_unrelated_files_and_selection(self):
+        store = self.store()
+        store.install("light")
+        selection = self.root / "selection.json"
+        selection.write_text('{"active":{"id":"light"}}')
+        extra = self.root / "components/hy18q4/notes.txt"
+        extra.write_text("keep")
+        with self.assertRaises(ValueError):
+            store.run("remove_current", "light", [])
+        self.assertTrue(store.status("light")["installed"])
+        self.assertEqual(extra.read_text(), "keep")
+        self.assertEqual(json.loads(selection.read_bytes()), {"active": {"id": "light"}})
+
     def test_protected_shared_component(self):
         store = self.store()
         store.install("accurate")
@@ -309,8 +565,13 @@ class OfflineInstaller(unittest.TestCase):
         for asr in ("qwen17", "qwen17cpu"):
             catalog = copy.deepcopy(self.catalog)
             if asr == "qwen17cpu":
+                for key in portable["exclude_recognizers"]:
+                    del catalog["components"][key]
+                catalog["profiles"] = [
+                    p for p in catalog["profiles"] if p["qwen"] in catalog["components"]
+                ]
                 for profile in catalog["profiles"]:
-                    profile.update(portable["recognizers"][profile["qwen"]])
+                    profile.update(portable["recognizers"].get(profile["qwen"], {}))
                 for key in ("qwen06", "qwen17"):
                     catalog["components"][key + "cpu"] = catalog["components"].pop(key)
             for removed, kept in (
@@ -360,11 +621,23 @@ class OfflineInstaller(unittest.TestCase):
             store.run("remove", "accurate", [])
         self.assertTrue(store.status("accurate")["installed"])
         self.assertFalse(self.requests)
-        store.install("advanced")
+        store.run("download", "advanced", [])
+        profiles = {p["id"]: p for p in store.scan()["profiles"]}
+        self.assertFalse(profiles["accurate"]["removable"])
+        self.assertTrue(profiles["advanced"]["removable"])
+        self.assertEqual(profiles["advanced"]["removal_bytes"], len(b"hy7q4"))
         store.run("remove", "advanced", ["accurate"])
         store.run("verify", "accurate", [])
         self.assertTrue(store.status("accurate")["legacy"])
         self.assertFalse((self.root / "components/hy7q4").exists())
+        store.install("advanced")
+        scan = store.scan()
+        self.assertEqual(scan["clear_bytes"], len(b"hy7q4"))
+        self.assertEqual(scan["clear_profiles"], ["advanced"])
+        store.run("clear", scan["clear_token"], [])
+        self.assertEqual(set(store.scan()["paths"]), {"accurate"})
+        self.assertTrue(store.status("accurate")["legacy"])
+        self.assertEqual(store.scan()["clear_bytes"], 0)
 
     def test_symlink_rejected(self):
         outside = self.root.parent / "unrelated"
