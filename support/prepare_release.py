@@ -14,6 +14,40 @@ import tomllib
 from support.sync_release_links import BASE, BINARIES, REPO, SUMS, TAG, api, sync, update_body
 
 
+def build_recipe(ref):
+    data = subprocess.check_output(["git", "show", f"{ref}:.github/workflows/build.yml"])
+    return re.sub(rb"(?m)^    paths-ignore:\n(?:      - [^\n]+\n)+", b"", data, count=1)
+
+
+def verify_build(source, target):
+    """Allow only documentation, release tooling and build trigger changes."""
+    if not all(re.fullmatch("[a-f0-9]{40}", ref) for ref in (source, target)):
+        raise ValueError("Invalid build or release commit")
+    subprocess.run(["git", "merge-base", "--is-ancestor", source, target], check=True)
+    changes = (
+        subprocess.check_output(
+            ["git", "diff", "--name-only", "--no-renames", "-z", source, target, "--"]
+        )
+        .decode()
+        .split("\0")
+    )
+    for path in filter(None, changes):
+        if path.startswith(("docs/", ".github/release-notes/")) or path in {
+            "README.md",
+            ".gitignore",
+            ".github/packaging/release.md",
+            ".github/workflows/sign.yml",
+            "support/prepare_release.py",
+            "tests/test_prepare_release.py",
+        }:
+            continue
+        if path == ".github/workflows/build.yml":
+            # A trigger filter may change without changing the package recipe.
+            if build_recipe(source) == build_recipe(target):
+                continue
+        raise ValueError(f"Build input changed: {path}. Run Desktop builds on main.")
+
+
 def check_source(tag, sha):
     if not re.fullmatch(TAG, tag) or not re.fullmatch("[a-f0-9]{40}", sha):
         raise ValueError("Invalid release tag or commit")
@@ -143,13 +177,16 @@ def publish(tag, sha):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["check", "publish"])
-    parser.add_argument("tag")
+    parser.add_argument("action", choices=["check", "publish", "verify-build"])
+    parser.add_argument("ref")
     args = parser.parse_args()
     commit = os.environ["GITHUB_SHA"]
-    check_source(args.tag, commit)
+    if args.action == "verify-build":
+        verify_build(args.ref, commit)
+        raise SystemExit(0)
+    check_source(args.ref, commit)
     if args.action == "check":
-        release_body(args.tag, commit)
-        pending_draft(args.tag)
+        release_body(args.ref, commit)
+        pending_draft(args.ref)
     else:
-        publish(args.tag, commit)
+        publish(args.ref, commit)

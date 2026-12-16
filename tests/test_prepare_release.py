@@ -137,3 +137,23 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(api.call_args.args[:3], ("releases/42", "-X", "PATCH"))
         self.assertEqual(json.loads(api.call_args.kwargs["data"])["body"], body)
         sync.assert_called_once_with(self.tag, self.sha)
+
+    @patch.object(release.subprocess, "run")
+    @patch.object(release.subprocess, "check_output")
+    def test_reuse_requires_unchanged_build_inputs(self, output, run):
+        old = b"on:\n  push:\n    branches: [main]\njobs: {}\n"
+        new = old.replace(b"jobs:", b"    paths-ignore:\n      - 'docs/**'\njobs:")
+        paths = b"docs/guide.md\0.github/workflows/build.yml\0support/prepare_release.py\0"
+        output.side_effect = [paths, old, new]
+        release.verify_build(self.sha, "b" * 40)
+        run.assert_called_once_with(
+            ["git", "merge-base", "--is-ancestor", self.sha, "b" * 40], check=True
+        )
+        for changes in (
+            [paths, old, new + b"env: {}\n"],
+            [b"docs/build.md\0ui/app.js\0"],
+            [b"Cargo.lock\0"],
+        ):
+            output.side_effect = changes
+            with self.assertRaises(ValueError):
+                release.verify_build(self.sha, "b" * 40)
