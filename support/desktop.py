@@ -69,6 +69,7 @@ class Bridge:
 
     def __init__(self, send):
         self._send = send
+        self.ready_worker = None
 
     def post(self, payload: object) -> None:
         if not isinstance(payload, dict) or not isinstance(payload.get("type"), str):
@@ -118,6 +119,8 @@ class Bridge:
             request[key] = value
         elif action not in ACTIONS:
             return
+        if action == "ready":
+            self.ready_worker = threading.current_thread()
         self._send(op="ui", data=request)
 
 
@@ -339,12 +342,16 @@ class Audio:
                 self.send(op="frozen", session=session, source=source, epoch=epoch, end_ms=end)
 
 
-def commands(window, audio, lines):
+def commands(window, audio, lines, bridge):
     try:
         for line in lines:
             message = json.loads(line)
             op = message["op"]
             if op == "quit":
+                # pywebview returns the JS promise on the worker that called post().
+                # The launch check must not dispose WebView2 during that callback.
+                if bridge.ready_worker is not None:
+                    bridge.ready_worker.join(timeout=5)
                 break
             if op == "show":
                 # ASCII JS source also keeps WebKitGTK's byte length correct for Korean.
@@ -407,10 +414,11 @@ def main():
 
     webview.settings["ALLOW_FILE_URLS"] = False
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
+    bridge = Bridge(send)
     window = webview.create_window(
         "CueThread",
         html=interface(init["html"]),
-        js_api=Bridge(send),
+        js_api=bridge,
         width=860,
         height=740,
         min_size=(520, 560),
@@ -425,7 +433,7 @@ def main():
             print("CueThread requires WebView2 or WebKitGTK", file=sys.stderr)
             window.destroy()
             return
-        threading.Thread(target=commands, args=(window, audio, lines), daemon=True).start()
+        threading.Thread(target=commands, args=(window, audio, lines, bridge), daemon=True).start()
 
     window.events.shown += listen
     webview.start(gui="edgechromium" if WINDOWS else "gtk", private_mode=True)
