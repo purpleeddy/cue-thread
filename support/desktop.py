@@ -374,7 +374,16 @@ def main():
     init = json.loads(lines.readline())
     if init["op"] != "init":
         raise ValueError("Expected init")
+    resources = Path(sys.executable).parent.parent
+    dotnet = resources / "dotnet"
+    if WINDOWS and dotnet.is_dir():
+        from pythonnet import load
+
+        load("coreclr", dotnet_root=str(dotnet), runtime_config=str(dotnet / "ui.runtimeconfig.json"))
     import webview
+
+    if WINDOWS and (resources / "webview2").is_dir():
+        webview.settings["WEBVIEW2_RUNTIME_PATH"] = str(resources / "webview2")
 
     webview.settings["ALLOW_FILE_URLS"] = False
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False

@@ -1,0 +1,56 @@
+"""Assemble the verified Windows x64 desktop dependencies next to their consumers."""
+
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+from pathlib import Path
+
+WEBVIEW = "Microsoft.WebView2.FixedVersionRuntime.159.0.4402.55.x64"
+WEBVIEW_URL = f"https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/23187849-6448-4ddb-a795-f73e2e5381e5/{WEBVIEW}.cab"
+WEBVIEW_SHA256 = "959cd7b6a485455e48c4434c8a91d41d35d2f46412ab4c9a75def82320be3fe4"
+DOTNET = "10.0.16"
+CORE_URL = f"https://builds.dotnet.microsoft.com/dotnet/Runtime/{DOTNET}/dotnet-runtime-{DOTNET}-win-x64.zip"
+CORE_SHA512 = (
+    "49d59abed15d08c1369a9b8b4441dc472ef95a915d38c0c1090d0b2d6b5fa9e4"
+    "30cf4e6a410629afeab54dac4b3b0d102ebcdc07ae3930f5954dcf8fe0c30858"
+)
+DESKTOP_URL = f"https://builds.dotnet.microsoft.com/dotnet/WindowsDesktop/{DOTNET}/windowsdesktop-runtime-{DOTNET}-win-x64.zip"
+DESKTOP_SHA512 = (
+    "081637c3a6da892d79d44b7590bbfb5d773788999b91b56dc3a944bc292f5c52"
+    "a158861b3d71f685037702604aec89e48b2d938407d44b582eb80513de361a76"
+)
+
+
+def download(url, output, algorithm, expected):
+    with urllib.request.urlopen(url, timeout=120) as response, output.open("wb") as target:
+        shutil.copyfileobj(response, target)
+    with output.open("rb") as source:
+        if hashlib.file_digest(source, algorithm).hexdigest() != expected:
+            raise ValueError(f"Checksum mismatch for {output.name}")
+
+
+def bundle(base):
+    resources = base / "resources"
+    with tempfile.TemporaryDirectory() as temp:
+        stage = Path(temp)
+        core = stage / "core.zip"
+        download(CORE_URL, core, "sha512", CORE_SHA512)
+        shutil.unpack_archive(core, resources / "dotnet")
+        archive = stage / "desktop.zip"
+        download(DESKTOP_URL, archive, "sha512", DESKTOP_SHA512)
+        dotnet = resources / "dotnet"
+        shutil.unpack_archive(archive, dotnet)
+        if not (dotnet / "host/fxr" / DOTNET / "hostfxr.dll").is_file():
+            raise RuntimeError("Incomplete .NET Desktop Runtime")
+        config = {"framework": {"name": "Microsoft.WindowsDesktop.App", "version": DOTNET}}
+        (dotnet / "ui.runtimeconfig.json").write_text(json.dumps({"runtimeOptions": config}), encoding="ascii")
+        cab = stage / "browser.cab"
+        download(WEBVIEW_URL, cab, "sha256", WEBVIEW_SHA256)
+        subprocess.run(["expand.exe", cab, "-F:*", stage], check=True, stdout=subprocess.DEVNULL)
+        browser = stage / WEBVIEW
+        if not (browser / "msedgewebview2.exe").is_file():
+            raise RuntimeError("Incomplete WebView2 Fixed Version Runtime")
+        shutil.move(browser, resources / "webview2")

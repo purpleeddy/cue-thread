@@ -9,7 +9,10 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
-      - name: Verify signed-in download and inspect WebView2 availability
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the released portable package
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -19,28 +22,27 @@ jobs:
           7z x $zip -o"한글 폴더" -bso0
           if ($LASTEXITCODE) { throw 'Extraction error' }
           Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -ErrorAction Continue | Select-Object Name
-      - name: Inspect runtime modules and downloaded-file handling
+      - name: Test bundled runtime on Windows
         run: |
           $root = "$PWD\한글 폴더\CueThread"
-          $rt = "$root\resources\runtime"
-          Set-Location $root
-          $env:Path = "$env:windir\System32;$env:windir"
-          & "$rt\python.exe" -I -X utf8 -B -c "import clr; from webview.platforms import winforms; print(winforms.renderer)"
-          $app = Start-Process "$root\CueThread.exe" -PassThru
-          Start-Sleep 10
-          Get-Process -Name python | ForEach-Object {
-            Write-Host "Window $($_.MainWindowTitle)"
-            $_.Modules | Where-Object { $_.FileName -notlike "$root*" -and $_.ModuleName -match 'clr|msvcp|vcruntime|coreclr|webview|ucrt' } | Select-Object -ExpandProperty FileName
-          }
-          taskkill /F /T /PID $app.Id
-          Get-ChildItem "$rt\Lib\site-packages" -Recurse -File -Filter *.dll | ForEach-Object {
+          python -c "from support.windows_runtime import bundle,Path; bundle(Path(r'$root'))"
+          if ($LASTEXITCODE) { throw 'Runtime packaging error' }
+          cargo build --release --locked
+          if ($LASTEXITCODE) { throw 'Compilation error' }
+          Copy-Item -Force target/release/cue-thread.exe "$root\CueThread.exe"
+          Get-ChildItem "$root\resources\runtime\Lib\site-packages" -Recurse -File -Filter *.dll | ForEach-Object {
             Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
           }
+          Set-Location $root
+          $env:Path = "$env:windir\System32;$env:windir"
           $app = Start-Process "$root\CueThread.exe" -PassThru -RedirectStandardError "$PWD\error.txt"
-          Start-Sleep 12
-          Write-Host "Downloaded libraries: exited $($app.HasExited), code $($app.ExitCode)"
+          Start-Sleep 18
+          Write-Host "Exited $($app.HasExited), code $($app.ExitCode)"
           Get-Content error.txt -Tail 30
-          if (!$app.HasExited) {
-            Get-Process -Name python | Select-Object MainWindowTitle
-            taskkill /F /T /PID $app.Id
+          $ui = Get-Process -Name python -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'CueThread' }
+          if ($ui) {
+            Write-Host "Window=$($ui.MainWindowTitle), responding=$($ui.Responding)"
+            $ui.Modules | Where-Object { $_.ModuleName -match 'clr|msvcp|vcruntime|webview' } | Select-Object -ExpandProperty FileName
           }
+          if (!$app.HasExited) { taskkill /F /T /PID $app.Id }
+          if (!$ui) { throw 'No UI window' }
