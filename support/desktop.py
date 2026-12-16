@@ -380,6 +380,17 @@ def main():
         from pythonnet import load
 
         load("coreclr", dotnet_root=str(dotnet), runtime_config=str(dotnet / "ui.runtimeconfig.json"))
+        import clr
+
+        # These desktop types live in separate assemblies on modern .NET.
+        for assembly in (
+            "Microsoft.Win32.SystemEvents",
+            "System.Drawing.Primitives",
+            "System.Drawing.Common",
+            "System.Windows.Forms.Primitives",
+            "System.Windows.Forms",
+        ):
+            clr.AddReference(assembly)
     import webview
 
     if WINDOWS and (resources / "webview2").is_dir():

@@ -359,6 +359,17 @@ fn main() {
             }
             return;
         }
+        #[cfg(windows)]
+        Some("--check-window") => {
+            let (events, _inbox) = mpsc::channel();
+            if let Err(reason) =
+                platform::check_bundle().and_then(|_| platform::run_window(events, true))
+            {
+                eprintln!("{reason}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("--model-report") => {
             match setup::report() {
                 Ok(report) => println!("{report}"),
@@ -419,6 +430,10 @@ fn main() {
             return;
         }
         _ => {}
+    }
+    #[cfg(all(windows, not(debug_assertions)))]
+    if let Err(reason) = platform::check_bundle() {
+        platform::launch_error(reason);
     }
     let (events, inbox) = mpsc::channel();
     let app_events = events.clone();

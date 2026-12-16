@@ -35,6 +35,10 @@ jobs:
           }
           Set-Location $root
           $env:Path = "$env:windir\System32;$env:windir"
+          $app = Start-Process "$root\CueThread.exe" -ArgumentList '--check-window' -PassThru -RedirectStandardError "$PWD\check.txt"
+          if (!$app.WaitForExit(45000)) { taskkill /F /T /PID $app.Id; throw 'Handshake timeout' }
+          Get-Content check.txt -Tail 40
+          if ($app.ExitCode) { throw 'WebView2 handshake failed' }
           $app = Start-Process "$root\CueThread.exe" -PassThru -RedirectStandardError "$PWD\error.txt"
           Start-Sleep 18
           Write-Host "Exited $($app.HasExited), code $($app.ExitCode)"

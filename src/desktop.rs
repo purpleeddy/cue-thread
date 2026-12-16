@@ -148,7 +148,61 @@ fn send(message: Value) {
     }
 }
 
+#[cfg(windows)]
+pub fn check_bundle() -> Result<(), &'static str> {
+    let base = runtime_process::resources().ok_or("앱 폴더를 찾지 못했습니다.")?;
+    for (file, reason) in [
+        ("runtime/python.exe", "실행 환경을 찾지 못했습니다."),
+        (
+            "runtime/Lib/site-packages/webview/__init__.py",
+            "화면 구성 파일을 찾지 못했습니다.",
+        ),
+        (
+            "dotnet/ui.runtimeconfig.json",
+            ".NET 실행 환경을 찾지 못했습니다.",
+        ),
+        (
+            "webview2/msedgewebview2.exe",
+            "WebView2 실행 환경을 찾지 못했습니다.",
+        ),
+    ] {
+        if !base.join(file).is_file() {
+            return Err(reason);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn launch_error(reason: &str) -> ! {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let message: Vec<u16> = format!(
+        "{reason}\n\n포터블은 ZIP 전체를 로컬 폴더에 풀고 resources 폴더 옆의 CueThread.exe를 실행하세요.\n설치형은 설치 파일을 다시 실행하세요.\0"
+    )
+    .encode_utf16()
+    .collect();
+    // SAFETY: Both strings are NUL-terminated and live until the dialog closes.
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            windows_sys::w!("CueThread 시작 오류"),
+            MB_ICONERROR | MB_OK,
+        );
+    }
+    std::process::exit(1)
+}
+
 pub fn run(events: Sender<Event>) {
+    if let Err(reason) = run_window(events, false) {
+        #[cfg(windows)]
+        launch_error(reason);
+        #[cfg(not(windows))]
+        eprintln!("{reason}");
+    }
+}
+
+pub fn run_window(events: Sender<Event>, check: bool) -> Result<(), &'static str> {
     let mut command = runtime_process::local_command(&runtime_process::runtime_python());
     command
         .args([
@@ -166,7 +220,7 @@ pub fn run(events: Sender<Event>) {
         Ok(child) => child,
         Err(e) => {
             eprintln!("CueThread 창을 시작할 수 없습니다: {e}");
-            return;
+            return Err("창을 여는 프로세스를 시작하지 못했습니다.");
         }
     };
     // Both pipes are requested above and have exactly one reader and writer.
@@ -190,14 +244,31 @@ pub fn run(events: Sender<Event>) {
             }
         }
     });
+    let mut ready = false;
     for line in runtime_process::line_channel(child.stdout.take().expect("piped desktop output")) {
         let Ok(line) = line else { break };
         if let Ok(message) = serde_json::from_slice(&line) {
+            if matches!(
+                &message,
+                Message::Ui {
+                    data: Request::Ready
+                }
+            ) {
+                ready = true;
+                if check {
+                    send(json!({"op":"quit"}));
+                    continue;
+                }
+            }
             receive(message, &events);
         }
     }
     let _ = child.kill();
     let _ = child.wait();
+    if !ready {
+        return Err("앱 화면을 초기화하지 못했습니다. (.NET / WebView2)");
+    }
+    Ok(())
 }
 pub fn show(json: String) {
     if let Some(out) = OUT.get() {

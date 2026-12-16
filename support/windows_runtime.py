@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -32,8 +33,40 @@ def download(url, output, algorithm, expected):
             raise ValueError(f"Checksum mismatch for {output.name}")
 
 
+def install_vc_runtime(base):
+    """Use the x64 redistributables from the same MSVC toolchain as the release build."""
+    locator = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    install = subprocess.check_output(
+        [locator, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+         "-property", "installationPath", "-utf8"],
+        encoding="utf-8",
+    ).strip()
+    if not install:
+        raise RuntimeError("MSVC x64 build tools are required")
+    root = Path(install) / "VC/Redist/MSVC"
+    versions = sorted(
+        (p for p in root.iterdir() if p.name.replace(".", "").isdigit()),
+        key=lambda p: tuple(map(int, p.name.split("."))),
+        reverse=True,
+    )
+    for version in versions:
+        crt = next(version.glob("x64/Microsoft.VC*.CRT"), None)
+        omp = next(version.glob("x64/Microsoft.VC*.OpenMP"), None)
+        if crt and omp:
+            break
+    else:
+        raise RuntimeError("Missing MSVC CRT or OpenMP x64 redistributables")
+    resources = base / "resources"
+    shutil.copy2(crt / "vcruntime140.dll", base)
+    for folder in (resources, resources / "runtime"):
+        for filename in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+            shutil.copy2(crt / filename, folder)
+        shutil.copy2(omp / "vcomp140.dll", folder)
+
+
 def bundle(base):
     resources = base / "resources"
+    install_vc_runtime(base)
     with tempfile.TemporaryDirectory() as temp:
         stage = Path(temp)
         core = stage / "core.zip"
