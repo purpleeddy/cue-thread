@@ -20,13 +20,15 @@ $portable = Join-Path $env:RUNNER_TEMP 'CueThread 포터블'
 7z x CueThread-windows-x64-Portable.zip "-o$portable" -bso0
 if ($LASTEXITCODE) { throw 'Portable extraction failed' }
 $folder = Join-Path $portable 'CueThread'
+if (Test-Path "$folder/resources/webview2") { throw 'Unexpected full browser runtime' }
+if (!(Test-Path "$folder/resources/MicrosoftEdgeWebview2Setup.exe")) { throw 'Missing WebView2 bootstrapper' }
 foreach ($file in 'pythonnet/runtime/Python.Runtime.dll', 'webview/lib/Microsoft.Web.WebView2.Core.dll') {
     Set-Content -LiteralPath "$folder/resources/runtime/Lib/site-packages/$file" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
 }
 Test-CueThreadWindow $folder
 & "$folder/resources/llama-server.exe" --version
 if ($LASTEXITCODE) { throw 'Portable translation server failed' }
-& "$folder/resources/runtime/python.exe" -IB -c "import torch, sherpa_onnx, soundcard"
+& "$folder/resources/runtime/python.exe" -IB -c "import torch, sherpa_onnx, soundcard; from qwen_asr import Qwen3ASRModel; assert torch.ones(2).sum().item() == 2"
 if ($LASTEXITCODE) { throw 'Portable audio runtime failed' }
 Remove-Item -LiteralPath $portable -Recurse -Force
 

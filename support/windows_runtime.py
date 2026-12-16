@@ -9,9 +9,6 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-WEBVIEW = "Microsoft.WebView2.FixedVersionRuntime.159.0.4402.55.x64"
-WEBVIEW_URL = f"https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/23187849-6448-4ddb-a795-f73e2e5381e5/{WEBVIEW}.cab"
-WEBVIEW_SHA256 = "959cd7b6a485455e48c4434c8a91d41d35d2f46412ab4c9a75def82320be3fe4"
 DOTNET = "10.0.16"
 CORE_URL = (
     f"https://builds.dotnet.microsoft.com/dotnet/Runtime/{DOTNET}/dotnet-runtime-{DOTNET}-win-x64.zip"
@@ -107,6 +104,19 @@ class OpenFolderDialog:
     module.write_bytes((text[:start] + replacement + text[end:]).encode("utf-8"))
 
 
+def remove_build_files(runtime):
+    """The inference host never compiles Python or PyTorch extensions."""
+    torch = runtime / "Lib/site-packages/torch"
+    for directory in (runtime / "include", runtime / "libs", torch / "include"):
+        if directory.is_dir():
+            shutil.rmtree(directory)
+    for library in (torch / "lib").glob("*.lib"):
+        library.unlink()
+    for cache in runtime.rglob("__pycache__"):
+        if cache.is_dir():
+            shutil.rmtree(cache)
+
+
 def bundle(base):
     resources = base / "resources"
     install_vc_runtime(base)
@@ -125,10 +135,3 @@ def bundle(base):
         (dotnet / "ui.runtimeconfig.json").write_text(
             json.dumps({"runtimeOptions": config}), encoding="ascii"
         )
-        cab = stage / "browser.cab"
-        download(WEBVIEW_URL, cab, "sha256", WEBVIEW_SHA256)
-        subprocess.run(["expand.exe", cab, "-F:*", stage], check=True, stdout=subprocess.DEVNULL)
-        browser = stage / WEBVIEW
-        if not (browser / "msedgewebview2.exe").is_file():
-            raise RuntimeError("Incomplete WebView2 Fixed Version Runtime")
-        shutil.move(browser, resources / "webview2")

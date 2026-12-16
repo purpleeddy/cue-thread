@@ -97,7 +97,7 @@ def main():
         shutil.copy2(ROOT / "target/release" / ("cue-thread" + ext), base / ("CueThread" + ext))
         runtime = res / "runtime"
         if windows:
-            from windows_runtime import adapt_folder_dialog, bundle
+            from windows_runtime import adapt_folder_dialog, bundle, remove_build_files
 
             py = Path(tmp) / "python"
             run("uv", "python", "install", "--no-registry", "--no-bin", "-i", py, "3.12.13")
@@ -111,6 +111,7 @@ def main():
         run(*pip, "--no-deps", QWEN)
         if windows:
             adapt_folder_dialog(res)
+            remove_build_files(runtime)
         run(
             interpreter,
             "-I",

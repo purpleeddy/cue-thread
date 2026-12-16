@@ -149,7 +149,47 @@ fn send(message: Value) {
 }
 
 #[cfg(windows)]
-pub fn check_bundle() -> Result<(), &'static str> {
+fn webview_installed() -> bool {
+    use windows_sys::{Win32::System::Registry::*, w};
+    let keys = [
+        (
+            HKEY_CURRENT_USER,
+            w!("SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            w!(
+                "SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+            ),
+        ),
+    ];
+    keys.into_iter().any(|(root, key)| {
+        let mut version = [0u16; 64];
+        let mut size = std::mem::size_of_val(&version) as u32;
+        // SAFETY: Both names are static UTF-16 strings. The size is in bytes.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key,
+                w!("pv"),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                version.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        status == 0
+            && String::from_utf16_lossy(&version)
+                .split('.')
+                .next()
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some_and(|v| v > 0)
+    })
+}
+
+#[cfg(windows)]
+pub fn check_bundle(interactive: bool) -> Result<(), &'static str> {
+    use windows_sys::{Win32::UI::WindowsAndMessaging::*, w};
     let base = runtime_process::resources().ok_or("앱 폴더를 찾지 못했습니다.")?;
     for (file, reason) in [
         ("runtime/python.exe", "실행 환경을 찾지 못했습니다."),
@@ -161,13 +201,36 @@ pub fn check_bundle() -> Result<(), &'static str> {
             "dotnet/ui.runtimeconfig.json",
             ".NET 실행 환경을 찾지 못했습니다.",
         ),
-        (
-            "webview2/msedgewebview2.exe",
-            "WebView2 실행 환경을 찾지 못했습니다.",
-        ),
     ] {
         if !base.join(file).is_file() {
             return Err(reason);
+        }
+    }
+    if !webview_installed() {
+        if !interactive {
+            return Err("Microsoft Edge WebView2 Runtime이 필요합니다.");
+        }
+        // SAFETY: No owner window exists yet. Both strings are static and NUL-terminated.
+        let response = unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                w!(
+                    "앱 화면을 표시하려면 Microsoft Edge WebView2가 필요합니다.\nMicrosoft에서 내려받아 설치할까요? 인터넷 연결이 필요합니다."
+                ),
+                w!("CueThread"),
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            )
+        };
+        if response != IDYES {
+            std::process::exit(0);
+        }
+        let result = std::process::Command::new(base.join("MicrosoftEdgeWebview2Setup.exe"))
+            .arg("/install")
+            .status();
+        if !result.is_ok_and(|s| s.success()) || !webview_installed() {
+            return Err(
+                "WebView2 설치를 완료하지 못했습니다. 인터넷 연결을 확인하거나 Microsoft Edge WebView2 Runtime을 설치한 후 다시 실행하세요.",
+            );
         }
     }
     Ok(())

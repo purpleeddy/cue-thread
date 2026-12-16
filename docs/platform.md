@@ -16,9 +16,11 @@ macOS 앱과 DMG는 Developer ID로 서명했으며 Apple 공증은 받지 않�
 
 ### Windows 실행 환경
 
-기존 0.1.0 릴리스는 PC에 설치된 WebView2 Runtime, .NET Framework 4.8, Visual C++ x64 런타임을 사용합니다. 이 저장소에서 새로 빌드한 설치형과 포터블은 Python 3.12, .NET Desktop Runtime, WebView2, Visual C++ 및 OpenMP 실행 파일을 함께 제공합니다. 음성 인식과 번역 모델은 처음 사용할 때 따로 받습니다.
+기존 0.1.0 릴리스는 PC에 설치된 WebView2 Runtime, .NET Framework 4.8, Visual C++ x64 런타임을 사용합니다. 이 저장소에서 새로 빌드한 설치형과 포터블은 Python 3.12, .NET Desktop Runtime, Visual C++ 및 OpenMP 실행 파일을 함께 제공합니다. 음성 인식과 번역 모델은 처음 사용할 때 따로 받습니다.
 
-네트워크 공유 폴더에서는 내장 WebView2를 실행할 수 없습니다. 설치 파일이나 ZIP을 로컬 드라이브에 저장하세요. 포터블을 업데이트할 때는 이전 폴더에 덮어쓰지 말고 새 폴더에 압축을 푸세요.
+Windows 11에 기본 제공되는 WebView2를 사용합니다. 설치되어 있지 않으면 실행할 때 설치 여부를 묻습니다. 동의하면 Microsoft 설치 도구가 인터넷에서 WebView2를 내려받습니다.
+
+설치 파일이나 ZIP을 로컬 드라이브에 저장하세요. 포터블을 업데이트할 때는 이전 폴더에 덮어쓰지 말고 새 폴더에 압축을 푸세요.
 
 설치형과 포터블은 같은 Windows 계정의 모델과 번역 기록을 공유합니다. 다른 PC로 포터블 폴더만 옮기면 모델과 기록은 따라가지 않습니다. 설치형은 **설정 → 앱 → 설치된 앱**에서 제거할 수 있습니다. 앱을 제거해도 모델과 기록은 남습니다.
 
@@ -79,7 +81,7 @@ git -C target/llama-portable checkout 1579b02545274244eb159d204218d8dfab37baf0
 python support/build_portable.py target/llama-portable --output dist/local-test
 ```
 
-Windows는 Visual Studio의 x64 C++ 빌드 도구와 재배포용 CRT·OpenMP 파일이 필요합니다. `support/windows_runtime.py`에서 .NET과 WebView2의 버전과 해시를 고정합니다. 앱에 포함한 런타임은 자동으로 업데이트되지 않으므로 배포 전에 보안 업데이트를 확인하고 버전과 해시를 함께 갱신하세요. pywebview를 바꿀 때는 Windows 폴더 선택 대화상자 호환 코드도 확인하세요.
+Windows는 Visual Studio의 x64 C++ 빌드 도구와 재배포용 CRT·OpenMP 파일이 필요합니다. `support/windows_runtime.py`에서 .NET 버전과 해시를 고정합니다. 패키지를 만들 때 WebView2 설치 도구의 Microsoft 서명을 확인합니다. 앱에 포함한 런타임은 자동으로 업데이트되지 않으므로 배포 전에 보안 업데이트를 확인하고 버전과 해시를 함께 갱신하세요. pywebview를 바꿀 때는 Windows 폴더 선택 대화상자 호환 코드도 확인하세요.
 
 Windows 빌드에서 `CueThread.exe --check-window`는 모델을 설치하거나 오디오를 캡처하지 않고 실제 창을 연 뒤 화면에서 준비 신호를 받으면 종료합니다. PowerShell에서는 `(Start-Process .\CueThread.exe -ArgumentList '--check-window' -Wait -PassThru).ExitCode`로 결과를 확인합니다. 성공하면 0입니다.
 

@@ -31,6 +31,25 @@ class WindowsRuntimeTests(unittest.TestCase):
                 runtime.adapt_folder_dialog(Path(temp))
             self.assertEqual(module.read_bytes(), b"unrecognized")
 
+    def test_pruning_preserves_runtime_libraries_and_sources(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            torch = root / "Lib/site-packages/torch"
+            keep = [torch / "lib/torch_cpu.dll", torch / "__init__.py", root / "python312.dll"]
+            drop = [
+                torch / "lib/torch_cpu.lib",
+                torch / "include/torch.h",
+                torch / "__pycache__/module.pyc",
+                root / "include/Python.h",
+                root / "libs/python312.lib",
+            ]
+            for file in keep + drop:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.touch()
+            runtime.remove_build_files(root)
+            self.assertTrue(all(file.exists() for file in keep))
+            self.assertFalse(any(file.exists() for file in drop))
+
     def test_app_local_dll_placement(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

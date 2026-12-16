@@ -9,7 +9,7 @@
 
 ## Windows 실행 환경
 
-- Windows 빌드에는 [Microsoft Edge WebView2 고정 버전](https://developer.microsoft.com/microsoft-edge/webview2/), [.NET Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0), [Visual C++ 재배포 파일](https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files)이 포함됩니다. 각 구성 요소에는 해당 배포자의 라이선스가 적용됩니다.
+- Windows 빌드에는 [Microsoft Edge WebView2 Evergreen 설치 도구](https://developer.microsoft.com/microsoft-edge/webview2/), [.NET Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0), [Visual C++ 재배포 파일](https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files)이 포함됩니다. 각 구성 요소에는 해당 배포자의 라이선스가 적용됩니다.
 - [pywebview](https://github.com/r0x0r/pywebview)의 Windows 폴더 선택 코드는 .NET Desktop의 공개 API를 사용하도록 수정했습니다. BSD 3-Clause 라이선스 원문은 배포 폴더의 `resources/runtime/Lib/site-packages/pywebview-6.2.1.dist-info/licenses/LICENSE`에 있습니다.
 
 ## 회의 영상

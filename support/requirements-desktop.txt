@@ -1,5 +1,5 @@
 # Linux also needs the distro GTK3, WebKit2 4.1, PyGObject and libpulse packages.
-# Windows packages include the WebView2 and .NET desktop runtimes.
+# Windows packages include .NET Desktop and use the system WebView2 runtime.
 pywebview==6.2.1
 pythonnet==3.2.1 ; sys_platform == "win32"
 clr-loader==0.3.1 ; sys_platform == "win32"
