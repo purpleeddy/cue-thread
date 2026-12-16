@@ -29,6 +29,8 @@ let mock = """
     id:'caption-'+i, english, korean, status:'final', at_ms:[1000,5000,11000,26000,34000][i],
     source:i%2?'microphone':'system', speaker:{id:'s'+i%2,name:'화자 '+(i%2+1),avatar:i%2,color:i%2}
   }));
+  window.audio = { supported:true, enabled:false, mask:3, bytes:120000, included:true, duration_ms:39000 };
+  window.recorded = {...sessions[0],audio_bytes:audio.bytes};
   window.permissionError = (mic) => cueReceive({
     phase:'live', models:{hy:true,qwen:true}, captions,
     action:mic?'microphone_permissions':'permissions',
@@ -42,6 +44,7 @@ let mock = """
   });
   """
 let html = try source("index.html")
+  .replacingOccurrences(of: "<!--__CUE_VERSION__-->", with: "1.2.3")
   .replacingOccurrences(of: "/*__CUE_TOKENS__*/", with: source("tokens.css"))
   .replacingOccurrences(
     of: "/*__CUE_STYLE__*/",
@@ -138,6 +141,32 @@ final class FlowTest: NSObject, WKNavigationDelegate {
         "#archive-title,#library-back,#reveal-session,#trash-session,#transcript-scroll"
       ),
       ("trash", "el('trash-session').click()", "#keep-session,#confirm-trash"),
+      (
+        "record-option", "el('keep-session').click(); showFlow('idle',{audio:{supported:true}})",
+        "#enable-audio,#record-button"
+      ),
+      (
+        "recording", "showFlow('live',{audio:{supported:true,enabled:true,mask:3}})",
+        "#audio-elapsed,#stop-audio,#record-button,#transcript-scroll"
+      ),
+      (
+        "preview", "showFlow('stopped',{can_save:true,audio})",
+        "#include-audio,#save-session,#play-audio,#rewind-audio,#forward-audio,#seek-audio,#audio-mode,#audio-speed,#audio-source,#follow-audio,#transcript-scroll"
+      ),
+      (
+        "playback",
+        "showFlow('stopped',{selected:recorded,audio:{...audio,playing:true,position_ms:1800}})",
+        "#trash-audio,#trash-session,#play-audio,#rewind-audio,#forward-audio,#seek-audio,#audio-mode,#audio-speed,#audio-source,#follow-audio,.caption-play,.caption-seek,.playing,#transcript-scroll"
+      ),
+      (
+        "playback-follow",
+        "showFlow('stopped',{selected:recorded,audio:{...audio,playing:true,position_ms:18000}})",
+        "#play-audio,#rewind-audio,#forward-audio,#seek-audio,.playing .caption-play,.playing .caption-seek,.playing .caption-text"
+      ),
+      (
+        "recovery", "showFlow('idle',{show:true,sessions,audio:{supported:true,recovery:true}})",
+        "#restore-audio,#discard-audio,#new-session"
+      ),
     ]
     let sizes = [(520, 560), (680, 650), (720, 680), (840, 740), (860, 740), (1180, 900)]
     let themes = ["dark", "light"]
@@ -159,6 +188,7 @@ final class FlowTest: NSObject, WKNavigationDelegate {
                 if ('\(screen)'==='search' && document.querySelectorAll('.library-row').length!==2) return 'filtered count';
                 if (['live','review','archive'].includes('\(screen)') && el('caption-list').children.length!==captions.length)
                   return 'missing captions';
+                if (['playback','preview'].includes('\(screen)') && el('audio-player').offsetHeight>82) return 'player height';
                 if (document.documentElement.scrollWidth>innerWidth || document.body.scrollWidth>innerWidth)
                   return 'page overflow';
                 for (const selector of '\(selectors)'.split(',')) {
@@ -185,6 +215,90 @@ final class FlowTest: NSObject, WKNavigationDelegate {
         }
         _ = try await view.evaluateJavaScript("el('keep-session').click()")
       }
+    }
+    let recording =
+      try await view.evaluateJavaScript(
+        """
+        (() => {
+          const click = (id,type) => {
+            const n = sent.length;
+            el(id).click();
+            if (sent.length !== n+1 || sent.at(-1).type !== type) throw Error(id);
+            return sent.at(-1);
+          };
+          if (click('restore-audio','recover_audio').discard) return 'restore';
+          el('discard-audio').click();
+          if (!el('discard-dialog').open || !click('confirm-discard','recover_audio').discard) return 'discard';
+          showFlow('idle',{audio:{supported:true,recording_default:true,enabled:true}});
+          if (!el('recording-default').checked || !el('enable-audio').checked) return 'recording default';
+          if (click('enable-audio','set_recording').enabled || !el('recording-default').checked) return 'one session';
+          if (click('recording-default','set_recording_default').enabled) return 'disable default';
+          showFlow('idle',{audio:{supported:true}});
+          if (el('enable-audio').checked || !click('enable-audio','set_recording').enabled) return 'opt-in';
+          showFlow('live',{audio:{supported:true,enabled:true,mask:1}});
+          if (el('audio-detail').textContent.includes('마이크') || click('stop-audio','set_recording').enabled)
+            return 'recorded inputs';
+          showFlow('stopped',{can_save:true,audio});
+          if (!el('include-audio').checked || click('include-audio','set_audio_included').enabled) return 'exclude';
+          if (!el('session-toolbar').hidden) return 'draft navigation';
+          el('forward-audio').click();
+          if (Math.abs(parseFloat(el('seek-audio').style.getPropertyValue('--played'))-1000/39)>0.01) return 'seek fill';
+          el('rewind-audio').click();
+          if (el('seek-audio').valueAsNumber!==0) return 'rewind';
+          el('forward-audio').click();
+          el('audio-mode').value='captions';
+          el('audio-speed').value='1.25';
+          const play = click('play-audio','play_audio');
+          if (play.position_ms!==10000 || !play.captions_only || play.speed!==1.25) return 'seek';
+          document.querySelector('.caption-play').click();
+          if (sent.at(-1).caption_id!=='caption-0' || sent.at(-1).mask!==1 || sent.at(-1).captions_only)
+            return 'single caption';
+          for (const line of ['.caption-text','.original-text']) {
+            const before=sent.length, target=document.querySelector(line);
+            target.click();
+            if(sent.length!==before+1 || sent.at(-1).caption_id!=='caption-0') return 'line click';
+            const selection=window.getSelection();
+            selection.selectAllChildren(target);
+            target.click();
+            selection.removeAllRanges();
+            if(sent.length!==before+1) return 'selection triggered playback';
+          }
+          document.querySelector('.caption-seek').click();
+          if (sent.at(-1).caption_id!=='' || sent.at(-1).mask!==3 || sent.at(-1).position_ms!==1000)
+            return 'timestamp';
+          showFlow('stopped',{selected:recorded,audio:{...audio,playing:true,position_ms:1800}});
+          el('transcript-scroll').dispatchEvent(new WheelEvent('wheel',{deltaY:1}));
+          if (sent.at(-1).type!=='follow_audio' || sent.at(-1).enabled) return 'manual scroll';
+          if (!click('follow-audio','follow_audio').enabled) return 'resume';
+          click('play-audio','pause_audio');
+          el('trash-audio').click();
+          if (!el('trash-dialog').open || !el('trash-help').textContent.includes('자막')) return 'confirm audio';
+          click('confirm-trash','trash_audio');
+          showFlow('stopped',{selected:recorded,audio:{supported:true,error:'파일 오류'}});
+          if (!el('audio-player').hidden || el('library-message').textContent!=='파일 오류') return 'read error';
+          el('trash-session').click();
+          if (!el('trash-help').textContent.includes('녹음')) return 'confirm all';
+          el('keep-session').click();
+          showFlow('stopped',{selected:sessions[0]});
+          if (!el('audio-player').hidden || document.querySelector('.caption-play')) return 'text only';
+          const count = sent.length;
+          document.querySelector('.caption-text').click();
+          if (sent.length!==count || !el('archive-meta').textContent.includes('자막만 저장됨')) return 'missing audio';
+          cueReceive({phase:'stopped',library:{can_save:true,audio:{...audio,mask:2}},captions:[]});
+          if (el('audio-player').hidden || !el('include-audio').disabled || !el('follow-audio').hidden ||
+              !el('audio-mode').hidden || el('audio-source').value!=='2' || !el('audio-source').disabled || !el('audio-source').hidden)
+            return 'audio only';
+          showFlow('stopped',{selected:recorded,audio:{...audio,mask:1,duration_ms:9000}});
+          if (!el('audio-source').hidden || document.querySelectorAll('.caption-play').length!==1 || sent.length!==count)
+            return 'track boundaries or autoplay';
+          showFlow('idle',{audio:{supported:true}});
+          if (el('enable-audio').checked) return 'new session';
+          return 'ok';
+        })()
+        """) as? String
+    if recording != "ok" {
+      print(recording ?? "recording error")
+      failures += 1
     }
     let controls =
       try await view.evaluateJavaScript(
@@ -304,7 +418,7 @@ final class FlowTest: NSObject, WKNavigationDelegate {
       failures += 1
     }
     print(
-      "\(screens.count * sizes.count * themes.count) flow checks plus bilingual captions and icon/save actions, \(failures) failures"
+      "\(screens.count * sizes.count * themes.count) flow checks plus recording, bilingual captions and icon/save actions, \(failures) failures"
     )
     exit(failures == 0 ? 0 : 1)
   }

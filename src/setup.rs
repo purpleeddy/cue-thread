@@ -342,21 +342,22 @@ impl Task<'_> {
             }
         }
         Ok(
-            json!({"tiers":device.display_tiers(&recommended),"profiles":list,"speaker_profile":scan["speaker"],"speaker":scan["speaker"]["installed"],
+            json!({"tiers":device.display_tiers(&recommended, active),"profiles":list,"speaker_profile":scan["speaker"],"speaker":scan["speaker"]["installed"],
             "active":active,"previous":crate::inventory::selected_id(&state,"previous"),"recommended":recommended,"reason":reason,
             "free_bytes":scan["free_bytes"],"device":device.summary(),"job":job}),
         )
     }
 }
 /// Explicit local-only diagnostic and activation. Never fetch missing components.
-pub fn activate_installed(id: &str) -> Result<Value> {
+pub fn check_installed(id: &str, activate: bool) -> Result<Value> {
+    let action = if activate { "activate" } else { "benchmark" };
     let (tx, _) = mpsc::channel();
     let result = Task {
         events: &tx,
         signal: Arc::default(),
         id,
     }
-    .run(&models::model_root()?, "activate", None)?;
+    .run(&models::model_root()?, action, None)?;
     if result["job"]["stage"] == "error" {
         return Err(result["job"]["message"]
             .as_str()

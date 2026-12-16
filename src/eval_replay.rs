@@ -36,9 +36,16 @@ const SCHEMA: u32 = 1;
 
 pub(super) fn translation_input(source: &str, diagnostics: &TranslationDiagnostics) -> Value {
     let initial = &diagnostics.initial_context;
+    let reference = if diagnostics.withheld_context.is_empty() {
+        initial
+    } else {
+        &diagnostics.withheld_context
+    };
     let english: Vec<_> = initial.iter().map(|turn| turn.english.as_str()).collect();
     let initial_fingerprint = fingerprint(&english);
-    let selected = if diagnostics.unresolved_echo {
+    let selected = if diagnostics.unresolved_echo
+        || (diagnostics.script_detected && !diagnostics.no_context_correction_used)
+    {
         None
     } else if diagnostics.no_context_correction_used {
         Some((fingerprint(&Vec::<&str>::new()), 0))
@@ -51,7 +58,8 @@ pub(super) fn translation_input(source: &str, diagnostics: &TranslationDiagnosti
         "initial_context_turns":initial.len(),
         "selected_context_fingerprint":selected.as_ref().map(|(fingerprint, _)| fingerprint),
         "selected_context_turns":selected.as_ref().map(|(_, turns)| turns),
-        "echo_reference_fingerprint":fingerprint(&initial.iter()
+        "context_withheld": !diagnostics.withheld_context.is_empty(),
+        "echo_reference_fingerprint":fingerprint(&reference.iter()
             .map(|turn| (&turn.english, &turn.korean)).collect::<Vec<_>>()),
         "diagnostics":diagnostics,
     })
@@ -143,6 +151,7 @@ struct Options {
     duration_ms: Option<u64>,
     drain: Duration,
     stop_at_eof: bool,
+    record: bool,
 }
 
 impl Options {
@@ -151,7 +160,7 @@ impl Options {
             "Usage: CueThread --eval-meeting <mp4> --out <new directory> ",
             "[--mic-track <file>] [--loop-mic] [--qwen-model <absolute directory path>] ",
             "[--hy-model <absolute GGUF path>] [--start-ms N] [--duration-ms N] ",
-            "[--drain-seconds N] [--stop-at-eof]"
+            "[--drain-seconds N] [--stop-at-eof] [--record]"
         );
         let mut args = args.into_iter();
         let media = args.next().ok_or(usage)?.into();
@@ -160,11 +169,19 @@ impl Options {
         let mut duration_ms = None;
         let mut drain = Duration::from_secs(180);
         let mut stop_at_eof = false;
+        let mut record = false;
         let mut microphone = None;
         let mut loop_microphone = false;
         let mut qwen_model = None;
         let mut hy_model = None;
         while let Some(flag) = args.next() {
+            if flag == "--record" {
+                if !cfg!(target_os = "macos") {
+                    return Err("Recording replay requires macOS.".into());
+                }
+                record = true;
+                continue;
+            }
             if flag == "--stop-at-eof" {
                 stop_at_eof = true;
                 continue;
@@ -211,6 +228,7 @@ impl Options {
             duration_ms,
             drain,
             stop_at_eof,
+            record,
         })
     }
 }
@@ -248,7 +266,7 @@ impl Ring {
         self.max_pacing_late_us = self.max_pacing_late_us.max(late.as_micros() as u64);
     }
 
-    fn read(&mut self, start_ms: i64, end_ms: i64) -> Vec<i16> {
+    fn read(&mut self, start_ms: i64, end_ms: i64, consume: bool) -> Vec<i16> {
         let first = start_ms.max(0) as u64 * 16;
         let last = end_ms.max(0) as u64 * 16;
         let count = last.saturating_sub(first);
@@ -262,8 +280,7 @@ impl Ring {
             self.unavailable_samples += count;
             return Vec::new();
         }
-        // Only the ASR worker asks for <=80 ms. Speaker reads are >=1.3 s.
-        if count <= FRAME_SAMPLES as u64 {
+        if consume {
             self.consumed = self.consumed.max(last);
         }
         (first..last)
@@ -311,9 +328,31 @@ impl crate::capture::Capture for Capture {
         start: i64,
         end: i64,
     ) -> Vec<i16> {
+        self.samples(source, (session, epoch), start, end, false)
+    }
+    fn read_asr(
+        &self,
+        session: u64,
+        source: InputSource,
+        epoch: u64,
+        start: i64,
+        end: i64,
+    ) -> Vec<i16> {
+        self.samples(source, (session, epoch), start, end, true)
+    }
+}
+impl Capture {
+    fn samples(
+        &self,
+        source: InputSource,
+        (session, epoch): (u64, u64),
+        start: i64,
+        end: i64,
+        consume: bool,
+    ) -> Vec<i16> {
         let mut ring = self.rings[source.index()].lock().unwrap();
         if session == ring.session && epoch == ring.epoch {
-            ring.read(start, end)
+            ring.read(start, end, consume)
         } else {
             Vec::new()
         }
@@ -600,31 +639,39 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         .map_err(|error| format!("Could not create the output directory: {error}"))?;
     let origin = Instant::now();
     let mut journal = Journal::open(&options, origin)?;
-    journal.write(
-        json!({
-            "event":"metadata", "app_version":env!("CARGO_PKG_VERSION"),
-            "bilingual":std::env::var("CUETHREAD_BILINGUAL").as_deref()==Ok("1"),
-            "speaker_experiment":crate::experiments::OPTIONS.speaker,
-            "translation_experiment":crate::experiments::OPTIONS.translation,
-            "preview_experiment":crate::experiments::OPTIONS.previews,
-            "audio_wake_experiment":crate::experiments::OPTIONS.audio_wake,
-            "asr_cadence_experiment":crate::experiments::OPTIONS.asr_cadence,
-            "measurement":"production_path_paced", "speed":1.0, "sample_rate":RATE,
-            "channels":1, "sample_format":"s16le", "frame_samples":FRAME_SAMPLES,
-            "frame_ms":80, "ui_tick_ms":40, "ring_ms":60_000,
-            "clip_start_ms":options.start_ms, "requested_duration_ms":options.duration_ms,
-            "stop_at_eof":options.stop_at_eof,
-            "microphone_track":options.microphone,"microphone_looped":options.loop_microphone,
-            "speaker_timeline_enabled":crate::speaker_engine::timeline_models().is_some(),
-            "drain_limit_ms":options.drain.as_millis(), "source_path":options.media,
-            "source_probe":probe, "model_start":"cold_process", "os_cache":"uncontrolled",
-            "asr":"Qwen3-ASR", "translation":"Hy-MT3", "speaker":"production_detector",
-            "evaluation_qwen_model":options.qwen_model,
-            "evaluation_hy_model":options.hy_model,
-            "pipeline":"App/start/handle/pump + live::run + translate + speakers::run",
-        }),
-        0,
-    )?;
+    let mut metadata = json!({
+        "event":"metadata", "app_version":env!("CARGO_PKG_VERSION"),
+        "bilingual":std::env::var("CUETHREAD_BILINGUAL").as_deref()==Ok("1"),
+        "speaker_experiment":crate::experiments::OPTIONS.speaker,
+        "translation_experiment":crate::experiments::OPTIONS.translation,
+        "preview_experiment":crate::experiments::OPTIONS.previews,
+        "audio_wake_experiment":crate::experiments::OPTIONS.audio_wake,
+        "asr_cadence_experiment":crate::experiments::OPTIONS.asr_cadence,
+        "measurement":"production_path_paced", "speed":1.0, "sample_rate":RATE,
+        "channels":1, "sample_format":"s16le", "frame_samples":FRAME_SAMPLES,
+        "frame_ms":80, "ui_tick_ms":40, "ring_ms":60_000,
+        "clip_start_ms":options.start_ms, "requested_duration_ms":options.duration_ms,
+        "stop_at_eof":options.stop_at_eof,
+        "microphone_track":options.microphone,"microphone_looped":options.loop_microphone,
+        "speaker_timeline_enabled":crate::speaker_engine::timeline_models().is_some(),
+        "drain_limit_ms":options.drain.as_millis(), "source_path":options.media,
+        "source_probe":probe, "model_start":"cold_process", "os_cache":"uncontrolled",
+        "asr":"Qwen3-ASR", "translation":"Hy-MT3", "speaker":"production_detector",
+        "evaluation_qwen_model":options.qwen_model,
+        "evaluation_hy_model":options.hy_model,
+        "pipeline":"App/start/handle/pump + live::run + translate + speakers::run",
+    });
+    if options.record {
+        metadata["recording"] = json!(true);
+    }
+    let experiments = &crate::experiments::OPTIONS;
+    if !experiments.gate.is_empty() {
+        metadata["gate_experiment"] = json!(experiments.gate);
+    }
+    if !experiments.asr_context.is_empty() {
+        metadata["asr_context_experiment"] = json!(experiments.asr_context);
+    }
+    journal.write(metadata, 0)?;
     journal.flush()?;
 
     let (events, inbox) = mpsc::channel();
@@ -656,6 +703,13 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         }
         // The synthetic capture origin is exactly media sample zero; model loading
         // still runs concurrently and can fall behind this same 60-second ring.
+        #[cfg(target_os = "macos")]
+        if options.record {
+            let path = options.out.join("recording");
+            private_dir().create(&path).map_err(|e| e.to_string())?;
+            app.library.audio.prepare(true);
+            app.library.audio.start_in(Ok(path), &app.pipeline);
+        }
         let mut producers = Vec::new();
         for source in InputSource::ALL {
             let index = source.index();
@@ -837,6 +891,18 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         cancel.store(true, Ordering::Release);
         for producer in producers {
             let _ = producer.join();
+        }
+        #[cfg(target_os = "macos")]
+        if options.record {
+            app.library.audio.finish(&app.pipeline);
+            let audio = app.library.audio.view(false, false);
+            if !app.library.audio.included || audio["error"] != "" {
+                return Err("Replay recording failed.".into());
+            }
+            journal.write(
+                json!({"event":"recording","audio":audio}),
+                decoded_samples / 16,
+            )?;
         }
         let source_ms = decoded_samples / 16;
         journal.captions(&app.pipeline.captions, source_ms, true)?;

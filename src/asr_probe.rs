@@ -85,8 +85,13 @@ fn one_edit(a: &str, b: &str) -> bool {
     a[n + usize::from(a.len() == b.len())..] == b[n + 1..]
 }
 
-pub fn run() -> Result<(), String> {
-    let mut models = Models::new();
+pub fn run(args: Vec<String>) -> Result<(), String> {
+    let checkpoint = match args.as_slice() {
+        [] => None,
+        [flag, path] if flag == "--qwen-model" => Some(std::path::Path::new(path)),
+        _ => return Err("Usage: CueThread --probe-asr [--qwen-model <absolute directory>]".into()),
+    };
+    let mut models = Models::new().with_asr_evaluation_model(checkpoint)?;
     if !models.capabilities().1 {
         return Err("Install an English speech recognition model before running the probe.".into());
     }

@@ -26,7 +26,7 @@ for item in runtime RuntimeLicenses; do
     /usr/bin/rsync -a --delete "$runtime/$item/" "$app/Contents/Resources/$item/"
 done
 install -m 755 -- "$runtime/llama-server" "$app/Contents/Resources/llama-server"
-install -m 644 support/CueThread.icns support/silero_vad.onnx support/Silero-LICENSE.txt "$app/Contents/Resources/"
+install -m 644 support/CueThread.icns support/silero_vad.onnx support/Silero-LICENSE.txt support/Opus-LICENSE.txt "$app/Contents/Resources/"
 install -m 755 -- "$bin" "$app/Contents/MacOS/CueThread"
 install -m 644 -- support/Info.plist "$app/Contents/Info.plist"
 plutil -lint -- "$app/Contents/Info.plist"

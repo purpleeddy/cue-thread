@@ -42,6 +42,15 @@ def emit(value):
     sys.stdout.flush()
 
 
+def deny_network(event, args):
+    # Speaker identification and microphone VAD use only private pipes.
+    if event in ("socket.connect", "socket.bind", "socket.sendto", "socket.sendmsg"):
+        if not isinstance(args[1], (str, bytes)):
+            raise PermissionError("Speaker processing cannot use network sockets.")
+    if event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr", "socket.getnameinfo"):
+        raise PermissionError("Speaker processing cannot use name services.")
+
+
 def protect_process():
     # Disable crash core dumps containing audio. Kill an orphan even if the
     # parent exited while native inference was active instead of closing stdin.
@@ -167,7 +176,10 @@ def load_speech_vad(model: Path, *, live=False):
 
 
 def speech_present(vad, np, encoded):
-    samples = decode_pcm(np, encoded)
+    return detect_samples(vad, decode_pcm(np, encoded))
+
+
+def detect_samples(vad, samples):
     detected = False
     vad.reset()
 
@@ -358,6 +370,18 @@ def microphone_gate(model):
     for line in sys.stdin:
         request = json.loads(line)
         raw = base64.b64decode(request["pcm_s16le"], validate=True)
+        if request.get("isolated") is True:
+            if not 3200 <= len(raw) <= 48000 or len(raw) % 2:
+                raise ValueError("Invalid short response")
+            # Normalize only the detector copy. Use the loudest complete
+            # 20 ms frame to limit gain on replies with a strong onset.
+            samples = np.frombuffer(raw, dtype="<i2").astype(np.float32)
+            blocks = samples[: samples.size // 320 * 320].reshape(-1, 320)
+            peak_rms = math.sqrt(float((blocks * blocks).mean(axis=1).max()))
+            gain = max(4.0, min(16.0, 3000.0 / max(1.0, peak_rms)))
+            speech = detect_samples(vad, np.tanh(samples * gain / 32768))
+            emit({"id": request["id"], "speech": speech})
+            continue
         if not 0 < len(raw) <= 2560:
             raise ValueError("Invalid microphone frame")
         # Boost quiet syllables only in the detector. Soft-limit loud peaks.
@@ -449,6 +473,7 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.addaudithook(deny_network)
     if sys.argv[1:2] == ["--microphone-gate"]:
         microphone_gate(Path(sys.argv[2]))
     else:

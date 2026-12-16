@@ -20,7 +20,11 @@ pub(crate) fn run(
     progress: impl Fn(Value),
 ) -> Result<Value, String> {
     let python = runtime_process::runtime_python();
-    let mut command = runtime_process::local_command(&python);
+    let mut command = if action == "install" {
+        runtime_process::download_command(&python)
+    } else {
+        runtime_process::local_command(&python)
+    };
     command
         .args(["-I", "-B", "-u", "-c", INSTALLER])
         .arg(root)

@@ -1,4 +1,4 @@
-//! Local text archives. All filesystem work runs off the capture and UI lanes.
+//! Local session archives and recoverable recording drafts.
 
 use crate::storage::{private_dir, private_file_options};
 use std::{
@@ -21,6 +21,9 @@ use crate::{
 const SCHEMA: u32 = 1;
 const META: &str = "session.json";
 const CAPTIONS: &str = "captions.jsonl";
+const AUDIO: &str = "audio";
+const RECORDING: &str = "recording.opus";
+const TIMELINE: &str = "timeline.json";
 const MAX_META_BYTES: u64 = 16_384;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -31,9 +34,11 @@ pub(crate) struct SessionMeta {
     pub created_at_ms: u64,
     pub elapsed_ms: u64,
     pub caption_count: usize,
+    #[serde(default)]
+    pub audio_bytes: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct Draft {
     pub id: String,
     pub created_at_ms: u64,
@@ -57,6 +62,7 @@ pub(crate) struct Save {
     pub created_at_ms: u64,
     pub elapsed_ms: u64,
     pub captions: Vec<ArchivedCaption>,
+    pub include_audio: bool,
 }
 
 pub(crate) struct Opened {
@@ -66,6 +72,22 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
+    pub fn captions(&self) -> &[ArchivedCaption] {
+        &self.captions
+    }
+
+    pub fn seek(&mut self, ms: u64) {
+        let index = self
+            .captions
+            .partition_point(|row| row.at_ms.max(0) as u64 <= ms)
+            .saturating_sub(1);
+        if !(self.page_end.saturating_sub(HISTORY_PAGE)..self.page_end).contains(&index) {
+            self.page_end = (index + HISTORY_STEP)
+                .max(HISTORY_PAGE)
+                .min(self.captions.len());
+        }
+    }
+
     pub fn navigate(&mut self, action: HistoryAction) {
         self.page_end = match action {
             HistoryAction::Older => self
@@ -96,6 +118,7 @@ pub(crate) enum Command {
     Open(String),
     Reveal(String),
     Trash(String),
+    TrashAudio(String),
 }
 
 pub(crate) enum Change {
@@ -104,6 +127,7 @@ pub(crate) enum Change {
     Opened(Result<Opened, String>),
     Revealed(Result<(), String>),
     Trashed(Result<String, String>),
+    AudioTrashed(Result<SessionMeta, String>),
 }
 
 pub(crate) fn start(events: Sender<Event>) -> (Sender<Command>, thread::JoinHandle<()>) {
@@ -148,6 +172,11 @@ pub(crate) fn start(events: Sender<Event>) -> (Sender<Command>, thread::JoinHand
                         .ok_or_else(|| "선택한 기록의 폴더를 찾을 수 없습니다.".to_string())
                         .map(|(_, path)| platform::reveal_record(path)),
                 ),
+                Command::TrashAudio(id) => {
+                    Change::AudioTrashed(root.as_ref().map_err(Clone::clone).and_then(|root| {
+                        trash_audio(root, &mut records, &id, platform::trash_record)
+                    }))
+                }
                 Command::Trash(id) => {
                     let result = root.as_ref().map_err(Clone::clone).and_then(|root| {
                         trash_record(root, &mut records, &id, platform::trash_record)
@@ -169,6 +198,22 @@ fn trash_record(
     id: &str,
     move_to_trash: impl FnOnce(&Path) -> bool,
 ) -> Result<(), String> {
+    let (index, resolved) = checked_record(root, records, id)?;
+    if !move_to_trash(&resolved) {
+        return Err(
+            "기록을 휴지통으로 옮기지 못했습니다. 폴더 접근 권한을 확인한 뒤 다시 시도하세요."
+                .into(),
+        );
+    }
+    records.remove(index);
+    Ok(())
+}
+
+fn checked_record(
+    root: &Path,
+    records: &[(SessionMeta, PathBuf)],
+    id: &str,
+) -> Result<(usize, PathBuf), String> {
     let missing = || "선택한 번역 기록을 찾을 수 없습니다.".to_string();
     let index = records
         .iter()
@@ -187,14 +232,38 @@ fn trash_record(
     {
         return Err(missing());
     }
-    if !move_to_trash(&resolved) {
-        return Err(
-            "기록을 휴지통으로 옮기지 못했습니다. 폴더 접근 권한을 확인한 뒤 다시 시도하세요."
-                .into(),
-        );
+    Ok((index, resolved))
+}
+
+fn trash_audio(
+    root: &Path,
+    records: &mut [(SessionMeta, PathBuf)],
+    id: &str,
+    move_to_trash: impl FnOnce(&Path) -> bool,
+) -> Result<SessionMeta, String> {
+    let (index, folder) = checked_record(root, records, id)?;
+    let mut meta = records[index].0.clone();
+    let audio = folder.join(AUDIO);
+    if meta.caption_count == 0 || meta.audio_bytes == 0 || !is_directory(&audio) {
+        return Err("녹음만 삭제할 수 없는 기록입니다.".into());
     }
-    records.remove(index);
-    Ok(())
+    meta.audio_bytes = 0;
+    let pending = folder.join(format!(".{}.json", Draft::start().id));
+    let result = (|| {
+        write_meta(&pending, &meta)?;
+        if !move_to_trash(&audio) {
+            return Err(io::Error::other("Failed to trash audio"));
+        }
+        // A successful trash cannot be undone here. read_meta also handles
+        // missing audio if publishing the metadata is interrupted.
+        records[index].0 = meta.clone();
+        fs::rename(&pending, folder.join(META))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(pending);
+        return Err("녹음 삭제를 완료하지 못했습니다. 폴더 접근 권한을 확인하세요.".into());
+    }
+    Ok(meta)
 }
 
 fn archive_root() -> Result<PathBuf, String> {
@@ -204,6 +273,124 @@ fn archive_root() -> Result<PathBuf, String> {
     directory
         .filter(|path| path.is_absolute())
         .ok_or_else(|| "번역 기록 폴더의 위치를 확인할 수 없습니다.".into())
+}
+
+fn is_directory(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|info| info.is_dir())
+}
+
+fn draft_path(root: &Path, id: &str) -> io::Result<PathBuf> {
+    if !valid_id(id) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut path = root.to_owned();
+    for name in [".drafts", id] {
+        path.push(name);
+        match path.symlink_metadata() {
+            Ok(info) if info.is_dir() => {}
+            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(path)
+}
+
+pub(crate) fn draft_dir(id: &str) -> io::Result<PathBuf> {
+    let path = draft_path(&archive_root().map_err(io::Error::other)?, id)?;
+    private_dir().recursive(true).create(&path)?;
+    Ok(path)
+}
+
+fn remove_draft(root: &Path, id: &str) -> io::Result<()> {
+    match fs::remove_dir_all(draft_path(root, id)?) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+pub(crate) fn discard_draft(id: &str) -> io::Result<()> {
+    remove_draft(&archive_root().map_err(io::Error::other)?, id)
+}
+
+pub(crate) fn audio_dir(id: &str) -> Option<PathBuf> {
+    let root = archive_root().ok()?;
+    let records = read_index(&root).ok()?;
+    let (index, folder) = checked_record(&root, &records, id).ok()?;
+    (records[index].0.audio_bytes > 0).then(|| folder.join(AUDIO))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn recoverable() -> Vec<Draft> {
+    Vec::new()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn recoverable() -> Vec<Draft> {
+    let Ok(root) = archive_root() else {
+        return Vec::new();
+    };
+    recoverable_in(&root)
+}
+
+#[cfg(target_os = "macos")]
+fn recoverable_in(root: &Path) -> Vec<Draft> {
+    let drafts = root.join(".drafts");
+    if !is_directory(&drafts) {
+        return Vec::new();
+    }
+    let mut found: Vec<_> = dirs(&drafts, valid_id)
+        .filter_map(|path| {
+            let id = path.file_name()?.to_str()?;
+            let (stamp, pid) = id.split_once('-')?;
+            u32::from_str_radix(pid, 16).ok()?;
+            let created_at_ms = (u128::from_str_radix(stamp, 16).ok()? / 1_000_000)
+                .try_into()
+                .ok()?;
+            // A second app instance must not offer an active session for recovery.
+            let lock = path.join(".active");
+            if lock.try_exists().ok()? {
+                if !lock.symlink_metadata().ok()?.is_file() {
+                    return None;
+                }
+                let file = File::options().write(true).open(lock).ok()?;
+                file.try_lock().ok()?;
+            }
+            let audio = path.join(AUDIO);
+            if recording_size(&audio).is_err() || crate::recording::info(&audio).ok()?.1 == 0 {
+                return None;
+            }
+            Some(Draft {
+                id: id.into(),
+                created_at_ms,
+            })
+        })
+        .collect();
+    if !found.is_empty() {
+        // A crash can occur after publishing an archive but before draft cleanup.
+        let saved = read_index(root).unwrap_or_default();
+        found.retain(|draft| {
+            if saved.iter().any(|(meta, _)| meta.id == draft.id) {
+                let _ = remove_draft(root, &draft.id);
+                return false;
+            }
+            true
+        });
+        found.sort_by_key(|draft| std::cmp::Reverse(draft.created_at_ms));
+    }
+    found
+}
+
+fn recording_size(audio: &Path) -> io::Result<u64> {
+    if !is_directory(audio) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let opus = audio.join(RECORDING).symlink_metadata()?;
+    let timeline = audio.join(TIMELINE).symlink_metadata()?;
+    if !opus.is_file() || opus.len() == 0 || !timeline.is_file() || timeline.len() == 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(opus.len())
 }
 
 fn dirs(parent: &Path, filter: impl Fn(&str) -> bool) -> impl Iterator<Item = PathBuf> {
@@ -258,8 +445,14 @@ fn read_meta(path: &Path) -> io::Result<SessionMeta> {
     if !info.is_file() || info.len() > MAX_META_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let meta: SessionMeta = serde_json::from_reader(BufReader::new(File::open(path)?))?;
-    if meta.schema_version != SCHEMA || !valid_id(&meta.id) || meta.caption_count == 0 {
+    let mut meta: SessionMeta = serde_json::from_reader(BufReader::new(File::open(path)?))?;
+    if meta.audio_bytes > 0 {
+        meta.audio_bytes = recording_size(&path.with_file_name(AUDIO)).unwrap_or_default();
+    }
+    if meta.schema_version != SCHEMA
+        || !valid_id(&meta.id)
+        || (meta.caption_count == 0 && meta.audio_bytes == 0)
+    {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(meta)
@@ -287,7 +480,7 @@ fn read_record(meta: SessionMeta, folder: &Path) -> io::Result<Opened> {
 }
 
 fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
-    if !valid_id(&save.id) || save.captions.is_empty() {
+    if !valid_id(&save.id) || (save.captions.is_empty() && !save.include_audio) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let stamp =
@@ -312,7 +505,16 @@ fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
         .filter(|character| !character.is_control())
         .take(80)
         .collect::<String>();
+    let source = save
+        .include_audio
+        .then(|| draft_path(root, &save.id).map(|p| p.join(AUDIO)))
+        .transpose()?;
     let meta = SessionMeta {
+        audio_bytes: source
+            .as_deref()
+            .map(recording_size)
+            .transpose()?
+            .unwrap_or_default(),
         schema_version: SCHEMA,
         id: save.id,
         title: if title.trim().is_empty() {
@@ -324,13 +526,26 @@ fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
         elapsed_ms: save.elapsed_ms,
         caption_count: save.captions.len(),
     };
-    let staging = month.join(format!(".{}.saving", Draft::start().id));
+    // Keep interrupted audio copies inside the draft so discarding it removes them all.
+    let staging_parent = match &source {
+        Some(_) => draft_path(root, &meta.id)?,
+        None => month,
+    };
+    let staging = staging_parent.join(format!(".{}.saving", Draft::start().id));
     private_dir().create(&staging)?;
     let result = (|| {
-        write_file(&staging.join(META), |out| {
-            serde_json::to_writer_pretty(&mut *out, &meta)?;
-            writeln!(out)
-        })?;
+        if let Some(source) = source {
+            let target = staging.join(AUDIO);
+            private_dir().create(&target)?;
+            for name in [RECORDING, TIMELINE] {
+                // Keep the draft recoverable until the entire archive is published.
+                write_file(&target.join(name), |out| {
+                    io::copy(&mut File::open(source.join(name))?, out)?;
+                    Ok(())
+                })?;
+            }
+        }
+        write_meta(&staging.join(META), &meta)?;
         write_file(&staging.join(CAPTIONS), |out| {
             for caption in &save.captions {
                 serde_json::to_writer(&mut *out, caption)?;
@@ -346,7 +561,16 @@ fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
     if result.is_err() {
         let _ = fs::remove_dir_all(&staging);
     }
-    result.map(|()| (meta, final_path))
+    result?;
+    let _ = remove_draft(root, &meta.id);
+    Ok((meta, final_path))
+}
+
+fn write_meta(path: &Path, meta: &SessionMeta) -> io::Result<()> {
+    write_file(path, |out| {
+        serde_json::to_writer_pretty(&mut *out, meta)?;
+        writeln!(out)
+    })
 }
 
 fn write_file(

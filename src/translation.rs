@@ -7,18 +7,23 @@ use std::sync::{
 };
 
 mod context;
+mod measurements;
 mod retry;
 mod validation;
 
-pub(crate) use context::{CONTEXT_CANDIDATES, ContextTurn, MAX_CONTEXT_GAP_MS, topic_change};
+pub(crate) use context::{
+    CONTEXT_CANDIDATES, ContextTurn, MAX_CONTEXT_GAP_MS, is_standalone_acknowledgment, topic_change,
+};
 #[cfg(test)]
 pub(crate) use context::{Experiment, translation_context};
+pub(crate) use measurements::important_numbers;
 pub(crate) use retry::TranslationDiagnostics;
+#[cfg(test)]
 use retry::translate_checked_with;
 use validation::Review;
+pub(crate) use validation::cardinal;
 #[cfg(test)]
 pub(crate) use validation::translation_review;
-pub(crate) use validation::{cardinal, important_numbers};
 
 impl Review {
     pub(crate) const fn message(self) -> &'static str {
@@ -36,7 +41,21 @@ impl Review {
 }
 
 pub(crate) const CONTEXT_ECHO_REVIEW: &str = Review::ContextEcho.message();
+pub(crate) const SCRIPT_REVIEW: &str = "한국어 번역에 원문이나 용어집에 없는 일본어 표기가 섞였습니다. 원문을 확인하거나 다시 번역해 주세요.";
 
+pub(crate) fn is_caption_review(message: &str) -> bool {
+    matches!(message, CONTEXT_ECHO_REVIEW | SCRIPT_REVIEW)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TranslationPass {
+    Standard,
+    Review,
+    Script,
+}
+
+// Keep the diagnostic sample separate from the latency-sensitive session probe.
+const WARMUP: &str = "Thank you.";
 pub(crate) const SAMPLE: &str = "This is the story of a young woman who married an older man for security, but unexpectedly found true love.";
 
 pub(crate) fn translate(
@@ -54,21 +73,19 @@ pub(crate) fn translate(
                     continue;
                 }
                 models.set_cancellation(Arc::clone(&active), session);
-                let mut draft = work.as_mut().and_then(|w| w.duration_draft.take());
-                let (source, context) = work.as_ref().map_or((SAMPLE, &[][..]), |work| {
+                let draft = work.as_mut().and_then(|w| w.duration_draft.take());
+                let (source, context) = work.as_ref().map_or((WARMUP, &[][..]), |work| {
                     (work.text.as_str(), work.context.as_slice())
                 });
                 // Reuse the contextual draft as the first pass. Only the
                 // corrective, context-free request needs another model call.
-                let (result, diagnostics) = translate_checked_with(
+                let (result, diagnostics) = translate_work(
+                    &mut models,
                     source,
                     context,
                     work.as_ref().is_some_and(|work| work.is_final),
-                    models.translation_experiment,
-                    |source, context, review| match draft.take() {
-                        Some(text) => Ok(text),
-                        None => models.translate_with_review(source, context, review),
-                    },
+                    work.as_ref().map_or(&[], |w| w.rejected_context.as_slice()),
+                    draft,
                 );
                 if let Some(work) = work.as_mut() {
                     work.diagnostics = diagnostics;
@@ -95,12 +112,38 @@ pub(crate) fn translate_checked(
     context: &[ContextTurn],
     verify_final: bool,
 ) -> (Result<String, String>, TranslationDiagnostics) {
-    translate_checked_with(
+    translate_work(models, source, context, verify_final, &[], None)
+}
+
+fn translate_work(
+    models: &mut Models,
+    source: &str,
+    context: &[ContextTurn],
+    verify_final: bool,
+    rejected: &[String],
+    mut draft: Option<String>,
+) -> (Result<String, String>, TranslationDiagnostics) {
+    let terms = models.translation_terms(source);
+    let price = terms
+        .is_empty()
+        .then(|| measurements::normalized_price(source))
+        .flatten();
+    retry::translate_excluding(
         source,
         context,
         verify_final,
         models.translation_experiment,
-        |source, context, review| models.translate_with_review(source, context, review),
+        rejected,
+        &terms,
+        |source, context, pass| match draft.take() {
+            Some(text) => Ok(text),
+            None => models.translate_with_review(
+                price.as_deref().unwrap_or(source),
+                context,
+                &terms,
+                pass,
+            ),
+        },
     )
 }
 

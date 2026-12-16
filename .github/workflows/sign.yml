@@ -59,6 +59,9 @@ jobs:
           test -z "$(find CueThread.app -type l -print -quit)"
           codesign --verify --strict --deep CueThread.app
           test "$(plutil -extract CFBundleIdentifier raw CueThread.app/Contents/Info.plist)" = com.cuethread.mac
+      - name: Install pinned Finder layout tools
+        run: |
+          python3 -m pip install --require-hashes --only-binary=:all: --target target/dmg-tools -r .github/packaging/requirements.txt
       - name: Sign with Developer ID
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}

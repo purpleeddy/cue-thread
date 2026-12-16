@@ -104,14 +104,16 @@ fn clock_is_derived_from_total_samples_without_per_frame_drift() {
 fn ring_preserves_ranges_and_reports_real_overwrite() {
     let mut ring = Ring::default();
     ring.append(&vec![7; RING_SAMPLES], Duration::ZERO);
-    assert_eq!(ring.read(0, 80), vec![7; 1_280]);
+    assert_eq!(ring.read(0, 80, false), vec![7; 1_280]);
+    assert_eq!(ring.consumed, 0);
+    assert_eq!(ring.read(0, 80, true), vec![7; 1_280]);
     ring.append(&vec![9; 1_280], Duration::ZERO);
     assert_eq!(ring.overwritten_unconsumed_samples, 0);
     ring.append(&vec![9; 1_280], Duration::ZERO);
     assert_eq!(ring.overwritten_unconsumed_samples, 1_280);
-    assert!(ring.read(0, 80).is_empty());
+    assert!(ring.read(0, 80, true).is_empty());
     assert_eq!(ring.unavailable_reads, 1);
-    assert_eq!(ring.read(60_000, 60_080), vec![9; 1_280]);
+    assert_eq!(ring.read(60_000, 60_080, true), vec![9; 1_280]);
 }
 #[test]
 fn clip_options_are_explicit_and_pacing_cannot_be_accelerated() {

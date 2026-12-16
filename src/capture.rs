@@ -12,6 +12,19 @@ pub(crate) trait Capture: Send + Sync {
         end_ms: i64,
     ) -> Vec<i16>;
 
+    // Only ASR advances the recognition cursor. Recording and speaker reads
+    // may request the same range before or after the recognizer.
+    fn read_asr(
+        &self,
+        session: u64,
+        source: InputSource,
+        epoch: u64,
+        start: i64,
+        end: i64,
+    ) -> Vec<i16> {
+        self.read_audio(session, source, epoch, start, end)
+    }
+
     // Finite media sources signal EOF independently of the native stop handshake.
     fn stop_audio(&self, _session: u64, _source: InputSource, _epoch: u64) {}
     fn freeze_audio(&self, _session: u64, _source: InputSource, _epoch: u64) -> i64 {

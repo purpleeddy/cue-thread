@@ -55,11 +55,11 @@ def interface(html):
     try:
         theme = theme_path().read_text(encoding="ascii")
     except (OSError, UnicodeError):
-        theme = "dark"
+        theme = "system"
     if theme not in THEMES:
-        theme = "dark"
+        theme = "system"
     platform = "windows" if WINDOWS else "linux"
-    html = html.replace('data-theme="dark"', f'data-theme="{theme}" data-desktop="{platform}"', 1)
+    html = html.replace('data-theme="system"', f'data-theme="{theme}" data-desktop="{platform}"', 1)
     # pywebview 6.2.1 generates its JS API functions using new Function.
     return html.replace("script-src 'unsafe-inline'", "script-src 'unsafe-inline' 'unsafe-eval'", 1)
 

@@ -781,6 +781,7 @@ fn final_caption_retries_a_failed_draft_once_in_either_order() {
     for arrives_after_final in [false, true] {
         for failure in [
             Err("일시적인 연결 실패".into()),
+            Err(crate::translation::SCRIPT_REVIEW.into()),
             Ok("상한을 50으로 두세요.".into()),
         ] {
             let mut captions = Captions::default();
@@ -1103,6 +1104,59 @@ fn retrying_the_same_source_preserves_korean_and_reports_repeated_failure() {
 }
 
 #[test]
+fn script_failure_keeps_a_good_preview_and_never_retries_the_same_bad_draft() {
+    use crate::translation::SCRIPT_REVIEW;
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    let first = "Enable remote monitoring.";
+    let expanded = "Enable remote monitoring. Review telemetry.";
+    let complete = "Enable remote monitoring. Review telemetry. Check the logs.";
+    captions.ingest(1, 0, 1500, false, first, vec![], false, now);
+    let draft = captions.next_translation(now + PREVIEW_INTERVAL).unwrap();
+    let good = "원격 모니터링을 켜세요.";
+    assert!(captions.translated(&draft, Ok(good.into())));
+    for (index, source) in [expanded, complete].into_iter().enumerate() {
+        let ready = now + Duration::from_secs(3 + index as u64 * 3);
+        captions.ingest(
+            1,
+            0,
+            2200 + index as i64 * 500,
+            false,
+            source,
+            vec![],
+            false,
+            ready,
+        );
+        let work = captions.next_translation(ready).unwrap();
+        assert_eq!(work.text, source);
+        assert!(work.rejected_context.is_empty());
+        assert!(captions.translated(&work, Err(SCRIPT_REVIEW.into())));
+        assert_eq!(captions.views()[0].korean, good);
+        assert!(
+            captions
+                .next_translation(ready + PREVIEW_INTERVAL)
+                .is_none()
+        );
+    }
+    let ready = now + Duration::from_secs(9);
+    captions.ingest(1, 0, 3000, true, complete, vec![], false, ready);
+    let final_work = captions.next_translation(ready).unwrap();
+    assert!(final_work.is_final);
+    assert!(captions.translated(&final_work, Err(SCRIPT_REVIEW.into())));
+    assert_eq!(captions.entries[0].translated_source, first);
+    assert_eq!(captions.views()[0].korean, good);
+    assert!(captions.views()[0].status == CaptionStatus::Uncertain);
+    assert_eq!(captions.views()[0].reason, SCRIPT_REVIEW);
+    assert!(
+        captions
+            .next_translation(ready + Duration::from_secs(30))
+            .is_none()
+    );
+    captions.retry_failed_translations();
+    assert!(captions.next_translation(ready).unwrap().is_final);
+}
+
+#[test]
 fn unresolved_echo_keeps_prior_korean_and_requires_an_explicit_retry() {
     let mut captions = Captions::default();
     let now = Instant::now();
@@ -1347,5 +1401,223 @@ fn translation_checks_bind_units_to_values_across_reordering() {
             valid,
             "{source}"
         );
+    }
+}
+
+#[test]
+fn corrected_source_can_use_context_rejected_by_a_different_draft() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    let prior = "Return the parcel to the front desk.";
+    captions.ingest(1, 0, 1500, true, prior, vec![], false, now);
+    let work = captions.next_translation(now).unwrap();
+    captions.translated(&work, Ok("소포를 안내 데스크에 맡겨 주세요.".into()));
+    captions.ingest(
+        2,
+        1600,
+        3000,
+        false,
+        "Lunch starts after the inspection.",
+        vec![],
+        false,
+        now,
+    );
+    let ready = now + PREVIEW_INTERVAL;
+    let mut draft = captions.next_translation(ready).unwrap();
+    draft.diagnostics.initial_context.clone_from(&draft.context);
+    draft.diagnostics.unresolved_echo = true;
+    assert!(captions.translated(&draft, Err(CONTEXT_ECHO_REVIEW.into())));
+    captions.ingest(
+        2,
+        1600,
+        3100,
+        true,
+        "She agreed to it.",
+        vec![],
+        false,
+        ready,
+    );
+    let corrected = captions.next_translation(ready + FRAGMENT_GRACE).unwrap();
+    assert!(corrected.rejected_context.is_empty());
+    assert_eq!(corrected.context[0].english, prior);
+}
+
+#[test]
+fn first_echo_recovers_latest_preview_once_and_only_for_that_caption() {
+    for grows in [false, true] {
+        let mut captions = Captions::default();
+        let now = Instant::now();
+        let prior = "Return the parcel to the front desk.";
+        captions.ingest(1, 0, 1500, true, prior, vec![], false, now);
+        let work = captions.next_translation(now).unwrap();
+        captions.translated(&work, Ok("소포를 안내 데스크에 맡겨 주세요.".into()));
+        let first = "Lunch starts after the inspection.";
+        let expanded = "Lunch starts after the inspection. Dinner is later.";
+        captions.ingest(2, 1600, 3000, false, first, vec![], false, now);
+        let ready = now + PREVIEW_INTERVAL;
+        let mut draft = captions.next_translation(ready).unwrap();
+        draft.diagnostics.initial_context.clone_from(&draft.context);
+        draft.diagnostics.unresolved_echo = true;
+        if grows {
+            captions.ingest(2, 1600, 4000, false, expanded, vec![], false, ready);
+        }
+        assert!(captions.translated(&draft, Err(CONTEXT_ECHO_REVIEW.into())));
+        let mut recovery = captions.next_translation(ready).unwrap();
+        assert_eq!(recovery.text, if grows { expanded } else { first });
+        assert_eq!(recovery.rejected_context, [prior]);
+        recovery.diagnostics.unresolved_echo = true;
+        assert!(captions.translated(&recovery, Err(CONTEXT_ECHO_REVIEW.into())));
+        assert!(captions.next_translation(ready + FRAGMENT_GRACE).is_none());
+        captions.ingest(3, 4100, 5500, true, "Let us move on.", vec![], false, ready);
+        assert!(
+            captions
+                .next_translation(ready)
+                .unwrap()
+                .rejected_context
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn punctuated_replies_bypass_fragment_grace_only_after_confirmation() {
+    let now = Instant::now();
+    for (text, immediate) in [
+        ("Yes.", true),
+        ("Okay!", true),
+        ("Thank you.", true),
+        ("Thanks", false),
+        ("Okay?", false),
+        ("Yes,", false),
+        ("Miss Clark.", false),
+        ("Five.", false),
+    ] {
+        let mut captions = Captions::default();
+        captions.ingest(1, 0, 500, false, text, vec![], false, now);
+        assert!(captions.next_translation(now).is_none());
+        captions.ingest(1, 0, 500, true, text, vec![], false, now);
+        assert_eq!(
+            captions.next_translation(now).is_some(),
+            immediate,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn confirmed_short_lines_credit_only_continuous_low_risk_draft_time() {
+    let now = Instant::now();
+    let final_at = now + FRAGMENT_GRACE;
+    for (draft, text, immediate) in [
+        ("Free samples.", "Free samples.", true),
+        ("Great!", "Great!", true),
+        ("Free samples.", "New samples.", false),
+        ("Five.", "Five.", false),
+        ("Not yet.", "Not yet.", false),
+        ("Miss Clark.", "Miss Clark.", false),
+        ("Applause", "Applause", false),
+    ] {
+        let mut captions = Captions::default();
+        captions.ingest(1, 0, 500, false, draft, vec![], false, now);
+        assert!(captions.next_translation(final_at).is_none());
+        captions.ingest(1, 0, 1000, true, text, vec![], false, final_at);
+        assert_eq!(
+            captions.next_translation(final_at).is_some(),
+            immediate,
+            "{text}"
+        );
+        if !immediate {
+            assert!(
+                captions
+                    .next_translation(final_at + FRAGMENT_GRACE)
+                    .is_some()
+            );
+        }
+    }
+}
+
+#[test]
+fn reverting_a_draft_restarts_fragment_grace() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    let half = FRAGMENT_GRACE / 2;
+    for (i, text) in ["Free samples.", "Fresh samples.", "Free samples."]
+        .iter()
+        .enumerate()
+    {
+        captions.ingest(1, 0, 500, false, text, vec![], false, now + half * i as u32);
+    }
+    captions.ingest(
+        1,
+        0,
+        1000,
+        true,
+        "Free samples.",
+        vec![],
+        false,
+        now + half * 3,
+    );
+    assert!(captions.next_translation(now + half * 3).is_none());
+    assert!(captions.next_translation(now + half * 4).is_some());
+}
+
+#[test]
+fn a_new_line_beats_a_refresh_but_cannot_starve_it() {
+    for overdue in [false, true] {
+        let mut captions = Captions::default();
+        let now = Instant::now();
+        captions.ingest(1, 0, 1000, false, "Here is the plan.", vec![], false, now);
+        let first = captions.next_translation(now + PREVIEW_INTERVAL).unwrap();
+        assert!(captions.translated(&first, Ok("계획입니다.".into())));
+        let later = now + PREVIEW_INTERVAL * if overdue { 4 } else { 3 };
+        captions.ingest(
+            1,
+            0,
+            3000,
+            false,
+            "Here is the plan. We should meet on Tuesday.",
+            vec![],
+            false,
+            later,
+        );
+        captions.ingest(2, 3100, 3500, true, "Thank you.", vec![], false, later);
+        let next = captions
+            .next_translation_with_previews(later, true, true)
+            .unwrap();
+        assert_eq!(next.id, if overdue { 1 } else { 2 });
+    }
+}
+
+#[test]
+fn a_long_draft_does_not_defer_a_new_negation_or_quantity() {
+    let now = Instant::now();
+    for (tail, immediate) in [("Not yet.", true), ("Five days.", true), ("We can.", false)] {
+        let mut c = Captions::default();
+        let text = "We can send the updated files to the team.";
+        c.ingest(1, 0, 4000, false, text, vec![], false, now);
+        let first = c.next_translation(now + PREVIEW_INTERVAL).unwrap();
+        c.translated(&first, Ok("팀에 수정한 파일을 보낼 수 있어요.".into()));
+        let ready = now + PREVIEW_INTERVAL * 2;
+        c.ingest(
+            1,
+            0,
+            5000,
+            false,
+            &format!("{text} {tail}"),
+            vec![],
+            false,
+            ready,
+        );
+        assert_eq!(
+            c.next_translation_with_previews(ready, true, true)
+                .is_some(),
+            immediate
+        );
+        if !immediate {
+            assert!(
+                c.next_translation_with_previews(ready + UPDATE_INTERVAL, true, true)
+                    .is_some()
+            );
+        }
     }
 }

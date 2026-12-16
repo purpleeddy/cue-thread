@@ -10,6 +10,8 @@ type UiCallback = extern "C" fn(*const c_char);
 type AudioCallback = extern "C" fn(u64, u32, u64, *const c_char);
 
 unsafe extern "C" {
+    fn ct_recording_default() -> bool;
+    fn ct_save_recording_default(enabled: bool);
     fn ct_window_run(html: *const c_char, callback: UiCallback);
     fn ct_window_send(json: *const c_char);
     fn ct_open_audio_settings();
@@ -147,4 +149,12 @@ extern "C" fn audio_event(session: u64, source: u32, epoch: u64, pointer: *const
             event,
         });
     }
+}
+
+pub fn recording_default() -> bool {
+    unsafe { ct_recording_default() }
+}
+
+pub fn save_recording_default(enabled: bool) {
+    unsafe { ct_save_recording_default(enabled) }
 }

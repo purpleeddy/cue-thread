@@ -76,6 +76,22 @@ fn vocabulary_replaces_user_entries_and_keeps_asr_only_terms_out_of_translation(
 }
 
 #[test]
+fn only_matched_kana_spellings_enter_the_translation_request() {
+    let mut models = Models::new();
+    models.glossary.clear();
+    models.set_user_terms(&[
+        ("Blue Vale".into(), "ブルーベール".into()),
+        ("North Port".into(), "ノースポート".into()),
+        ("Telemetry".into(), String::new()),
+    ]);
+    assert_eq!(
+        models.translation_terms("Use Blue Vale for telemetry."),
+        [("Blue Vale".to_owned(), "ブルーベール".to_owned())]
+    );
+    assert!(models.translation_terms("For telemetry.").is_empty());
+}
+
+#[test]
 fn glossary_only_supplies_matching_complete_terms() {
     let dictionary = [
         ("shared library".into(), "공유 라이브러리".into()),

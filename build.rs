@@ -14,6 +14,7 @@ fn main() {
     );
     let sources = [
         "native/Audio.swift",
+        "native/Playback.swift",
         "native/Window.swift",
         "native/Device.swift",
     ];
@@ -24,6 +25,13 @@ fn main() {
     let library = output.join("libCueNative.a");
     let compiler = xcrun(&["--find", "swiftc"]);
     let sdk = xcrun(&["--sdk", "macosx", "--show-sdk-path"]);
+    // Invalidate the cached linker path when Xcode replaces a versioned SDK.
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    println!("cargo:rerun-if-env-changed=SDKROOT");
+    println!(
+        "cargo:rerun-if-changed={}",
+        sdk.join("SDKSettings.plist").display()
+    );
     let status = Command::new(&compiler)
         .args([
             "-emit-library",

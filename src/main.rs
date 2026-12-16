@@ -10,6 +10,8 @@ mod inventory;
 #[cfg(windows)]
 mod job;
 mod live;
+#[cfg(target_os = "macos")]
+mod media;
 mod models;
 mod pipeline;
 #[cfg(target_os = "macos")]
@@ -17,7 +19,11 @@ mod platform;
 #[cfg(not(target_os = "macos"))]
 #[path = "desktop.rs"]
 mod platform;
+#[cfg(target_os = "macos")]
+mod playback;
 mod recognition;
+#[cfg(target_os = "macos")]
+mod recording;
 mod runtime_process;
 mod sentences;
 mod session_store;
@@ -50,8 +56,12 @@ const TICK: Duration = Duration::from_millis(40);
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Request {
-    SetBilingual { enabled: bool },
-    SaveVocabulary { vocabulary: recognition::Vocabulary },
+    SetBilingual {
+        enabled: bool,
+    },
+    SaveVocabulary {
+        vocabulary: recognition::Vocabulary,
+    },
     Ready,
     Start,
     Stop,
@@ -64,24 +74,72 @@ enum Request {
     LoadNewerCaptions,
     PauseCaptionFollow,
     ShowLatestCaptions,
-    InstallModels { id: String },
-    PauseInstall { id: String },
-    ResumeInstall { id: String },
-    CancelInstall { id: String },
-    VerifyModels { id: String },
-    BenchmarkModels { id: String },
-    ActivateProfile { id: String },
-    RemoveProfile { id: String },
+    InstallModels {
+        id: String,
+    },
+    PauseInstall {
+        id: String,
+    },
+    ResumeInstall {
+        id: String,
+    },
+    CancelInstall {
+        id: String,
+    },
+    VerifyModels {
+        id: String,
+    },
+    BenchmarkModels {
+        id: String,
+    },
+    ActivateProfile {
+        id: String,
+    },
+    RemoveProfile {
+        id: String,
+    },
     AnalyzeDevice,
     OpenPermissions,
     OpenMicrophonePermissions,
     Refresh,
     PrepareSession,
     OpenLibrary,
-    SaveSession { title: String },
-    OpenSession { id: String },
+    SaveSession {
+        title: String,
+    },
+    OpenSession {
+        id: String,
+    },
     RevealSession,
-    TrashSession { id: String },
+    TrashSession {
+        id: String,
+    },
+    #[cfg(target_os = "macos")]
+    SetRecording {
+        enabled: bool,
+    },
+    #[cfg(target_os = "macos")]
+    SetRecordingDefault {
+        enabled: bool,
+    },
+    #[cfg(target_os = "macos")]
+    SetAudioIncluded {
+        enabled: bool,
+    },
+    #[cfg(target_os = "macos")]
+    TrashAudio,
+    #[cfg(target_os = "macos")]
+    RecoverAudio {
+        discard: bool,
+    },
+    #[cfg(target_os = "macos")]
+    PlayAudio(playback::Play),
+    #[cfg(target_os = "macos")]
+    PauseAudio,
+    #[cfg(target_os = "macos")]
+    FollowAudio {
+        enabled: bool,
+    },
 }
 
 impl Request {
@@ -164,6 +222,12 @@ enum TranslationCommand {
 
 #[derive(Default)]
 struct LibraryState {
+    #[cfg(target_os = "macos")]
+    audio: media::Audio,
+    #[cfg(target_os = "macos")]
+    recording_default: bool,
+    #[cfg(target_os = "macos")]
+    recovery: Vec<session_store::Draft>,
     commands: Option<Sender<session_store::Command>>,
     sessions: Vec<session_store::SessionMeta>,
     selected: Option<session_store::Opened>,
@@ -174,6 +238,28 @@ struct LibraryState {
 }
 
 impl LibraryState {
+    fn audio_bytes(&self) -> u64 {
+        #[cfg(target_os = "macos")]
+        {
+            self.audio.bytes
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            0
+        }
+    }
+
+    fn playing(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.audio.playing()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     fn apply(&mut self, change: session_store::Change) {
         use session_store::Change;
         match change {
@@ -206,7 +292,20 @@ impl LibraryState {
                 }
                 self.message = "번역 기록을 휴지통으로 옮겼습니다.".into();
             }
-            Change::Saved(Err(error))
+            Change::AudioTrashed(Ok(meta)) => {
+                self.busy = false;
+                if let Some(record) = self.sessions.iter_mut().find(|r| r.id == meta.id) {
+                    *record = meta.clone();
+                }
+                if let Some(record) = &mut self.selected
+                    && record.meta.id == meta.id
+                {
+                    record.meta = meta;
+                }
+                self.message = "녹음만 휴지통으로 옮겼습니다.".into();
+            }
+            Change::AudioTrashed(Err(error))
+            | Change::Saved(Err(error))
             | Change::Opened(Err(error))
             | Change::Revealed(Err(error))
             | Change::Trashed(Err(error)) => {
@@ -232,6 +331,7 @@ struct App {
 
 fn interface() -> String {
     include_str!("../ui/index.html")
+        .replace("<!--__CUE_VERSION__-->", env!("CARGO_PKG_VERSION"))
         .replace("/*__CUE_TOKENS__*/", include_str!("../ui/tokens.css"))
         .replace("/*__CUE_STYLE__*/", include_str!("../ui/style.css"))
         .replace(
@@ -245,11 +345,11 @@ fn main() {
     std::sync::LazyLock::force(&experiments::OPTIONS);
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
-        Some("--activate-installed") => {
+        Some(command @ ("--activate-installed" | "--benchmark-installed")) => {
             let result = arguments
                 .next()
                 .ok_or("Provide the installed model profile ID.".to_owned())
-                .and_then(|id| setup::activate_installed(&id));
+                .and_then(|id| setup::check_installed(&id, command == "--activate-installed"));
             match result {
                 Ok(job) => println!("{job}"),
                 Err(e) => {
@@ -270,7 +370,7 @@ fn main() {
             return;
         }
         Some("--probe-asr") => {
-            if let Err(e) = asr_probe::run() {
+            if let Err(e) = asr_probe::run(arguments.collect()) {
                 eprintln!("{e}");
                 std::process::exit(2);
             }
@@ -347,6 +447,11 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
     }
     let (library, wait_library) = session_store::start(events.clone());
     app.library.commands = Some(library);
+    #[cfg(target_os = "macos")]
+    {
+        app.library.recording_default = platform::recording_default();
+        app.library.recovery = session_store::recoverable();
+    }
     app.library.show = true;
     app.setup.launch(
         "scan",
@@ -356,7 +461,7 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
     );
     let mut last_ui = Instant::now() - TICK;
     loop {
-        let wait = if app.dirty || app.pipeline.phase.session_active() {
+        let wait = if app.dirty || app.library.playing() || app.pipeline.phase.session_active() {
             TICK
         } else {
             Duration::from_secs(5)
@@ -443,6 +548,8 @@ impl App {
     }
 
     fn shutdown(mut self, workers: [Receiver<()>; 3]) {
+        #[cfg(target_os = "macos")]
+        self.library.audio.finish(&self.pipeline);
         self.pipeline.end(Phase::Stopped, Instant::now());
         // Close the command queues before waiting for model calls to unwind.
         drop(self);
@@ -474,7 +581,13 @@ impl App {
     }
 
     fn pump(&mut self, now: Instant) -> Option<TranslationDispatch> {
+        #[cfg(target_os = "macos")]
+        self.media_tick(now);
         let dispatch = self.pipeline.pump(now);
+        #[cfg(target_os = "macos")]
+        if !self.pipeline.phase.session_active() {
+            self.library.audio.finish(&self.pipeline);
+        }
         self.dirty |= std::mem::take(&mut self.pipeline.changed);
         dispatch
     }
@@ -483,7 +596,7 @@ impl App {
         self.library.commands.is_some()
             && self.library.selected.is_none()
             && matches!(self.pipeline.phase, Phase::Stopped | Phase::Error)
-            && self.pipeline.captions.has_archive_content()
+            && (self.pipeline.captions.has_archive_content() || self.library.audio_bytes() > 0)
     }
 
     fn library_request(&mut self, command: session_store::Command) {
@@ -550,6 +663,10 @@ impl App {
     }
 
     fn handle(&mut self, event: Event, events: &Sender<Event>, now: Instant) {
+        #[cfg(target_os = "macos")]
+        if self.media_event(&event) {
+            return;
+        }
         if let Event::Ui(request) = &event
             && let Some((action, id)) = request.model_action()
         {
@@ -584,6 +701,8 @@ impl App {
             Event::Ui(Request::PrepareSession)
                 if self.library.show && !self.library.busy && !self.can_save() =>
             {
+                #[cfg(target_os = "macos")]
+                self.library.audio.prepare(self.library.recording_default);
                 self.library.show = false;
                 self.library.selected = None;
                 self.library.message.clear();
@@ -603,9 +722,15 @@ impl App {
                     created_at_ms: self.library.draft.created_at_ms,
                     elapsed_ms: self.pipeline.elapsed_ms,
                     captions: self.pipeline.captions.archive(),
+                    #[cfg(target_os = "macos")]
+                    include_audio: self.library.audio.included,
+                    #[cfg(not(target_os = "macos"))]
+                    include_audio: false,
                 }));
             }
-            Event::Ui(Request::OpenSession { id }) if self.library.show && !self.library.busy => {
+            Event::Ui(Request::OpenSession { id })
+                if self.library.show && !self.library.busy && !self.can_save() =>
+            {
                 self.library_request(session_store::Command::Open(id));
             }
             Event::Ui(Request::RevealSession) if !self.library.busy => {
@@ -740,7 +865,7 @@ impl App {
         }
         if !self.model_view.hy || !self.model_view.qwen {
             self.pipeline.phase = Phase::Error;
-            let message = "설정에서 모델과 실행 환경을 확인하세요.";
+            let message = "상단의 모델 버튼을 눌러 설치 상태를 확인하세요.";
             self.pipeline.status = message.into();
             self.pipeline.capture_issue = Some(("models", message.into()));
             return;
@@ -753,9 +878,31 @@ impl App {
             .as_ref()
             .is_some_and(|language| language.bilingual);
         self.pipeline.start(now, bilingual);
+        #[cfg(target_os = "macos")]
+        if self.library.commands.is_some() {
+            self.library
+                .audio
+                .start(&self.library.draft, &self.pipeline);
+        }
     }
 
     fn cancel_to_home(&mut self, now: Instant) {
+        #[cfg(target_os = "macos")]
+        {
+            self.library.audio.finish(&self.pipeline);
+            let id = &self.library.draft.id;
+            if self.library.audio.has_draft()
+                && !id.is_empty()
+                && session_store::discard_draft(id).is_err()
+            {
+                self.pipeline.end(Phase::Stopped, now);
+                self.library.message =
+                    "임시 녹음을 정리하지 못했습니다. 폴더 권한을 확인하세요.".into();
+                return;
+            }
+            self.library.audio = media::Audio::default();
+            self.library.draft = session_store::Draft::default();
+        }
         self.pipeline.reset(now);
         self.library.selected = None;
         self.library.show = self.library.commands.is_some();
@@ -859,6 +1006,14 @@ impl App {
         });
         // The page is already a JSON value. Move it into the snapshot instead
         // of serializing all of its caption strings through json! again.
+        snapshot["models"]["scanning"] = (self.setup.busy && !self.model_view.installing).into();
+        #[cfg(target_os = "macos")]
+        {
+            snapshot["library"]["audio"] = self.library.audio.view(
+                !self.library.recovery.is_empty(),
+                self.library.recording_default,
+            );
+        }
         snapshot["captions"] = caption_data;
         snapshot["history"] = history;
         if let Some(change) = self.vocabulary_update.take() {

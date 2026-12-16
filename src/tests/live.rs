@@ -5,6 +5,27 @@ use super::*;
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires the packaged speaker runtime"]
+fn isolated_speech_checks_reset_between_system_responses() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut vad = crate::models::MicVad::load(
+        root.join("target/runtime-resources/runtime/bin/speaker-python3"),
+        root.join("support/silero_vad.onnx"),
+    )
+    .expect("load local speech detector");
+    let speech: Vec<_> = include_bytes!("../../support/sample.pcm")
+        .chunks_exact(2)
+        .take(24_000)
+        .map(|x| i16::from_le_bytes([x[0], x[1]]))
+        .collect();
+    for _ in 0..2 {
+        assert_eq!(vad.detect_clip(&speech), Some(true));
+        assert_eq!(vad.detect_clip(&[0; 1600]), Some(false));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the packaged speaker runtime"]
 fn microphone_rejects_click_and_hum_then_accepts_speech() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let vad = crate::models::MicVad::load(
@@ -46,6 +67,7 @@ fn microphone_rejects_click_and_hum_then_accepts_speech() {
 struct MockModel {
     languages: Vec<bool>,
     starts: Vec<InputSource>,
+    pacing: Vec<(InputSource, bool)>,
     appends: Vec<(InputSource, Vec<i16>, bool)>,
     streams: [bool; 2],
     next_decode: Option<(u64, usize)>,
@@ -82,6 +104,7 @@ impl StreamingModel for MockModel {
         source: InputSource,
         pcm: &[i16],
         finish: bool,
+        behind: bool,
     ) -> Result<StreamTranscript, String> {
         assert!(
             self.streams[source.index()],
@@ -93,6 +116,7 @@ impl StreamingModel for MockModel {
             return Err("worker was discarded".into());
         }
         assert!(pcm.len() <= 16_000);
+        self.pacing.push((source, behind));
         self.appends.push((source, pcm.to_vec(), finish));
         self.streams[source.index()] = !finish;
         let (decoded_chunks, pending_samples) = self.next_decode.take().unwrap_or((1, 0));
@@ -363,6 +387,35 @@ fn evaluation_eof_on_silence_drains_without_inventing_transcripts() {
         events.borrow().as_slice(),
         [AsrEvent::Drained { end_ms: 37, .. }]
     ));
+}
+
+#[test]
+fn catch_up_only_applies_to_a_lane_with_queued_audio() {
+    let active = Arc::new(AtomicU64::new(7));
+    let mut worker = AsrWorker::new(MockModel::default());
+    enable(&mut worker, &active, InputSource::System, 1, 3200);
+    enable(&mut worker, &active, InputSource::Microphone, 2, 800);
+    let now = Instant::now();
+    while worker.step(&active, now, &source_pcm, &|_, _| true) {}
+    let system: Vec<_> = worker
+        .models
+        .pacing
+        .iter()
+        .filter_map(|&(lane, behind)| (lane == InputSource::System).then_some(behind))
+        .collect();
+    assert_eq!(system, [true, true, true, false, false, false]);
+    assert!(
+        worker
+            .models
+            .pacing
+            .contains(&(InputSource::Microphone, false))
+    );
+    assert!(
+        !worker
+            .models
+            .pacing
+            .contains(&(InputSource::Microphone, true))
+    );
 }
 
 #[test]

@@ -40,9 +40,9 @@ let mock = """
   };
   window.el = id => document.getElementById(id);
   window.refresh = (phase='idle') => cueReceive({phase, models:model});
-  window.picker = (area, selector) => el('setup-'+area).querySelector(selector);
-  window.selected = (area, id) => picker(area,'.model-slide.selected')?.dataset.id === id;
-  window.optionIds = area => [...el('setup-'+area).querySelectorAll('.model-option')].map(o=>o.dataset.id);
+  window.picker = selector => el('setup-models').querySelector(selector);
+  window.selected = id => picker('.model-slide.selected')?.dataset.id === id;
+  window.optionIds = () => [...el('setup-models').querySelectorAll('.model-option')].map(o=>o.dataset.id);
   window.highTiers = () => {
     if (!model.profiles.some(p=>p.id==='advanced')) {
       const large = {asr:'Qwen3-ASR 1.7B 8-bit', available:true, installed:false, suitability:'estimated_good'};
@@ -59,37 +59,38 @@ let mock = """
     model.recommended='balanced';
     refresh();
   };
-  window.browse = area => {
-    const get = selector => picker(area, selector);
+  window.browse = () => {
+    const get = selector => picker(selector);
     const click = selector => get(selector).click();
     const count = sent.length, active = model.active;
-    if (optionIds(area).join() !== 'light,balanced,efficient,accurate') return 'option order';
-    if (!selected(area,'balanced')) return 'initial recommendation';
+    if (optionIds().join() !== 'light,balanced,efficient,accurate') return 'option order';
+    if (!selected('balanced')) return 'initial recommendation';
     click('.model-option[data-id=light]');
-    if (!selected(area,'light')) return 'left neighbor';
+    if (!selected('light')) return 'left neighbor';
     click('.model-next');
-    if (!selected(area,'balanced')) return 'next';
+    if (!selected('balanced')) return 'next';
     click('.model-option[data-id=efficient]');
-    if (!selected(area,'efficient')) return 'right neighbor';
+    if (!selected('efficient')) return 'right neighbor';
     click('.model-prev');
-    if (!selected(area,'balanced')) return 'previous';
+    if (!selected('balanced')) return 'previous';
     click('.model-option[data-id=accurate]');
     refresh();
-    if (!selected(area,'accurate')) return 'option selection lost on refresh';
+    if (!selected('accurate')) return 'option selection lost on refresh';
     const key = key => get('.model-track').dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
     get('.model-track').focus({preventScroll:true});
     key('ArrowLeft');
-    if (!selected(area,'efficient')) return 'left key';
+    if (!selected('efficient')) return 'left key';
     key('ArrowRight');
-    if (!selected(area,'accurate')) return 'right key';
+    if (!selected('accurate')) return 'right key';
     click('.model-option.recommended');
-    if (!selected(area,'balanced')) return 'return to recommendation';
+    if (!selected('balanced')) return 'return to recommendation';
     if (sent.length!==count || model.active!==active) return 'browsing changed active model or sent a command';
     return 'ok';
   };
   window.last = (type, id) => sent.at(-1).type === type && sent.at(-1).id === id;
   """
 let html = try source("index.html")
+  .replacingOccurrences(of: "<!--__CUE_VERSION__-->", with: "1.2.3")
   .replacingOccurrences(of: "/*__CUE_TOKENS__*/", with: source("tokens.css"))
   // Measure final card positions synchronously, even when system motion effects are enabled.
   .replacingOccurrences(
@@ -107,9 +108,9 @@ func inspectLayout(
 ) async throws {
   let screens = [
     (
-      "high-inline",
+      "high-recommended",
       """
-          highTiers();
+          highTiers(); el('models-button').click();
           model.device='Apple M4 Max · CPU 16코어 · 메모리 64GB · 약 18.0GB 사용 가능 · GPU Apple M4 Max';
           model.tiers=['light','accurate','advanced','maximum'];
           model.profiles.find(p=>p.id==='accurate').suitability='estimated_good';
@@ -117,49 +118,53 @@ func inspectLayout(
             suitability:'possible_lag',suitability_reason:'큰 번역 모델을 사용하면 자막이 밀릴 수 있습니다.'});
           model.reason='예상 추천 · 큰 번역 모델을 쓸 수 있어요. 자막 속도를 위해 메모리 부담을 낮췄어요.';
           refresh()
-      """, "#install-recommended, #model-info, #library-back"
+      """, "#install-models, #models-heading"
     ),
     (
-      "high-settings",
+      "high-alternative",
       """
-          el('settings-button').click(); el('settings-dialog').scrollTop=0;
-          picker('settings','.model-next').click()
-      """, "#close-settings, #analyze-device, #install-models"
+          el('models-dialog').scrollTop=0;
+          picker('.model-next').click()
+      """, "#close-models, #analyze-device, #install-models"
     ),
     (
-      "setup", "el('settings-dialog').close(); standardTiers()",
-      "#setup-inline .install-button, #model-info, #library-back"
+      "setup", "el('models-dialog').close(); standardTiers(); el('models-button').click()",
+      "#install-models, #models-heading"
     ),
     (
-      "alternative", "picker('inline','.model-option[data-id=accurate]').click()",
-      "#install-recommended, #setup-inline .model-option.recommended, #model-info"
+      "missing", "el('close-models').click(); refresh()",
+      "#record-button, #models-button, #settings-button, #library-back"
     ),
     (
-      "details", "el('model-info').click()",
-      "#close-settings, #model-details summary, #profile-list section"
+      "alternative", "el('record-button').click(); picker('.model-option[data-id=accurate]').click()",
+      "#install-models, #setup-models .model-option.recommended, #models-heading"
+    ),
+    (
+      "details", "el('model-details').open=true; el('model-details').scrollIntoView({block:'start'})",
+      "#close-models, #model-details summary, #profile-list section"
     ),
     (
       "download",
       """
-          el('settings-dialog').close(); el('model-details').open=false;
-          picker('inline','.model-option.recommended').click();
-          el('install-recommended').click();
+          el('model-details').open=false; el('models-dialog').scrollTop=0;
+          picker('.model-option.recommended').click();
+          el('install-models').click();
           if (!last('install_models','balanced')) return 'expected balanced installation';
           sent.pop();
           model.job={id:'balanced',stage:'downloading',received:1340000000,total:2919299682,speed:25000000,eta:63};
           refresh()
-      """, "#setup-inline progress, #install-recommended, #setup-inline .setup-cancel"
+      """, "#setup-models progress, #install-models, #setup-models .setup-cancel"
     ),
     (
       "paused", "model.job.stage='paused'; refresh()",
-      "#install-recommended, #setup-inline .setup-cancel"
+      "#install-models, #setup-models .setup-cancel"
     ),
     (
       "error",
       """
           model.job={id:'balanced',stage:'error',action:'install',message:'네트워크 연결이 끊어졌습니다. 인터넷 연결을 확인하고 다시 시도하세요.'};
           refresh()
-      """, "#install-recommended, #setup-inline .setup-cancel"
+      """, "#install-models, #setup-models .setup-cancel"
     ),
     (
       "ready",
@@ -171,23 +176,24 @@ func inspectLayout(
       """, "#record-button, #system-input, #microphone-input, #settings-button"
     ),
     (
-      "settings", "el('settings-button').click(); el('settings-dialog').scrollTop=0",
-      "#close-settings, #analyze-device"
+      "models", "el('models-button').click(); el('models-dialog').scrollTop=0",
+      "#close-models, #analyze-device"
     ),
     (
       "profiles",
       """
-          picker('settings','.model-option[data-id=light]').click();
+          picker('.model-option[data-id=light]').click();
           el('model-details').open=true; el('model-details').scrollIntoView({block:'start'})
-      """, "#close-settings, #model-details summary, #profile-list section"
+      """, "#close-models, #model-details summary, #profile-list section"
     ),
     (
       "speaker", "el('install-speaker').scrollIntoView({block:'center'})",
-      "#close-settings, #install-speaker"
+      "#close-models, #install-speaker"
     ),
     (
       "language",
       """
+          el('models-dialog').close(); el('settings-button').click();
           cueReceive({phase:'idle', models:model, language:{bilingual:true,forced:false}});
           el('speech-language').scrollIntoView({block:'center'})
       """, "#close-settings, #speech-language, #language-help"
@@ -199,15 +205,17 @@ func inspectLayout(
     (
       "live",
       """
-          picker('settings','.model-option.recommended').click();
           el('settings-dialog').close(); el('model-details').open=false;
           cueReceive({phase:'live', models:model, captions:[{id:'sample', english:'Good morning, everyone.', korean:'여러분, 좋은 아침입니다.', status:'final'}]})
       """, "#record-button, #system-input, #microphone-input, #cancel-to-home"
     ),
   ]
+  let initialTheme = try await evaluate(
+    "document.documentElement.dataset.theme + '/' + el('theme').value")
+  precondition(initialTheme == "system/system", "Expected the system appearance on first launch")
   let selections = [
-    "high-inline-dark-520", "high-settings-light-520", "setup-dark-520", "alternative-light-520",
-    "settings-light-520", "download-light-680", "settings-dark-860", "profiles-light-980",
+    "high-recommended-dark-520", "high-alternative-light-520", "setup-dark-520", "alternative-light-520",
+    "missing-dark-520", "language-light-520", "language-dark-860", "download-light-680", "models-dark-860", "profiles-light-980",
     "error-dark-520",
   ]
   for width in [520, 680, 860, 980, 1180, 1560] {
@@ -230,24 +238,23 @@ func inspectLayout(
             if (innerWidth!==\(width) || innerHeight!==\(height)) return 'unexpected viewport '+innerWidth+'x'+innerHeight;
             if (document.documentElement.dataset.theme!=='\(theme)') return 'theme';
             if (window.sent.some(v=>v.type!=='set_theme' && v.type!=='ready')) return 'unexpected command';
-            const dialog=el('settings-dialog');
+            const dialog=el('models-dialog').open ? el('models-dialog') : el('settings-dialog');
             const screen='\(screen)';
-            if (['setup','settings','alternative','high-inline','high-settings'].includes(screen)) {
-              const area=screen.endsWith('settings') ? 'settings' : 'inline';
+            if (['setup','models','alternative','high-recommended','high-alternative'].includes(screen)) {
               if (screen.startsWith('high-')) {
-                const id=area==='inline' ? 'advanced' : 'maximum';
-                if (optionIds(area).join()!==model.tiers.join() || !selected(area,id) ||
-                    picker(area,'.model-slide.selected strong').innerText!==model.profiles.find(p=>p.id===id).name)
+                const id=screen==='high-recommended' ? 'advanced' : 'maximum';
+                if (optionIds().join()!==model.tiers.join() || !selected(id) ||
+                    picker('.model-slide.selected strong').innerText!==model.profiles.find(p=>p.id===id).name)
                   return 'wrong 7B model';
               } else if (screen!=='alternative') {
-                const result=browse(area);
+                const result=browse();
                 if (result!=='ok') return result;
-              } else if (!selected(area,'accurate')) return 'alternative';
-              const track=picker(area,'.model-track').getBoundingClientRect();
-              const card=picker(area,'.model-slide.selected').getBoundingClientRect();
+              } else if (!selected('accurate')) return 'alternative';
+              const track=picker('.model-track').getBoundingClientRect();
+              const card=picker('.model-slide.selected').getBoundingClientRect();
               if (!card.width || !card.height || card.left<0 || card.right>innerWidth || card.top<0 || card.bottom>innerHeight ||
                   Math.abs(card.left+card.right-track.left-track.right)>2) return 'selected card '+JSON.stringify(card);
-              const options=[...el('setup-'+area).querySelectorAll('.model-option')];
+              const options=[...el('setup-models').querySelectorAll('.model-option')];
               let edge=track.left;
               for (const option of options) {
                 const rect=option.getBoundingClientRect();
@@ -258,14 +265,23 @@ func inspectLayout(
                 edge=rect.right;
               }
               const chosen=options.find(o=>o.getAttribute('aria-pressed')==='true');
-              const highlight=picker(area,'.model-highlight').getBoundingClientRect();
+              const highlight=picker('.model-highlight').getBoundingClientRect();
               // Legacy WebView rounds the transform's reference width to whole CSS pixels per step.
               const tolerance=Math.max(1,options.indexOf(chosen)*0.5);
               if(!chosen || Math.abs(chosen.getBoundingClientRect().left-highlight.left)>tolerance ||
-                 chosen.dataset.id!==picker(area,'.model-slide.selected').dataset.id)
+                 chosen.dataset.id!==picker('.model-slide.selected').dataset.id)
                 return 'selection mismatch';
             }
-            if (screen==='details' && (!dialog.open || !selected('settings','accurate') || !el('model-details').open))
+            const actions=el('header-actions').getBoundingClientRect();
+            if (actions.right > innerWidth || actions.left <= document.querySelector('.brand').getBoundingClientRect().right)
+              return 'header overlap';
+            if (screen==='language' && (!el('settings-title').innerText.includes('버전 1.2.3') ||
+                el('theme').labels[0].innerText!=='앱 테마' || el('theme').options[0].text!=='시스템 설정 따르기' ||
+                !el('settings-intro').innerText.includes('외부로 보내지 않습니다.'))) return 'settings text';
+            if (screen==='missing' && (dialog.open || el('record-label').innerText!=='모델 설치')) return 'missing setup';
+            if (screen==='ready' && dialog.open) return 'did not return to translation';
+            if (screen==='models' && !el('install-models').hidden) return 'unexpected action for current model';
+            if (screen==='details' && (!dialog.open || !selected('accurate') || !el('model-details').open))
               return 'details did not follow selection';
             if (dialog.open && dialog.scrollWidth>dialog.clientWidth) return 'dialog overflow';
             for(const selector of '\(selectors)'.split(', ')){
@@ -357,54 +373,75 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
     }
     check(
       """
+      cueReceive({phase:'idle',library:{show:true},models:{scanning:true}});
+      cueReceive({phase:'idle',models:{scanning:true}});
+      !el('models-dialog').open && el('record-button').disabled && el('models-label').textContent==='확인 중'
+      """)
+    check("""
       refresh();
+      el('models-dialog').open && !el('model-details').open && !el('settings-dialog').open &&
+      !el('settings-dialog').querySelector('.model-picker') && sent.length===1
+      """)
+    check("""
+      el('close-models').click(); refresh();
+      !el('models-dialog').open && el('record-label').textContent==='모델 설치' && el('models-label').textContent==='모델 설치'
+      """)
+    check("""
+      el('record-button').click();
+      el('models-dialog').open && sent.length===1
+      """)
+    check("""
+      el('close-models').click();
       document.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',metaKey:true}));
-      sent.length === 1 && last('ready') && el('session-controls').hidden &&
-      el('setup-inline').innerText.includes('2.92 GB') && el('setup-inline').innerText.includes('2.99 GB') &&
-      browse('inline')==='ok'
+      sent.length === 1 && last('ready') && !el('session-controls').hidden && el('models-dialog').open &&
+      el('setup-models').innerText.includes('2.92 GB') && el('setup-models').innerText.includes('2.99 GB') &&
+      browse()==='ok'
       """, "initial")
     check(
       """
-      const track = picker('inline','.model-track');
+      const track = picker('.model-track');
       const pointer = (type,x) => track.dispatchEvent(new PointerEvent(type,{pointerId:1,button:0,clientX:x}));
       pointer('pointerdown',160); pointer('pointermove',90); pointer('pointerup',90);
-      selected('inline','efficient') && sent.length===1
+      selected('efficient') && sent.length===1
       """)
     check(
       """
       for(let i=0;i<3;i++) track.dispatchEvent(new WheelEvent('wheel',{deltaX:-50,cancelable:true}));
-      selected('inline','balanced') && sent.length===1
+      selected('balanced') && sent.length===1
       """)
     check(
       """
-      picker('inline','.model-option[data-id=accurate]').click();
-      el('install-recommended').click();
-      sent.length===1 && selected('inline','accurate') && !!picker('inline','.setup-message.warning')?.innerText
+      picker('.model-option[data-id=accurate]').click();
+      el('install-models').click();
+      sent.length===1 && selected('accurate') && !!picker('.setup-message.warning')?.innerText
       """, "lag-warning")
-    check("el('install-recommended').click(); sent.length===2 && last('install_models','accurate')")
+    check("el('install-models').click(); sent.length===2 && last('install_models','accurate')")
     check(
-      "refresh(); picker('inline','.model-option.recommended').click(); selected('inline','balanced')"
+      "refresh(); picker('.model-option.recommended').click(); selected('balanced')"
     )
     check(
-      "el('install-recommended').click(); el('install-recommended').click(); sent.length === 3 && last('install_models','balanced')"
+      "el('install-models').click(); el('install-models').click(); sent.length === 3 && last('install_models','balanced')"
     )
     check(
       """
       model.job = {id:'balanced', stage:'downloading', received:1340000000, total:2919299682, speed:25000000, eta:63};
-      refresh(); document.querySelector('#setup-inline progress').value === 1340000000
+      refresh(); el('close-models').click();
+      const background = !el('models-dialog').open && el('models-label').textContent==='45%';
+      el('models-button').click();
+      background && el('models-dialog').open && document.querySelector('#setup-models progress').value === 1340000000
       """, "download")
-    check("el('install-recommended').click(); last('pause_install','balanced')")
+    check("el('install-models').click(); last('pause_install','balanced')")
     check(
-      "model.job.stage='paused'; refresh(); el('install-recommended').click(); last('resume_install','balanced')"
+      "model.job.stage='paused'; refresh(); el('install-models').click(); last('resume_install','balanced')"
     )
     check(
-      "model.job.stage='downloading'; refresh(); document.querySelector('#setup-inline .setup-cancel').click(); last('cancel_install','balanced')"
+      "model.job.stage='downloading'; refresh(); document.querySelector('#setup-models .setup-cancel').click(); last('cancel_install','balanced')"
     )
     check(
-      "model.job.stage='verifying'; refresh(); el('install-recommended').hidden && document.querySelector('#setup-inline .setup-cancel').hidden"
+      "model.job.stage='verifying'; refresh(); el('install-models').hidden && document.querySelector('#setup-models .setup-cancel').hidden"
     )
     check(
-      "model.job.stage='error'; model.job.message='연결 오류'; refresh(); el('setup-inline').innerText.includes('연결 오류')"
+      "model.job.stage='error'; model.job.message='연결 오류'; refresh(); el('setup-models').innerText.includes('연결 오류')"
     )
     check(
       """
@@ -412,7 +449,7 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
         model.job.action = action;
         model.profiles[1].installed = installed;
         refresh();
-        const button = el('install-recommended');
+        const button = el('install-models');
         if (!type) return button.hidden;
         button.click();
         return !button.hidden && last(type,'balanced');
@@ -427,17 +464,17 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       model.job={}; model.recommended=''; model.reason='Metal 장치 없음';
       model.profiles=profiles.map(p=>({...p,suitability:'unsupported',available:false}));
       refresh();
-      el('install-recommended').disabled && el('setup-inline').innerText.includes('Metal 장치 없음')
+      el('install-models').disabled && el('setup-models').innerText.includes('Metal 장치 없음')
       """)
-    check("model.profiles=[]; refresh(); el('install-recommended').click(); last('analyze_device')")
+    check("model.profiles=[]; refresh(); el('analyze-device').click(); last('analyze_device')")
     check(
-      "model.profiles=profiles; model.free_bytes=1; refresh(); el('install-recommended').disabled && el('setup-inline').innerText.includes('공간 부족')"
+      "model.profiles=profiles; model.free_bytes=1; refresh(); el('install-models').disabled && el('setup-models').innerText.includes('공간 부족')"
     )
     check(
       """
       model.free_bytes=48300000000; model.recommended='balanced'; model.active='balanced'; model.hy=model.qwen=model.profiles[1].installed=true;
       model.previous='light'; model.profiles[0].installed=true; refresh();
-      el('setup-inline').hidden && !el('session-controls').hidden && !sent.some(p=>p.type==='start')
+      !el('models-dialog').open && !el('session-controls').hidden && !sent.some(p=>p.type==='start')
       """)
     check(
       """
@@ -454,31 +491,33 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """, "settings")
     check(
       """
+      el('settings-dialog').close(); el('models-button').click();
       model.job={stage:'ready', id:'accurate', message:'기존 구성을 유지했습니다.'};
       refresh();
-      selected('settings','balanced') && picker('settings','.setup-message').innerText.includes('기존 구성을 유지했습니다.')
+      selected('balanced') && picker('.setup-message').innerText.includes('기존 구성을 유지했습니다.')
       """)
     check(
       """
       model.job={}; model.recommended='light'; refresh();
-      selected('settings','light') && picker('settings','.model-prev').disabled
+      selected('balanced') && el('install-models').hidden &&
+      picker('.model-option.recommended').dataset.id==='light'
       """)
     check(
       """
-      model.recommended='accurate'; refresh();
-      selected('settings','accurate') && picker('settings','.model-next').disabled &&
-      picker('settings','.model-announcement').textContent.includes(model.profiles[2].suitability_reason)
+      model.recommended='accurate'; refresh(); picker('.model-option[data-id=accurate]').click();
+      selected('accurate') && picker('.model-next').disabled &&
+      picker('.model-announcement').textContent.includes(model.profiles[2].suitability_reason)
       """)
     check(
       """
-      picker('settings','.model-option[data-id=efficient]').click();
+      picker('.model-option[data-id=efficient]').click();
       model.job={stage:'error',id:'balanced',action:'verify',message:'검증 오류'}; refresh();
-      picker('settings','.setup-message').innerText.includes('검증 오류') && picker('settings','.model-picker').hidden
+      picker('.setup-message').innerText.includes('검증 오류') && picker('.model-picker').hidden
       """)
     check(
       """
-      picker('settings','.model-other').click();
-      selected('settings','accurate') && !picker('settings','.model-picker').hidden
+      picker('.model-other').click();
+      selected('balanced') && !picker('.model-option.recommended') && !picker('.model-picker').hidden
       """)
     check(
       "model.job={}; model.recommended='balanced'; refresh(); el('install-speaker').click(); last('install_models','speaker')"
@@ -488,12 +527,12 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
     check(
       """
       refresh(); el('model-details').open=true;
-      browse('settings')==='ok' && el('profile-list').querySelectorAll('section').length===1 &&
+      browse()==='ok' && el('profile-list').querySelectorAll('section').length===1 &&
       !document.querySelector('#profile-list button[aria-label$=" 삭제"]')
       """)
     check(
       """
-      picker('settings','.model-option[data-id=light]').click();
+      picker('.model-option[data-id=light]').click();
       el('profile-list').innerText.includes('이전 모델') && !document.querySelector('#profile-list button[aria-label$=" 삭제"]')
       """, "profiles")
     check("el('install-models').click(); last('activate_profile','light')")
@@ -505,6 +544,7 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check(
       """
+      el('models-dialog').close(); el('settings-button').click();
       cueReceive({phase:'idle', models:model, vocabulary:{value:{terms:[],enabled:false},asr_supported:true}});
       const firstTerm=el('term-rows').querySelector('input');
       firstTerm.value='CueThread';firstTerm.dispatchEvent(new Event('input',{bubbles:true}));
@@ -558,21 +598,22 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
     view.setFrameSize(NSSize(width: 520, height: 560))
     check(
       """
+      el('settings-dialog').close(); model.active=''; refresh(); el('models-button').click(); el('model-details').open=true;
       const beforeBrowse=sent.length;
       highTiers();
-      optionIds('settings').join()===model.tiers.join() && selected('settings','advanced') &&
+      optionIds().join()===model.tiers.join() && selected('advanced') &&
       el('profile-list').innerText.includes('Hy-MT3 7B Q4_K_M')
       """)
     check(
       """
-      picker('settings','.model-track').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
-      selected('settings','maximum') && picker('settings','.model-next').disabled &&
+      picker('.model-track').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+      selected('maximum') && picker('.model-next').disabled &&
       el('profile-list').innerText.includes('Hy-MT3 7B Q8_0')
       """)
     check(
       """
       standardTiers();
-      optionIds('settings').join()===model.tiers.join() && selected('settings','balanced') &&
+      optionIds().join()===model.tiers.join() && selected('balanced') &&
       !el('profile-list').querySelector('button[data-id=maximum]')
       """)
     check(
@@ -580,14 +621,14 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       highTiers();
       const manage = id => el('profile-list').querySelector('button[data-id='+id+']');
       manage('light').click();
-      selected('settings','light') && optionIds('settings').length===4 &&
-      picker('settings','.model-option.recommended').dataset.id==='advanced' &&
+      selected('light') && optionIds().length===4 &&
+      picker('.model-option.recommended').dataset.id==='advanced' &&
       el('install-models').dataset.id==='light' && !el('profile-list').querySelector('button[aria-label$=" 삭제"]')
       """)
     check(
       """
-      picker('settings','.model-option.recommended').click();
-      optionIds('settings').join()===model.tiers.join() && !!manage('balanced') && sent.length===beforeBrowse
+      picker('.model-option.recommended').click();
+      optionIds().join()===model.tiers.join() && !!manage('balanced') && sent.length===beforeBrowse
       """)
     check(
       "manage('light').click(); el('install-models').click(); last('activate_profile','light') && sent.length===beforeBrowse+1"
@@ -596,7 +637,7 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """
       model.job={id:'maximum',stage:'paused',received:123000000,total:10100000000};
       standardTiers();
-      picker('settings','.setup-title').innerText.includes('최고 사양') && el('install-models').dataset.id==='maximum'
+      picker('.setup-title').innerText.includes('최고 사양') && el('install-models').dataset.id==='maximum'
       """)
     check("el('install-models').click(); last('resume_install','maximum')")
     check(
@@ -608,12 +649,28 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       model.recommended='future_v2-3';
       model.reason='';
       refresh();
-      optionIds('settings').join()==='future_v2-3,efficient,balanced,accurate' &&
-      selected('settings','future_v2-3') &&
-      picker('settings','.model-slide.selected strong').textContent==='새 구성' &&
-      picker('settings','.model-slide.selected .model-copy').textContent==='카탈로그 설명'
+      optionIds().join()==='future_v2-3,efficient,balanced,accurate' &&
+      selected('future_v2-3') &&
+      picker('.model-slide.selected strong').textContent==='새 구성' &&
+      picker('.model-slide.selected .model-copy').textContent==='카탈로그 설명'
       """)
     check("el('install-models').click(); last('install_models','future_v2-3')")
+    check("""
+      model.profiles=profiles;
+      highTiers();
+      Object.assign(model,{tiers:['light','balanced','accurate','advanced'], active:'accurate', recommended:'accurate',hy:true,qwen:true});
+      Object.assign(model.profiles.find(p=>p.id==='accurate'),{installed:true,suitability:'measured_good'});
+      Object.assign(model.profiles.find(p=>p.id==='advanced'),{suitability:'possible_lag',suitability_reason:'지연 주의'});
+      refresh();
+      const countBeforeComparison=sent.length;
+      selected('accurate') && optionIds().join()===model.tiers.join() && !picker('.model-next').disabled
+      """)
+    check("""
+      picker('.model-next').click();
+      el('install-models').click();
+      selected('advanced') && picker('.model-next').disabled && !!picker('.setup-message.warning') &&
+      sent.length===countBeforeComparison && picker('.model-option.recommended').dataset.id==='accurate'
+      """)
     print("Model setup checks passed")
     exit(0)
   }

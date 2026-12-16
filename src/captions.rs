@@ -9,12 +9,14 @@ use crate::{
     speakers::{Profile, Stage},
     translation::{
         CONTEXT_CANDIDATES, CONTEXT_ECHO_REVIEW, ContextTurn, MAX_CONTEXT_GAP_MS,
-        TranslationDiagnostics, cardinal, important_numbers,
+        TranslationDiagnostics, cardinal, important_numbers, is_caption_review,
     },
 };
 
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(550);
-const PREVIEW_GROWTH_WORDS: usize = 3;
+const PREVIEW_GROWTH_WORDS: usize = 7;
+const LONG_DRAFT_WORDS: usize = 5;
+const UPDATE_INTERVAL: Duration = PREVIEW_INTERVAL.saturating_mul(2);
 const FRAGMENT_GRACE: Duration = Duration::from_millis(800);
 const MAX_CAPTIONS: usize = 8192;
 pub(crate) const HISTORY_PAGE: usize = 120;
@@ -57,6 +59,7 @@ pub struct CaptionView<'a> {
     source: InputSource,
     speaker: Option<&'a Profile>,
     at_ms: i64,
+    end_ms: i64,
     english: &'a str,
     korean: &'a str,
     status: CaptionStatus,
@@ -131,6 +134,7 @@ pub struct Work {
     pub context: Vec<ContextTurn>,
     pub diagnostics: TranslationDiagnostics,
     pub duration_draft: Option<String>,
+    pub rejected_context: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -160,9 +164,11 @@ struct Caption {
     translated_source: String,
     translated_as_final: bool,
     preview_omits_duration: bool,
+    rejected_context: Vec<String>,
     preview_text: String,
     next_preview: Instant,
     ready_after: Instant,
+    unchanged_since: Instant,
     final_input: bool,
     revised: bool,
     risk_changed: bool,
@@ -231,18 +237,23 @@ impl Caption {
     fn coalesce_preview(&self, now: Instant) -> bool {
         if self.final_input
             || self.korean.is_empty()
-            || now >= self.next_preview + PREVIEW_INTERVAL
+            || now >= self.next_preview + UPDATE_INTERVAL
             || !source_prefix(&self.translated_source, &self.preview_text)
         {
             return false;
         }
         let translated_words = self.translated_source.split_whitespace().count();
-        self.preview_text
-            .split_whitespace()
-            .skip(translated_words)
-            .take(PREVIEW_GROWTH_WORDS)
-            .count()
-            < PREVIEW_GROWTH_WORDS
+        let long = translated_words >= LONG_DRAFT_WORDS;
+        if !long && now >= self.next_preview + PREVIEW_INTERVAL {
+            return false;
+        }
+        // Refresh a long prefix less often. Do not defer a new number,
+        // negation, or correction just because the edit is short.
+        let mut added = self.preview_text.split_whitespace().skip(translated_words);
+        if added.clone().nth(PREVIEW_GROWTH_WORDS - 1).is_some() {
+            return false;
+        }
+        !added.any(|word| !important_words(word).is_empty())
     }
 
     fn can_apply_translation(&self, work: &Work) -> bool {
@@ -339,6 +350,7 @@ impl Caption {
             source: self.source,
             speaker: self.speaker.as_ref(),
             at_ms: self.start_ms,
+            end_ms: self.end_ms,
             english: &self.english,
             korean: &self.korean,
             status: self.status(),
@@ -419,6 +431,21 @@ impl Captions {
             _ => end,
         };
         self.page_anchor = end.checked_sub(1).map(|index| ordered[index].id);
+    }
+
+    pub fn seek(&mut self, ms: u64) {
+        if self.entries.len() <= HISTORY_PAGE {
+            return;
+        }
+        let rows = self.ordered();
+        let index = rows
+            .partition_point(|c| c.start_ms <= ms as i64)
+            .saturating_sub(1);
+        let end = self.page_end(&rows);
+        if index < end.saturating_sub(HISTORY_PAGE) || index >= end {
+            let next = (index + HISTORY_STEP).clamp(HISTORY_PAGE, rows.len());
+            self.page_anchor = Some(rows[next - 1].id);
+        }
     }
 
     pub fn history_page(&self) -> (Vec<CaptionView<'_>>, HistoryView) {
@@ -596,9 +623,11 @@ impl Captions {
                 translated_source: String::new(),
                 translated_as_final: false,
                 preview_omits_duration: false,
+                rejected_context: Vec::new(),
                 preview_text: String::new(),
-                next_preview: now + PREVIEW_INTERVAL,
+                next_preview: now + Duration::from_millis(160),
                 ready_after: now,
+                unchanged_since: now,
                 final_input: false,
                 revised: false,
                 risk_changed: false,
@@ -636,7 +665,12 @@ impl Captions {
             }
         }
         let prefix = stable_prefix(&caption.english, text);
-        let mut preview = if prefix.split_whitespace().count() >= 4 {
+        let min_words = if caption.korean.is_empty() && important_words(&prefix).is_empty() {
+            3
+        } else {
+            4
+        };
+        let mut preview = if prefix.split_whitespace().count() >= min_words {
             prefix
         } else {
             String::new()
@@ -657,6 +691,7 @@ impl Captions {
             caption.translating = false;
             caption.in_flight_source.clear();
             caption.retry_requested = false;
+            caption.rejected_context.clear();
             caption.revision += 1;
             caption.failed = false;
             caption.needs_review = false;
@@ -668,9 +703,22 @@ impl Captions {
                 caption.start_ms = start_ms;
             }
         }
+        if caption.english != text {
+            caption.unchanged_since = now;
+        }
         if is_final && !caption.final_input {
-            if text.split_whitespace().count() <= 2 {
-                caption.ready_after = now + FRAGMENT_GRACE;
+            if text.split_whitespace().count() <= 2
+                && !(text.ends_with(['.', '!'])
+                    && crate::translation::is_standalone_acknowledgment(text))
+            {
+                // A confirmed fragment may have already spent its grace period
+                // unchanged on screen. Corrections and sensitive words still wait.
+                let stable = text.ends_with(['.', '!'])
+                    && !joined_fragment
+                    && !caption.risk_changed
+                    && !risky(text);
+                let since = if stable { caption.unchanged_since } else { now };
+                caption.ready_after = since + FRAGMENT_GRACE;
             }
             if caption.preview_omits_duration && caption.translated_source == text {
                 caption.retry_requested = true;
@@ -686,7 +734,7 @@ impl Captions {
         }
         let next_candidate = if is_final { text } else { preview.as_str() };
         if caption.failed
-            && caption.failure_reason == CONTEXT_ECHO_REVIEW
+            && is_caption_review(&caption.failure_reason)
             && !next_candidate.is_empty()
             && next_candidate != caption.candidate()
         {
@@ -916,7 +964,8 @@ impl Captions {
         if self.translation_queue_empty {
             return None;
         }
-        // Schedule the longest-waiting translation, with one pending text per caption.
+        // Let a new line or final correction take precedence over refreshing a
+        // visible draft. Age overdue drafts back into the same queue.
         let mut has_waiting = false;
         let index = self
             .entries
@@ -931,7 +980,13 @@ impl Captions {
                     && caption.translation_ready(now)
                     && (!coalesce_previews || !caption.coalesce_preview(now))
             })
-            .min_by_key(|(_, caption)| caption.next_preview)
+            .min_by_key(|(_, caption)| {
+                let update = !caption.final_input && !caption.korean.is_empty();
+                (
+                    update && now < caption.next_preview + UPDATE_INTERVAL,
+                    caption.next_preview,
+                )
+            })
             .map(|(index, _)| index);
         // A delayed or temporarily blocked preview can become eligible without a new event.
         self.translation_queue_empty = !has_waiting;
@@ -975,6 +1030,7 @@ impl Captions {
             text: caption.candidate().to_string(),
             is_final: caption.final_input,
             context: context.into_iter().rev().collect(),
+            rejected_context: caption.rejected_context.clone(),
             duration_draft: (caption.final_input
                 && caption.preview_omits_duration
                 && caption.translated_source == caption.english)
@@ -1031,13 +1087,35 @@ impl Captions {
                 caption.korean = text;
                 caption.translated_source = work.text.clone();
                 caption.translated_as_final = work.is_final;
+                if caption.final_input && caption.english == work.text {
+                    caption.rejected_context.clear();
+                }
             }
-            Err(message) if message == CONTEXT_ECHO_REVIEW => {
+            Err(message) if is_caption_review(&message) => {
+                // A growing preview can repeatedly copy the same background.
+                // Schedule the latest source, never a stale synchronous retry.
+                if message == CONTEXT_ECHO_REVIEW
+                    && !work.is_final
+                    && work.diagnostics.unresolved_echo
+                    && !work.diagnostics.initial_context.is_empty()
+                {
+                    caption.rejected_context = work
+                        .diagnostics
+                        .initial_context
+                        .iter()
+                        .map(|turn| turn.english.clone())
+                        .collect();
+                    if caption.korean.is_empty() {
+                        caption.retry_requested = true;
+                        caption.next_preview = caption.ready_after;
+                        return true;
+                    }
+                }
                 if retry_final || caption.candidate() != work.text {
                     caption.retry_requested = true;
                     return true;
                 }
-                // Keep the last usable Korean, but never certify the rejected echo.
+                // Keep the last usable Korean without certifying a rejected result.
                 // A new final source or the existing explicit retry can try again.
                 caption.failed = true;
                 caption.needs_review = true;
@@ -1106,6 +1184,7 @@ impl Captions {
                 is_final: caption.final_input,
                 context: Vec::new(),
                 duration_draft: None,
+                rejected_context: Vec::new(),
                 diagnostics: TranslationDiagnostics::default(),
             },
             caption.start_ms.saturating_sub(220).max(0),

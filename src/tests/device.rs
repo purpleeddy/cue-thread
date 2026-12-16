@@ -20,7 +20,7 @@ fn profiles() -> Vec<Value> {
     ["light", "balanced", "efficient", "accurate"]
         .into_iter()
         .enumerate()
-        .map(|(i, id)| json!({"id":id,"available":true,"required_bytes":i+2}))
+        .map(|(i, id)| json!({"id":id,"available":true,"suitability":"estimated_good","required_bytes":i+2}))
         .collect()
 }
 #[test]
@@ -50,8 +50,9 @@ fn measurements_override_estimates_but_missing_metal_is_inconclusive() {
     let fast = json!({"slow":false,"final_ms":230});
     let slow = json!({"slow":true,"final_ms":2500});
     assert_eq!(d.suitability("light", &slow).0, "possible_lag");
-    d.load = 0.95;
     assert_eq!(d.suitability("accurate", &fast).0, "measured_good");
+    d.load = 0.95;
+    assert_eq!(d.suitability("accurate", &fast).0, "possible_lag");
     assert_eq!(
         d.suitability("accurate", &json!({"slow":false})).0,
         "possible_lag"
@@ -141,6 +142,8 @@ fn cpu_inference_uses_system_memory_and_samples_without_metal() {
     assert_eq!(d.recommend(&p, "", false, 10).0, "light");
     d.load = 0.9;
     assert_eq!(d.suitability("light", &Value::Null).0, "possible_lag");
+    d.load = 0.4;
+    d.available = 13 * GIB;
     let good = json!({"slow":false,"final_ms":320});
     assert_eq!(d.suitability("accurate", &good).0, "measured_good");
     p[3]["installed"] = json!(true);
@@ -205,7 +208,10 @@ fn devices_get_four_sorted_choices_and_one_reachable_recommendation() {
         let all = full_catalog(&d);
         let (id, _) = d.recommend(&all, "", false, 12 * GIB);
         assert_eq!(id, expected);
-        assert_eq!(d.display_tiers(&id)[3], top);
+        assert_eq!(
+            d.display_tiers(&id, "")[3],
+            if ram < 32 { "advanced" } else { "maximum" }
+        );
         d.hot = true;
         assert_eq!(d.recommend(&all, "", false, 12 * GIB).0, "light");
         assert_eq!(d.tiers()[3], top);
@@ -217,7 +223,7 @@ fn devices_get_four_sorted_choices_and_one_reachable_recommendation() {
                 let profiles = full_catalog(&d);
                 for free in 0..=6 {
                     let (id, _) = d.recommend(&profiles, "", false, free * GIB);
-                    let shown = d.display_tiers(&id);
+                    let shown = d.display_tiers(&id, "");
                     assert_eq!(shown.len(), 4);
                     assert_eq!(shown[0], "light");
                     assert!(
@@ -226,13 +232,13 @@ fn devices_get_four_sorted_choices_and_one_reachable_recommendation() {
                             .all(|pair| catalog::ids().position(|x| x == pair[0])
                                 < catalog::ids().position(|x| x == pair[1]))
                     );
-                    if free == 0 {
+                    if free == 0 || bandwidth == 0. || load > 0.82 {
                         assert!(id.is_empty());
                     } else {
                         assert!(shown.contains(&id.as_str()));
                         let p = profiles.iter().find(|p| p["id"] == id).unwrap();
                         assert!(p["required_bytes"].as_u64().unwrap() <= free * GIB);
-                        assert_ne!(p["suitability"], "unsupported");
+                        assert_eq!(p["suitability"], "estimated_good");
                     }
                 }
             }
@@ -254,10 +260,10 @@ fn spare_memory_bandwidth_and_thermal_pressure_limit_large_translators() {
     d.bandwidth = 120.;
     assert_eq!(choose(&d), "advanced");
     d.pressure = 2;
-    assert_eq!(choose(&d), "light");
+    assert!(choose(&d).is_empty());
     d.pressure = 1;
     d.cpu_ns = 0;
-    assert_eq!(choose(&d), "balanced");
+    assert!(choose(&d).is_empty());
 }
 
 #[test]
@@ -276,11 +282,12 @@ fn a_slow_recognizer_affects_other_profiles_even_if_activation_was_declined() {
             .recommend(&profiles, active, !active.is_empty(), 12 * GIB)
             .0;
         assert_eq!(id, "balanced");
-        assert!(d.display_tiers(&id).contains(&"balanced"));
+        assert!(d.display_tiers(&id, "").contains(&"balanced"));
     }
     profiles[4]["asr_ratio"] = json!(0.4);
     assert_eq!(d.recommend(&profiles, "", false, 12 * GIB).0, "accurate");
     profiles[4]["slow"] = json!(false);
+    profiles[4]["suitability"] = json!("measured_good");
     profiles[3]["installed"] = json!(true);
     assert_eq!(
         d.recommend(&profiles, "accurate", false, 12 * GIB).0,
@@ -321,12 +328,13 @@ fn large_cpu_machines_require_a_successful_sample_before_promoting_7b() {
     let mut profiles = full_catalog(&d);
     let id = d.recommend(&profiles, "", false, 14 * GIB).0;
     assert_eq!(id, "balanced");
-    assert!(d.display_tiers(&id).contains(&"balanced"));
+    assert!(d.display_tiers(&id, "").contains(&"balanced"));
     profiles[1]["installed"] = json!(true);
     profiles[1]["slow"] = json!(false);
     assert_eq!(d.recommend(&profiles, "balanced", false, 0).0, "balanced");
     profiles[4]["installed"] = json!(true);
     profiles[4]["slow"] = json!(false);
+    profiles[4]["suitability"] = json!("measured_good");
     assert_eq!(d.recommend(&profiles, "balanced", false, 0).0, "advanced");
     assert_eq!(d.recommend(&profiles, "advanced", false, 0).0, "advanced");
 }
@@ -348,6 +356,69 @@ fn tight_sample_margin_limits_only_untested_upgrades() {
         assert_eq!(d.recommend(&p, "accurate", false, 10 * GIB).0, "accurate");
         p[4]["installed"] = json!(true);
         p[4]["slow"] = json!(false);
+        p[4]["suitability"] = json!("measured_good");
         assert_eq!(d.recommend(&p, "accurate", false, 10 * GIB).0, "advanced");
+    }
+}
+
+#[test]
+fn current_model_with_lag_is_not_a_recommendation() {
+    let d = machine();
+    let mut p = profiles();
+    p[3]["installed"] = json!(true);
+    p[3]["suitability"] = json!("possible_lag");
+    p[2]["suitability"] = json!("unknown");
+    p[1]["suitability"] = json!("estimated_good");
+    assert_eq!(d.recommend(&p, "accurate", false, 10).0, "balanced");
+    assert!(d.recommend(&p, "accurate", false, 0).0.is_empty());
+}
+
+#[test]
+fn higher_quality_uses_the_best_tier_with_headroom() {
+    let mut d = machine();
+    for (gib, expected) in [(5, "balanced"), (6, "efficient"), (7, "accurate")] {
+        d.available = gib * GIB;
+        assert_eq!(
+            d.recommend(&full_catalog(&d), "", false, 10 * GIB).0,
+            expected
+        );
+    }
+    d.available = 6 * GIB;
+    d.load = 0.72;
+    assert_eq!(
+        d.recommend(&full_catalog(&d), "", false, 10 * GIB).0,
+        "balanced"
+    );
+    let mut sample = json!({"slow":false, "first_ms":1150, "final_ms":550, "asr_ratio":0.3});
+    assert_eq!(d.suitability("accurate", &sample).0, "measured_good");
+    d.available = 4 * GIB;
+    assert_eq!(d.suitability("accurate", &sample).0, "possible_lag");
+    d.available = 6 * GIB;
+    sample["final_ms"] = json!(1650);
+    assert_eq!(d.suitability("accurate", &sample).0, "possible_lag");
+}
+
+#[test]
+fn comparison_preserves_active_recommended_and_next_tiers() {
+    let d = machine();
+    assert_eq!(
+        d.display_tiers("accurate", "accurate"),
+        ["light", "balanced", "accurate", "advanced"]
+    );
+    assert_eq!(d.suitability("advanced", &Value::Null).0, "possible_lag");
+    assert_eq!(d.display_tiers("", ""), d.tiers());
+    let order: Vec<_> = catalog::ids().collect();
+    for ram in [8, 16, 24, 32, 48, 64] {
+        let device = workstation(ram);
+        for (index, recommended) in order.iter().enumerate() {
+            for active in &order {
+                let shown = device.display_tiers(recommended, active);
+                assert_eq!(shown.len(), 4);
+                assert_eq!(shown[0], "light");
+                assert!(shown.contains(active));
+                let slot = shown.iter().position(|id| id == recommended).unwrap();
+                assert_eq!(shown.get(slot + 1), order.get(index + 1));
+            }
+        }
     }
 }

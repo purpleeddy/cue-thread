@@ -108,9 +108,11 @@ impl Device {
             || self.total < 12 * GIB
             || self.budget < 5 * GIB
     }
-    fn fast(&self) -> bool {
+    // Q4 leaves roughly 1 GiB more headroom than Q8 with the same recognizer.
+    fn fast_asr(&self, id: &str) -> bool {
+        let reserve = if id == "efficient" { 6 } else { 7 };
         self.total >= 16 * GIB
-            && self.available >= 7 * GIB
+            && self.available >= reserve * GIB
             && self.cores >= 8
             && self.budget >= 8 * GIB
             && self.bandwidth >= 30.
@@ -162,27 +164,26 @@ impl Device {
             .collect()
     }
 
-    // A known working installation or a targeted fallback may sit between
-    // normal tiers. Never make the recommended profile unreachable in the UI.
-    pub fn display_tiers(&self, recommended: &str) -> Vec<&'static str> {
-        let mut tiers = self.tiers();
-        if let Some(id) = catalog::ids().find(|&id| id == recommended)
-            && !tiers.contains(&id)
-        {
-            // Keep the main 1.7B/1.8B option when a workstation falls back
-            // to the smaller recognizer instead of hiding it between two 7B tiers.
-            let slot =
-                if tiers.get(1) == Some(&"accurate") && matches!(id, "balanced" | "efficient") {
-                    3
-                } else {
-                    1
-                };
-            if let Some(item) = tiers.get_mut(slot) {
-                *item = id;
+    // Comparing the next tier must not make it eligible for recommendation.
+    pub fn display_tiers(&self, recommended: &str, active: &str) -> Vec<&'static str> {
+        let order: Vec<_> = catalog::ids().collect();
+        let next = order
+            .windows(2)
+            .find(|pair| pair[0] == recommended)
+            .map(|pair| pair[1]);
+        let mut shown = Vec::with_capacity(4);
+        let priorities = ["light", recommended, next.unwrap_or_default(), active];
+        for id in priorities.into_iter().chain(self.tiers()) {
+            if let Some(&known) = order.iter().find(|&&key| key == id)
+                && !shown.contains(&known)
+            {
+                shown.push(known);
+                if shown.len() == 4 {
+                    break;
+                }
             }
-            tiers.sort_by_key(|item| catalog::ids().position(|key| key == *item));
         }
-        tiers
+        order.into_iter().filter(|id| shown.contains(id)).collect()
     }
 
     // Memory is shared on Metal. Do not add GPU and host headroom together.
@@ -195,7 +196,7 @@ impl Device {
         };
         !self.cpu_only
             && self.tiers().contains(&id)
-            && self.fast()
+            && self.fast_asr(id)
             && !self.constrained()
             && self.load < 0.50
             && self.available.min(self.budget) >= free * GIB
@@ -224,15 +225,7 @@ impl Device {
         };
         // Even the weights alone exceed this memory budget. Spare RAM and
         // transient load below the planning margins only warrant a warning.
-        let minimum = match id {
-            "light" => 5,
-            "balanced" => 6,
-            "efficient" => 11,
-            "advanced" => 16,
-            "maximum" => 21,
-            _ => 12,
-        };
-        if self.total > 0 && self.total < minimum * GIB {
+        if self.total > 0 && self.total < Self::cpu_minimum(id) {
             return (
                 "unsupported",
                 "이 구성의 모델을 메모리에 올리기 어렵습니다. 더 작은 구성을 선택하세요.",
@@ -262,6 +255,34 @@ impl Device {
         )
     }
 
+    fn cpu_minimum(id: &str) -> u64 {
+        match id {
+            "light" => 5 * GIB,
+            "balanced" => 6 * GIB,
+            "efficient" => 11 * GIB,
+            "accurate" => 12 * GIB,
+            "advanced" => 16 * GIB,
+            "maximum" => 21 * GIB,
+            _ => u64::MAX,
+        }
+    }
+
+    // Past latency cannot guarantee that the working set still fits.
+    fn sample_has_headroom(&self, id: &str) -> bool {
+        if self.cpu_only {
+            return self.available >= Self::cpu_minimum(id);
+        }
+        let floor = match id {
+            "light" => 3,
+            "balanced" => 4,
+            "efficient" | "accurate" => 5,
+            "advanced" => 10,
+            "maximum" => 14,
+            _ => return false,
+        };
+        self.available.min(self.budget) >= floor * GIB
+    }
+
     // Estimates use the same headroom bands as recommend(). Disk space only
     // affects installation, and a failed Metal probe can be temporary.
     pub fn suitability(&self, id: &str, measured: &Value) -> (&'static str, &'static str) {
@@ -285,6 +306,21 @@ impl Device {
                 (
                     "possible_lag",
                     "이 기기에서 내장 음성을 검사했을 때 자막이 밀렸습니다.",
+                )
+            } else if self.hot || self.pressure >= 2 || self.load > 0.82 {
+                (
+                    "possible_lag",
+                    "샘플은 제때 처리했지만 지금은 시스템 부하가 높습니다.",
+                )
+            } else if !self.sample_has_headroom(id) {
+                (
+                    "possible_lag",
+                    "이전 검사에서는 원활했지만 현재 메모리 여유가 부족합니다.",
+                )
+            } else if Self::limited_translation_margin(measured) {
+                (
+                    "possible_lag",
+                    "샘플 검사에서 처리 여유가 적었습니다. 긴 발화에서는 자막이 밀릴 수 있습니다.",
                 )
             } else {
                 (
@@ -340,7 +376,7 @@ impl Device {
                 "estimated_good",
                 "작은 음성 인식 모델과 큰 번역 모델을 함께 처리할 여유가 있습니다.",
             ),
-            "efficient" | "accurate" if self.fast() => (
+            "efficient" | "accurate" if self.fast_asr(id) => (
                 "estimated_good",
                 "큰 음성 인식 모델을 처리할 속도와 메모리 여유가 있습니다.",
             ),
@@ -425,7 +461,10 @@ impl Device {
                     && p["available"] == true
                     && p["slow"] != true
                     && !Self::shared_asr_slow(p, profiles)
-                    && p["suitability"] != "unsupported"
+                    && matches!(
+                        p["suitability"].as_str(),
+                        Some("estimated_good" | "measured_good")
+                    )
                     && (p["installed"] == true
                         || p["required_bytes"].as_u64().is_some_and(|n| n <= free))
             })
@@ -479,11 +518,10 @@ impl Device {
         } else {
             self.constrained()
         };
-        let fast_asr = !self.cpu_only && self.fast() && !constrained;
         let predicted = |id: &str| match id {
             "light" => true,
             "balanced" => !constrained,
-            "efficient" | "accurate" => fast_asr,
+            "efficient" | "accurate" => !self.cpu_only && self.fast_asr(id) && !constrained,
             "advanced" | "maximum" => {
                 self.large_translation_ready(id) && !Self::larger_translation_risk(id, profiles)
             }
@@ -496,13 +534,13 @@ impl Device {
                 continue;
             }
             let current = active == id && find(id).is_some_and(|p| p["installed"] == true);
-            if current && (!constrained || measured(id) || id == "light") {
+            if current && !measured(id) && (!constrained || id == "light") {
                 return (
                     id.into(),
                     "이미 설치된 구성을 내려받지 않고 사용할 수 있습니다.".into(),
                 );
             }
-            if measured(id) && !constrained {
+            if measured(id) && (!constrained || current) {
                 return (
                     id.into(),
                     "이 기기에서 내장 음성을 번역했을 때 자막이 밀리지 않았습니다.".into(),
@@ -519,7 +557,9 @@ impl Device {
                     "큰 번역 모델을 쓸 수 있어요. 자막 속도를 위해 메모리 부담을 낮췄어요."
                 }
                 "accurate" => "처리 속도와 메모리에 여유가 있어 더 큰 음성 인식 모델을 권합니다.",
-                "efficient" => "번역 모델의 크기를 줄이고 음성 인식에 더 많은 자원을 씁니다.",
+                "efficient" => {
+                    "큰 음성 인식 모델을 쓰고 번역 모델을 가볍게 해 메모리 여유를 남깁니다."
+                }
                 "balanced" => "음성 인식 부담을 줄이면서 번역 정밀도를 유지하는 구성입니다.",
                 _ => "현재 사용할 수 있는 자원에 맞춰 가장 가벼운 구성을 권합니다.",
             };

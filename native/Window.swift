@@ -75,11 +75,13 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
     "retry_microphone",
     "prepare_session", "open_library", "set_bilingual", "save_vocabulary", "save_session",
     "open_session", "reveal_session", "trash_session",
+    "set_recording", "set_recording_default", "set_audio_included", "trash_audio", "recover_audio",
+    "play_audio", "pause_audio", "follow_audio",
   ]
 
   private var theme: String {
-    let value = UserDefaults.standard.string(forKey: "CueThread.theme") ?? "dark"
-    return ["light", "system"].contains(value) ? value : "dark"
+    let value = UserDefaults.standard.string(forKey: "CueThread.theme") ?? "system"
+    return ["light", "dark"].contains(value) ? value : "system"
   }
 
   private func applyTheme(_ value: String) {
@@ -92,7 +94,7 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
 
   private func loadInterface() {
     let source = html.replacingOccurrences(
-      of: #"<html lang="ko" data-theme="dark""#, with: "<html lang=\"ko\" data-theme=\"\(theme)\"")
+      of: #"<html lang="ko" data-theme="system""#, with: "<html lang=\"ko\" data-theme=\"\(theme)\"")
     webView?.loadHTMLString(source, baseURL: nil)
   }
 
@@ -226,7 +228,15 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
     case "open_session", "trash_session":
       guard let id = payload["id"] as? String, id.utf8.count <= 64 else { return }
       request["id"] = id
-    case "set_bilingual":
+    case "recover_audio":
+      guard let discard = payload["discard"] as? Bool else { return }
+      request["discard"] = discard
+    case "play_audio":
+      guard let id = payload["caption_id"] as? String, id.utf8.count <= 64 else { return }
+      for key in ["position_ms", "speed", "mask", "caption_id", "captions_only"] {
+        request[key] = payload[key]
+      }
+    case "set_bilingual", "set_recording", "set_recording_default", "set_audio_included", "follow_audio":
       guard let enabled = payload["enabled"] as? Bool else { return }
       request["enabled"] = enabled
     case "save_vocabulary":
@@ -423,4 +433,16 @@ public func ctTrashRecord(_ path: UnsafePointer<CChar>?) -> Int32 {
   } catch {
     return 0
   }
+}
+
+private let recordingPreference = "CueThread.recordByDefault"
+
+@_cdecl("ct_recording_default")
+public func ctRecordingDefault() -> Bool {
+  UserDefaults.standard.object(forKey: recordingPreference) as? Bool ?? true
+}
+
+@_cdecl("ct_save_recording_default")
+public func ctSaveRecordingDefault(_ enabled: Bool) {
+  UserDefaults.standard.set(enabled, forKey: recordingPreference)
 }

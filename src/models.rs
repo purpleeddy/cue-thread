@@ -4,6 +4,7 @@
 
 use crate::runtime_process::Process;
 use crate::runtime_process::{line_channel, local_command, resources, runtime_python};
+use crate::translation::TranslationPass;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -245,14 +246,32 @@ impl Models {
     }
 
     pub fn translate(&mut self, english: &str, context: &[String]) -> Result<String, String> {
-        self.translate_with_review(english, context, false)
+        let terms = self.translation_terms(english);
+        self.translate_with_review(english, context, &terms, TranslationPass::Standard)
     }
 
-    pub fn translate_with_review(
+    // The output check and both translation attempts must use exactly the
+    // same matched targets, even when another glossary entry contains kana.
+    pub(crate) fn translation_terms(&self, english: &str) -> Vec<(String, String)> {
+        let merged;
+        let dictionary = if self.user_terms.is_empty() {
+            &self.glossary
+        } else {
+            merged = self.merged_terms(true);
+            &merged
+        };
+        matching_terms(dictionary, english)
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect()
+    }
+
+    pub(crate) fn translate_with_review(
         &mut self,
         english: &str,
         context: &[String],
-        review: bool,
+        terminology: &[(String, String)],
+        pass: TranslationPass,
     ) -> Result<String, String> {
         if english.trim().is_empty() {
             return Err("번역할 원문이 없습니다.".into());
@@ -267,20 +286,13 @@ impl Models {
             .rev()
             .map(|s| s.chars().take(1000).collect())
             .collect();
-        let merged;
-        let dictionary = if self.user_terms.is_empty() {
-            &self.glossary
-        } else {
-            merged = self.merged_terms(true);
-            &merged
-        };
-        let terminology = matching_terms(dictionary, english);
-        self.request(
-            "hy",
-            json!({"text": english, "context": context, "review": review, "terminology": terminology,
-                "fidelity": self.translation_experiment == crate::experiments::TranslationMode::SemanticFidelity}),
-            TRANSLATE_TIMEOUT,
-        )
+        let mut request = json!({"text": english, "context": context, "review": pass == TranslationPass::Review,
+            "terminology": terminology,
+            "fidelity": self.translation_experiment == crate::experiments::TranslationMode::SemanticFidelity});
+        if pass == TranslationPass::Script {
+            request["script_review"] = Value::Bool(true);
+        }
+        self.request("hy", request, TRANSLATE_TIMEOUT)
     }
 
     #[allow(dead_code)] // Retained for optional raw-audio second-pass recognition.
@@ -355,7 +367,7 @@ impl Models {
 
     #[allow(dead_code)] // Convenience API when only the system lane is used.
     pub fn stream_append(&mut self, pcm: &[i16], finish: bool) -> Result<StreamTranscript, String> {
-        self.stream_append_for(0, pcm, finish)
+        self.stream_append_for(0, pcm, finish, false)
     }
 
     /// Append ordered mono 16kHz PCM (at most 1s per call). `finish=true` flushes
@@ -365,6 +377,7 @@ impl Models {
         channel: u32,
         pcm: &[i16],
         finish: bool,
+        behind: bool,
     ) -> Result<StreamTranscript, String> {
         if channel > 1 || pcm.len() > 16_000 || (pcm.is_empty() && !finish) {
             return Err(
@@ -378,7 +391,7 @@ impl Models {
         let result = self.rpc(
             "qwen",
             json!({"op":"stream_append", "channel":channel,
-            "pcm_s16le":STANDARD.encode(bytes), "finish":finish}),
+            "pcm_s16le":STANDARD.encode(bytes), "finish":finish, "behind":behind}),
             ASR_TIMEOUT,
         )?;
         parse_stream_result(&result, finish)
@@ -403,7 +416,7 @@ impl Models {
             check_cancellation(cancellation.as_ref())?;
             let (installation, _) = probed
                 .filter(|(_, ready)| if mode == "hy" { ready.0 } else { ready.1 })
-                .ok_or_else(|| "로컬 모델이 설치되지 않았거나 런타임을 사용할 수 없습니다. 설정에서 두 모델의 설치 상태를 확인하세요.".to_string())?;
+                .ok_or_else(|| "로컬 모델이 설치되지 않았거나 런타임을 사용할 수 없습니다. 상단의 모델 버튼을 눌러 설치 상태를 확인하세요.".to_string())?;
             let mut command = installation.command(mode, self.bilingual);
             let (evaluation_flag, evaluation_model) = if mode == "hy" {
                 ("--eval-hy-model", &self.eval_hy_path)
@@ -806,7 +819,7 @@ impl Installation {
     }
 
     fn command(&self, mode: &str, bilingual: bool) -> Command {
-        let mut command = local_command(&self.python);
+        let mut command = crate::runtime_process::inference_command(&self.python, mode == "hy");
         // Without an explicit UI override, inherit the CLI environment unchanged.
         if mode == "qwen" && bilingual {
             command.env("CUETHREAD_BILINGUAL", "1");
@@ -889,12 +902,20 @@ impl MicVad {
     }
 
     pub(crate) fn detect(&mut self, pcm: &[i16]) -> Option<bool> {
+        self.request(pcm, false)
+    }
+
+    pub(crate) fn detect_clip(&mut self, pcm: &[i16]) -> Option<bool> {
+        self.request(pcm, true)
+    }
+
+    fn request(&mut self, pcm: &[i16], isolated: bool) -> Option<bool> {
         self.id += 1;
         let bytes: Vec<_> = pcm.iter().flat_map(|x| x.to_le_bytes()).collect();
         self.worker
             .rpc(
                 self.id,
-                json!({"id":self.id,"pcm_s16le":STANDARD.encode(bytes)}),
+                json!({"id":self.id,"pcm_s16le":STANDARD.encode(bytes),"isolated":isolated}),
                 Duration::from_millis(250),
                 None,
             )

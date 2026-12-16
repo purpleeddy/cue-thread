@@ -26,6 +26,8 @@ jobs:
             runner: macos-26
           - platform: windows-x64
             runner: windows-2025
+          - platform: linux-x64
+            runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
@@ -74,11 +76,23 @@ jobs:
           cd dist
           shasum -a 256 CueThread-macos-arm64.zip > CueThread-macos-arm64.zip.sha256
       - name: Install packaging tools
-        if: runner.os == 'Windows'
+        if: runner.os != 'macOS'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.11.19'
           enable-cache: false
+      - name: Build and verify Ubuntu installer
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y imagemagick python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libsndfile1
+          bash support/package-linux.sh
+          sudo apt-get install -y ./dist/CueThread-linux-x64.deb
+          cue-thread --model-report > "$RUNNER_TEMP/model-report.json"
+          /opt/CueThread/resources/runtime/bin/python3 -IB -c 'import gi, webview, sherpa_onnx, torch; from qwen_asr import Qwen3ASRModel'
+          /opt/CueThread/resources/llama-server --version
+          sudo apt-get remove -y cue-thread
+          test ! -e /opt/CueThread/CueThread
       - name: Package Windows app
         if: runner.os == 'Windows'
         shell: pwsh

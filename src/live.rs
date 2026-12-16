@@ -16,6 +16,7 @@ use crate::{
 const SAMPLES_PER_MS: usize = 16;
 const FRAME_MS: i64 = 80;
 const UPDATE_MS: i64 = 500;
+const CATCH_UP_MS: i64 = 3 * UPDATE_MS;
 const PAUSE_MS: i64 = 560;
 #[cfg(test)]
 const PAUSE: Duration = Duration::from_millis(PAUSE_MS as u64);
@@ -175,7 +176,7 @@ pub fn run(
             &active,
             Instant::now(),
             &|session, source, epoch, start, end| {
-                capture.read_audio(session, source, epoch, start, end)
+                capture.read_asr(session, source, epoch, start, end)
             },
             &emit,
         ) {
@@ -220,6 +221,7 @@ trait StreamingModel {
         source: InputSource,
         pcm: &[i16],
         finish: bool,
+        behind: bool,
     ) -> Result<StreamTranscript, String>;
     fn stop(&mut self);
 }
@@ -253,8 +255,9 @@ impl StreamingModel for Models {
         source: InputSource,
         pcm: &[i16],
         finish: bool,
+        behind: bool,
     ) -> Result<StreamTranscript, String> {
-        self.stream_append_for(source.index() as u32, pcm, finish)
+        self.stream_append_for(source.index() as u32, pcm, finish, behind)
     }
     fn stop(&mut self) {
         Models::stop(self);
@@ -541,6 +544,9 @@ impl Lane {
         if end.saturating_sub(self.cursor) > PCM_WINDOW_MS {
             return Err(LaneFailure::Input("음성 인식 지연이 60초 오디오 보관 범위를 넘었습니다. 일부 음성을 복구할 수 없어 이 입력을 멈췄습니다. 다른 작업을 줄인 뒤 입력을 다시 켜세요.".into()));
         }
+        // Measure each lane on its input clock. A paused microphone must not
+        // slow the first updates of an unrelated system utterance.
+        self.decoder.behind = end.saturating_sub(self.cursor) >= CATCH_UP_MS;
         let frame_ms = self.decoder.gate.settings.frame_ms;
         if end.saturating_sub(self.cursor) < frame_ms {
             if self.finish_requested {
@@ -656,7 +662,9 @@ pub(crate) fn replay_input(
 mod system_noise;
 
 struct Decoder {
+    behind: bool,
     evidence: system_noise::Evidence,
+    response_vad: std::cell::OnceCell<Option<crate::models::MicVad>>,
     source: InputSource,
     epoch: u64,
     gate: SpeechGate,
@@ -673,7 +681,9 @@ impl Decoder {
     fn new(source: InputSource, epoch: u64) -> Self {
         let settings = GateSettings::parse(&crate::experiments::OPTIONS.gate);
         Self {
+            behind: false,
             evidence: Default::default(),
+            response_vad: Default::default(),
             source,
             epoch,
             gate: SpeechGate {
@@ -789,11 +799,31 @@ impl Decoder {
             UPDATE_MS as usize * SAMPLES_PER_MS
         };
         let began = self.measure_decodes.then(Instant::now);
-        let speech = models.append(self.source, &self.gate.pending[..sample_count], finish)?;
-        let elapsed = began.map(|started| started.elapsed());
+        let speech = models.append(
+            self.source,
+            &self.gate.pending[..sample_count],
+            finish,
+            self.behind,
+        )?;
         let allow = self.source != InputSource::System
             || self.gate.settings.allow_noise
-            || self.evidence.allows(&self.gate.pending[..sample_count]);
+            || self.evidence.allows(&self.gate.pending[..sample_count])
+            || (finish
+                && (!speech.text.trim().is_empty() || !speech.stable_text.trim().is_empty())
+                && self.evidence.short_response().is_some_and(|clip| {
+                    self.response_vad
+                        .get_or_init(crate::models::MicVad::bundled);
+                    let Some(worker) = self.response_vad.get_mut() else {
+                        return false;
+                    };
+                    let detected = worker.as_mut().and_then(|vad| vad.detect_clip(clip));
+                    if detected.is_none() {
+                        // A late RPC reply must not be read as the next response.
+                        *worker = None;
+                    }
+                    detected.unwrap_or(false)
+                }));
+        let elapsed = began.map(|started| started.elapsed());
         self.gate.pending.drain(..sample_count);
         let end_ms = end_ms - (self.gate.pending.len() / SAMPLES_PER_MS) as i64;
         if let Some(elapsed) = elapsed {
@@ -868,6 +898,7 @@ struct GateSettings {
     system_ms: usize,
     mic_ms: usize,
     early: bool,
+    clause_ms: i64,
     system_vad: bool,
     gain_db: u8,
     high_pass_hz: u8,
@@ -884,6 +915,7 @@ impl Default for GateSettings {
             system_ms: 160,
             mic_ms: 320,
             early: false,
+            clause_ms: 8_000,
             system_vad: false,
             gain_db: 0,
             high_pass_hz: 0,
@@ -911,6 +943,7 @@ impl GateSettings {
                 "pause400" => settings.pause_ms = 400,
                 "pause720" => settings.pause_ms = 720,
                 "early" => settings.early = true,
+                "clause6" => settings.clause_ms = 6_000,
                 "system_vad" => settings.system_vad = true,
                 "gain6" => settings.gain_db = 6,
                 "gain12" => settings.gain_db = 12,
@@ -1111,7 +1144,7 @@ impl SpeechGate {
         !self.microphone
             && self.settings.pause_ms == PAUSE_MS
             && self.quiet_ms >= 160
-            && end_ms - self.start_ms - self.quiet_ms >= 8_000
+            && end_ms - self.start_ms - self.quiet_ms >= self.settings.clause_ms
             && self.recent_voice_level >= 1_000.0
             && end_ms < self.strong_until_ms
             && crate::sentences::single_complete_sentence(text)

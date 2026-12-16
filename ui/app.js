@@ -12,6 +12,7 @@
     conversation: $('conversation'), controls: $('session-controls'), review: $('session-review'), reviewTitle: $('review-title'),
     reviewDuration: $('review-duration'), titleInput: $('session-title'), save: $('save-session'), discardReview: $('discard-review'),
     discardDialog: $('discard-dialog'), discardTitle: $('discard-title'), discardHelp: $('discard-help'), confirmDiscard: $('confirm-discard'),
+    models: $('models-dialog'), modelsButton: $('models-button'),
     settings: $('settings-dialog'), settingsButton: $('settings-button'), closeSettings: $('close-settings'),
     record: $('record-button'), recordLabel: $('record-label'), recordIcon: $('record-icon'),
     cancel: $('cancel-to-home'), systemInput: $('system-input'), microphoneInput: $('microphone-input'),
@@ -33,7 +34,9 @@
   const statusLabels = { partial: '듣는 중', translating: '번역 중', checking: '재확인 중', final: '완료', uncertain: '확인 필요', untranslated: '원문' };
   const phaseLabels = { idle: '시작 전', starting: '준비 중', live: '번역 중', finishing: '마무리 중', stopped: '번역 종료', error: '확인 필요' };
   const nodes = new Map();
-  const emptyLibrary = { show: false, sessions: [], selected: null, message: '', busy: false, can_save: false };
+  const finiteMs = (value) => Number.isFinite(value) && value >= 0 ? value : 0;
+  const text = (value) => typeof value === 'string' ? value : '';
+  const emptyLibrary = { audio: readAudio(), show: false, sessions: [], selected: null, message: '', busy: false, can_save: false };
   let state = { phase: 'idle', status: '이 Mac에서 음성 인식과 번역을 처리합니다.', action: '', elapsed_ms: 0, models: { profiles: [], tiers: [], hy: false, qwen: false, installing: false, message: '' }, inputs: { system: { enabled: true, state: 'ready' }, microphone: { enabled: false, state: 'off' } }, captions: [], history: { older_count: 0, newer_count: 0, evicted: 0, translation_omitted: 0, preview_skipped: 0 }, library: { ...emptyLibrary, show: true } };
   let nativeReady = false;
   let elapsedAnchor = performance.now();
@@ -51,10 +54,9 @@
   let focusedSessionId = '';
   let savingDraft = false;
   let discardIntent = '';
-  let trashSessionId = '';
+  let trashSessionId = '', audioOnly = false;
   let prepareAfterDiscard = false;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const text = (value) => typeof value === 'string' ? value : '';
   const setText = (element, value) => {
     if (element.textContent === value) return;
     if (element.childNodes.length !== 1 || element.firstChild.nodeType !== Node.TEXT_NODE) { element.textContent = value; return; }
@@ -68,12 +70,11 @@
     // Patch only the changed range so a selection in the stable prefix survives streaming growth.
     child.replaceData(start, beforeEnd - start, value.slice(start, afterEnd));
   };
-  const finiteMs = (value) => Number.isFinite(value) && value >= 0 ? value : 0;
   const active = () => ['live', 'starting', 'finishing'].includes(state.phase);
   const noInputs = () => !state.inputs.system.enabled && !state.inputs.microphone.enabled;
   const modelsMissing = () => nativeReady && !(state.models.hy && state.models.qwen);
   const recoveryAction = () => state.action || (modelsMissing() ? 'models' : '');
-  const modalOpen = () => dom.settings.open || dom.discardDialog.open || dom.trashDialog.open || $('remove-dialog').open;
+  const modalOpen = () => dom.models.open || dom.settings.open || dom.discardDialog.open || dom.trashDialog.open || $('remove-dialog').open;
   const nearBottom = () => dom.scroll.scrollHeight - dom.scroll.scrollTop - dom.scroll.clientHeight < 2;
   const currentView = () => {
     if (state.library.selected) return 'archive';
@@ -86,7 +87,7 @@
     if (!bridge) return;
     const update = () => {
       if (modalOpen()) { bridge.postMessage(null); return; }
-      // The native drag overlay must pass both title bar controls through to WebKit.
+      // The native drag overlay must pass all title bar controls through to WebKit.
       const button = $('header-actions').getBoundingClientRect();
       bridge.postMessage({
         width: window.innerWidth, height: window.innerHeight,
@@ -100,7 +101,7 @@
     resize.observe($('header-actions'));
     window.addEventListener('resize', update);
     const dialogs = new MutationObserver(update);
-    for (const dialog of [dom.settings, dom.discardDialog, dom.trashDialog]) dialogs.observe(dialog, { attributes: true, attributeFilter: ['open'] });
+    for (const dialog of [dom.settings, dom.models, dom.discardDialog, dom.trashDialog]) dialogs.observe(dialog, { attributes: true, attributeFilter: ['open'] });
     update();
   }
   const formatTime = (value) => {
@@ -171,6 +172,7 @@
   function updateTimer() {
     const elapsed = state.elapsed_ms + (state.phase === 'live' ? performance.now() - elapsedAnchor : 0);
     setText(dom.elapsed, formatTime(elapsed));
+    if (state.library.audio.enabled) setText($('audio-elapsed'), formatTime(elapsed));
     dom.elapsed.setAttribute('datetime', 'PT' + Math.floor(elapsed / 1000) + 'S');
   }
   function syncTimer() {
@@ -280,7 +282,7 @@
     review.append(summary, uncertain);
     bubble.append(labels, translation, english, review);
     article.append(meta, bubble);
-    return { article, time, labels, speaker, speakerName, avatarIcon, source, status, translation, review, uncertain, english, caption: null, speakerValue: null, continued: false, reserveTranslation: false, korean: '', translationValue: '', koreanRevised: false, highlightTimer: null };
+    return { article, meta, time, labels, speaker, speakerName, avatarIcon, source, status, translation, review, uncertain, english, caption: null, speakerValue: null, continued: false, reserveTranslation: false, korean: '', translationValue: '', koreanRevised: false, highlightTimer: null };
   }
   function updateCaption(node, caption, continued, reserveTranslation) {
     const speakerChanged = updateSpeaker(node, caption.speaker);
@@ -408,7 +410,7 @@
   }
   function renderFollowState() {
     dom.list.classList.toggle('tracking', followLatest && state.phase === 'live' && !state.history.newer_count);
-    dom.jump.hidden = followLatest || state.captions.length === 0 || currentView() === 'archive';
+    dom.jump.hidden = !player.hidden || followLatest || state.captions.length === 0 || currentView() === 'archive';
     setText(dom.jump, '↓ 최신 자막' + (state.history.newer_count ? ' · ' + state.history.newer_count.toLocaleString('ko-KR') + '개' : ''));
   }
   function captureReadingAnchor() {
@@ -450,6 +452,7 @@
   }
   function requestHistory(type) {
     if (historyRequest) return;
+    followAudio(false);
     pauseFollow(false);
     historyRequest = type;
     // Native snapshots normally arrive immediately. Avoid trapping controls if the bridge fails.
@@ -459,7 +462,7 @@
   }
   function settleBottom(now) {
     pendingFrame = 0;
-    if (!followLatest || !$('setup-inline').hidden) { bottomMotion = null; return; }
+    if (!followLatest) { bottomMotion = null; return; }
     const target = Math.max(0, dom.scroll.scrollHeight - dom.scroll.clientHeight);
     const distance = target - dom.scroll.scrollTop;
     // Only ease modest live growth. History loads, explicit jumps and reduced motion land immediately.
@@ -497,13 +500,14 @@
   const profileById = (id) => id === 'speaker' ? state.models.speaker_profile : state.models.profiles?.find(p => p.id === id);
   const jobBusy = () => state.models.installing || ['downloading', 'verifying', 'testing', 'paused'].includes(state.models.job?.stage);
   let pendingModel = false;
+  let awaitingModels = false;
   let comparisonKey = '';
 
   function modelAction(type, id) {
     if (pendingModel || active() || (type !== 'analyze_device' && !profileById(id))) return;
     if (post(type, type === 'analyze_device' ? {} : { id })) {
       browsing = warningId = '';
-      if (dom.settings.open) dom.settings.scrollTop = 0;
+      if (dom.models.open) dom.models.scrollTop = 0;
       pendingModel = true;
       renderModels();
     }
@@ -528,16 +532,17 @@
     }
     const order = Array.isArray(models.tiers) ? models.tiers : [];
     const tiers = [...new Set([...order, ...ids])].filter(id => ids.has(id)).slice(0, tierCount);
+    const candidate = profiles.find(p => p.id === models.recommended);
     return {
       ...models,
       profiles, tiers,
-      recommended: tiers.includes(models.recommended) ? models.recommended : '',
+      recommended: tiers.includes(candidate?.id) && ['estimated_good', 'measured_good'].includes(candidate.suitability) ? candidate.id : '',
       speaker_profile: models.speaker_profile?.id === 'speaker' ? models.speaker_profile : null,
       hy: models.hy === true, qwen: models.qwen === true,
       installing: models.installing === true, message: text(models.message)
     };
   }
-  // Browsing is local to the two pickers. Only the primary button posts a command.
+  // Browsing does not change the active model. Only the primary button posts a command.
   let browsing = '', warningId = '', dismissedError = null;
   function manageable(p, m) {
     return m.tiers.includes(p.id) || p.installed || p.id === m.active || p.id === m.previous ||
@@ -720,8 +725,6 @@
     const cancel = find('.setup-cancel');
     primary.addEventListener('click', () => {
       const {command, id} = primary.dataset;
-      if (command === 'prepare') { dom.settings.close(); prepareSession(); return; }
-      if (command === 'start') { dom.settings.close(); toggleRecording(); return; }
       if (['install_models', 'activate_profile'].includes(command) &&
           profileById(id)?.suitability === 'possible_lag' && warningId !== id) {
         warningId = id;
@@ -740,14 +743,12 @@
       find('.model-track').focus();
     });
     container.prepend(card);
-    return { card, primary, cancel, other, picker: setupPicker(card), title: find('.setup-title'), device: find('.setup-device'),
+    return { card, primary, cancel, other, picker: setupPicker(card), title: find('.setup-title'), device: $('setup-device'),
       description: find('.setup-description'), space: find('.setup-space'), progress: find('.setup-progress'),
       meter: find('progress'), transfer: find('.setup-transfer'), message: find('.setup-message') };
   }
-  const inlineSetup = setupCard($('setup-inline'));
-  const settingsSetup = setupCard($('setup-settings'));
-  settingsSetup.primary.id = settingsSetup.primary.dataset.testid = 'install-models';
-  inlineSetup.primary.id = 'install-recommended';
+  const modelSetup = setupCard($('setup-models'));
+  modelSetup.primary.id = modelSetup.primary.dataset.testid = 'install-models';
 
   function setupAction(profile, job) {
     if (!profile) return ['analyze_device', '기기 다시 분석'];
@@ -781,7 +782,6 @@
     const choosing = !busy && !failed && !!profile;
     const current = choosing && ready && profile.id === m.active;
     ui.picker(choosing ? profile : null);
-    if (ui === inlineSetup) $('model-info').hidden = busy || failed || !m.profiles?.length;
     ui.other.hidden = !failed || !m.profiles?.length;
     const transfer = ['downloading', 'paused'].includes(job.stage);
     const total = finiteMs(job.total);
@@ -814,15 +814,12 @@
     ui.message.classList.toggle('warning', warning);
     ui.cancel.hidden = !transfer && !(failed && job.action === 'install' && !profile?.installed);
     ui.cancel.disabled = locked;
-    const home = currentView() === 'library';
-    const blocked = choosing && profile.suitability === 'unsupported';
-    const [command, label] = blocked && profile.available ? ['analyze_device', '기기 다시 분석'] : current ? (home ? ['prepare', '새 번역'] : ['start', '번역 시작']) : setupAction(profile, job);
-    ui.primary.hidden = !command || checking || (current && ((!home && currentView() !== 'translation') || active())) || (busy && !transfer) ||
-      (command === 'analyze_device' && ui === settingsSetup);
+    const [command, label] = setupAction(profile, job);
+    ui.primary.hidden = !command || checking || current || (busy && !transfer) || command === 'analyze_device';
     ui.primary.dataset.command = command;
     ui.primary.dataset.id = (busy || failed) && job.id ? job.id : profile?.id || '';
-    ui.primary.disabled = locked || (current && (home ? state.library.busy : noInputs())) ||
-      (choosing && !profile.available) || (['install_models', 'resume_install'].includes(command) && (!profile?.available || !enoughSpace(profile)));
+    ui.primary.disabled = locked || (choosing && (!profile.available || profile.suitability === 'unsupported')) ||
+      (['install_models', 'resume_install'].includes(command) && (!profile?.available || !enoughSpace(profile)));
     setText(ui.primary, warning ? (profile.installed ? '계속 사용하기' : '계속 설치하기') : label);
   }
 
@@ -867,8 +864,8 @@
           choose.addEventListener('click', () => {
             if (state.models.job?.stage === 'error') dismissedError = JSON.stringify(state.models.job);
             selectModel(profile.id);
-            dom.settings.scrollTop = 0;
-            settingsSetup.card.querySelector('.model-track').focus({ preventScroll: true });
+            dom.models.scrollTop = 0;
+            modelSetup.card.querySelector('.model-track').focus({ preventScroll: true });
           });
           list.append(row);
           continue;
@@ -900,20 +897,35 @@
     for (const button of list.querySelectorAll('button')) button.disabled = locked;
   }
 
+  function modelStatus() {
+    const m = state.models, job = m.job || {};
+    const percent = job.total > 0 ? Math.min(100, Math.floor(100 * finiteMs(job.received) / job.total)) : 0;
+    if (m.scanning) return { kind: 'busy', percent, label: '확인 중', title: '기기와 모델 확인 중' };
+    if (job.stage === 'downloading' && job.total > 0)
+      return { kind: 'progress', percent, label: percent + '%', title: '모델 다운로드 ' + percent + '%' };
+    if (job.stage === 'paused') return { kind: 'paused', percent, label: '이어받기', title: '다운로드 일시 정지' };
+    if (jobBusy()) return { kind: 'busy', percent, label: job.stage === 'downloading' ? '받는 중' : '확인 중', title: stages[job.stage] || '모델 준비 중' };
+    if (job.stage === 'error' && !dismissedError) return { kind: 'error', percent, label: '확인 필요', title: '모델 작업 실패' };
+    if (modelsMissing()) return { kind: 'missing', percent, label: '모델 설치', title: '번역 모델 설치 필요' };
+    return { kind: 'ready', percent, label: '모델', title: profileById(m.active)?.name || '모델' };
+  }
+
   function renderModels() {
     const m = state.models;
     if (m.job?.stage !== 'error' || pendingModel) dismissedError = null;
-    const locked = active() || pendingModel || !nativeReady;
-    const inline = currentView() === 'translation' && modelsMissing() && !active() && !state.captions.length;
-    $('setup-inline').hidden = !inline;
-    dom.empty.classList.toggle('setup-active', inline);
-    if (inline) {
-      dom.controls.hidden = true;
-      renderSetup(inlineSetup, locked);
-    }
-    renderSetup(settingsSetup, locked);
+    const locked = active() || pendingModel || m.scanning || !nativeReady;
+    const status = modelStatus();
+    const button = dom.modelsButton;
+    button.dataset.status = status.kind;
+    button.title = status.title;
+    button.setAttribute('aria-label', '모델 선택 · ' + status.title);
+    button.style.setProperty('--progress', status.percent + '%');
+    setText($('models-label'), status.label);
+    setText($('models-heading'), modelsMissing() && !jobBusy() ? '번역에 사용할 모델 선택' : '모델 선택');
+    renderSetup(modelSetup, locked);
     const managing = locked || jobBusy();
     renderProfiles(managing);
+    setText($('analyze-device'), m.scanning ? '기기 확인 중' : '기기 다시 분석');
     $('analyze-device').disabled = managing || (!m.device && !m.reason && !m.profiles?.length && !m.job?.message);
     setText($('device-info'), text(m.device));
     setText($('manage-help'), active() ? '번역을 중지한 뒤 모델을 관리할 수 있습니다.' :
@@ -921,7 +933,7 @@
     const speaker = m.speaker_profile;
     $('install-speaker').disabled = managing || !speaker?.available || (m.speaker ? speaker.legacy : !enoughSpace(speaker));
     setText($('install-speaker'), m.speaker ? (speaker?.legacy ? '설치됨' : '삭제') : '설치');
-    setText(dom.speakerNotice, [state.speaker_notice || (m.speaker ? '설치됨 · 목소리별로 자막에 이름을 붙입니다.' : '목소리별로 자막에 이름을 붙입니다.'),
+    setText(dom.speakerNotice, [state.speaker_notice || (m.speaker && !speaker?.legacy ? '설치됨 · 목소리별로 자막을 구분합니다.' : '목소리별로 자막을 구분합니다.'),
       !m.speaker && speaker && (speaker.available ? space(speaker) : speaker.reason)].filter(Boolean).join(' '));
   }
   // Seven recent peaks per input. Level updates never reconcile the transcript.
@@ -965,6 +977,193 @@
       button.title = inputLabels[source] + ' · ' + label.textContent + ' (⌘ ' + shortcut + ')';
     }
   }
+  const player = $('audio-player'), seek = $('seek-audio'), audioSource = $('audio-source');
+  const followButton = $('follow-audio'), playButton = $('play-audio');
+  const inputMask = { system: 1, microphone: 2 };
+  const sourceName = ['', '시스템 소리', '마이크', '시스템 소리 · 마이크'];
+  let localPosition = null, seeking = false, followedId = '', singleId = '';
+  function readAudio(audio) {
+    return {
+      supported: audio?.supported === true, recordingDefault: audio?.recording_default === true, enabled: audio?.enabled === true,
+      mask: audio?.mask & 3, bytes: finiteMs(audio?.bytes), included: audio?.included === true,
+      recovery: audio?.recovery === true, error: text(audio?.error),
+      duration_ms: finiteMs(audio?.duration_ms), playing: audio?.playing === true,
+      position_ms: finiteMs(audio?.position_ms)
+    };
+  }
+  function renderAudio(view) {
+    const { audio, busy, selected, can_save: draft } = state.library;
+    const recording = active();
+    $('recording-setting').hidden = !audio.supported;
+    $('recording-default').checked = audio.recordingDefault;
+    setText($('recording-help'), recording || draft
+      ? '다음 번역부터 적용됩니다. 시작할 때 켜 둔 입력만 녹음합니다.'
+      : '시작할 때 켜 둔 입력만 녹음합니다. 번역마다 변경할 수 있습니다.');
+    const capture = view === 'translation' && audio.supported && (!recording || audio.enabled || audio.mask);
+    $('audio-capture').hidden = !capture;
+    if (capture) {
+      dom.toolbar.hidden = false;
+      $('audio-option').hidden = recording;
+      $('enable-audio').checked = audio.enabled;
+      $('enable-audio').disabled = busy || noInputs() && !audio.enabled;
+      $('audio-progress').hidden = $('stop-audio').hidden = !recording || !audio.enabled;
+      $('stop-audio').disabled = busy || state.phase === 'finishing';
+      const enabled = (state.inputs.system.enabled ? 1 : 0) | (state.inputs.microphone.enabled ? 2 : 0);
+      const source = sourceName[recording ? audio.mask & enabled : enabled];
+      setText($('audio-detail'), recording ? audio.enabled ? source || '입력 대기' : '녹음 중지됨'
+        : audio.enabled && source ? source + ' · 참여자 동의를 확인하세요' : '음성을 저장하지 않습니다');
+    }
+    $('recover-audio').hidden = view !== 'library' || !audio.recovery || draft;
+    $('restore-audio').disabled = $('discard-audio').disabled = busy;
+    $('trash-audio').hidden = !selected?.audio_bytes || !selected.caption_count || !audio.supported;
+    $('trash-audio').disabled = busy;
+    const hasText = Boolean(state.captions.length || state.history.older_count || state.history.newer_count);
+    $('audio-review').hidden = dom.review.hidden || !audio.bytes;
+    $('include-audio').checked = audio.included;
+    $('include-audio').disabled = busy || savingDraft || !hasText;
+    setText($('audio-summary'), audio.included ? [sourceName[audio.mask], formatTime(audio.duration_ms), size(audio.bytes)].filter(Boolean).join(' · ')
+      : '저장하면 녹음은 삭제되고 자막만 남아요.');
+    player.hidden = !audio.supported || !audio.duration_ms || !audio.mask || !audio.bytes || !['archive', 'review'].includes(view);
+    if (player.hidden) return;
+    // A draft needs to be saved or discarded before another recording can be opened.
+    if (view === 'review') dom.toolbar.hidden = true;
+    stopBottom();
+    followLatest = false;
+    dom.jump.hidden = true;
+    if (!hasText) {
+      setText($('empty-title'), '녹음만 있는 기록이에요');
+      setText($('empty-instruction'), '아래 재생 버튼으로 녹음을 들을 수 있어요.');
+      $('suggest-model').hidden = true;
+    }
+    $('audio-mode').hidden = followButton.hidden = !hasText;
+    if (!hasText) $('audio-mode').value = 'all';
+    for (const option of audioSource.options) option.disabled = (Number(option.value) & audio.mask) !== Number(option.value);
+    if (audioSource.selectedOptions[0]?.disabled || !audioSource.value) audioSource.value = String(audio.mask);
+    audioSource.hidden = audioSource.disabled = audio.mask !== 3;
+    playButton.dataset.playing = String(audio.playing);
+    playButton.setAttribute('aria-label', audio.playing ? '일시 정지' : '재생');
+    seek.max = audio.duration_ms;
+    setText($('audio-duration'), formatTime(audio.duration_ms));
+    if (!seeking) {
+      if (audio.playing) localPosition = null;
+      seek.value = localPosition ?? audio.position_ms;
+      displayPosition();
+    }
+  }
+  function displayPosition() {
+    const time = formatTime(seek.valueAsNumber);
+    seek.style.setProperty('--played', (100 * seek.valueAsNumber / Number(seek.max)) + '%');
+    setText($('audio-position'), time);
+    seek.setAttribute('aria-valuetext', time);
+  }
+  function setCaptionPlayback(node, available) {
+    if (available === !!node.play) return;
+    for (const line of [node.translation, node.english]) {
+      if (available) line.title = '클릭하여 이 자막만 듣기';
+      else line.removeAttribute('title');
+    }
+    node.article.classList.toggle('playable', available);
+    if (!available) {
+      node.play = null;
+      node.meta.replaceChildren(node.time);
+      node.article.classList.remove('playing');
+      return;
+    }
+    const play = document.createElement('button'), jump = document.createElement('button');
+    play.type = jump.type = 'button';
+    play.className = 'caption-play'; play.title = '이 자막만 듣기';
+    jump.className = 'caption-seek'; jump.title = '여기부터 이어 듣기';
+    play.setAttribute('aria-label', node.time.textContent + ' 자막만 듣기');
+    jump.setAttribute('aria-label', node.time.textContent + '부터 이어 듣기');
+    play.addEventListener('click', () => playAudio(node.caption.at_ms, node.caption.id));
+    jump.addEventListener('click', () => playAudio(node.caption.at_ms));
+    node.play = play;
+    jump.append(node.time);
+    node.meta.append(play, jump);
+  }
+  // Let selection gestures finish before playing a sentence on a single click.
+  let pendingListen;
+  dom.list.addEventListener('mousedown', () => clearTimeout(pendingListen));
+  dom.list.addEventListener('click', event => {
+    const line = event.target.closest('.caption-text, .original-text');
+    if (!line || event.detail > 1 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const article = line.closest('.caption.playable');
+    if (!article || !window.getSelection()?.isCollapsed) return;
+    const node = nodes.get(article.dataset.captionId);
+    const listen = () => {
+      if (node?.play && article.isConnected && window.getSelection()?.isCollapsed) node.play.click();
+    };
+    if (event.detail === 0) listen();
+    else pendingListen = setTimeout(listen, 210);
+  });
+  function highlightAudio() {
+    if (player.hidden) return;
+    const { playing, duration_ms, mask } = state.library.audio;
+    const position = seek.valueAsNumber;
+    let current;
+    for (const [i, caption] of state.captions.entries()) {
+      const node = nodes.get(caption.id);
+      const available = !!(inputMask[caption.source] & mask) && caption.at_ms < duration_ms;
+      setCaptionPlayback(node, available);
+      const end = caption.end_ms || state.captions[i + 1]?.at_ms || duration_ms;
+      const highlighted = available && playing && position >= caption.at_ms && position < end &&
+        (singleId ? caption.id === singleId : !!(inputMask[caption.source] & Number(audioSource.value)));
+      node.article.classList.toggle('playing', highlighted);
+      if (highlighted) current = node.article;
+    }
+    if (!current || followButton.getAttribute('aria-pressed') !== 'true' || current.dataset.captionId === followedId) return;
+    followedId = current.dataset.captionId;
+    const rect = current.getBoundingClientRect(), viewport = dom.scroll.getBoundingClientRect();
+    if (rect.top < viewport.top || rect.bottom > viewport.bottom) {
+      dom.scroll.scrollTop += rect.top - viewport.top - Math.max(0, (viewport.height - rect.height) / 3);
+      writtenScrollTop = dom.scroll.scrollTop;
+    }
+  }
+  function followAudio(enabled) {
+    if (player.hidden || followButton.hidden || followButton.getAttribute('aria-pressed') === String(enabled)) return;
+    followedId = '';
+    followButton.setAttribute('aria-pressed', String(enabled));
+    post('follow_audio', { enabled });
+    if (enabled) highlightAudio();
+  }
+  function playAudio(position, captionId = '') {
+    clearTimeout(pendingListen);
+    if (player.hidden || state.library.busy) return;
+    const caption = nodes.get(captionId)?.caption;
+    singleId = captionId;
+    localPosition = null;
+    followedId = '';
+    post('play_audio', {
+      position_ms: position >= Number(seek.max) ? 0 : Math.max(0, Math.round(position)),
+      caption_id: captionId, mask: caption ? inputMask[caption.source] : Number(audioSource.value),
+      speed: Number($('audio-speed').value), captions_only: !captionId && $('audio-mode').value === 'captions'
+    });
+  }
+  function seekAudio(position) {
+    seek.value = position;
+    displayPosition();
+    localPosition = seek.valueAsNumber;
+    if (!state.library.audio.playing) return;
+    if (localPosition >= Number(seek.max)) post('pause_audio');
+    else playAudio(localPosition);
+  }
+  playButton.addEventListener('click', () => state.library.audio.playing ? post('pause_audio') : playAudio(seek.valueAsNumber));
+  $('rewind-audio').addEventListener('click', () => seekAudio(seek.valueAsNumber - 10000));
+  $('forward-audio').addEventListener('click', () => seekAudio(seek.valueAsNumber + 10000));
+  seek.addEventListener('input', () => { seeking = true; displayPosition(); });
+  seek.addEventListener('change', () => { seeking = false; seekAudio(seek.valueAsNumber); });
+  for (const option of [audioSource, $('audio-mode'), $('audio-speed')]) {
+    option.addEventListener('change', () => {
+      if (state.library.audio.playing) playAudio(seek.valueAsNumber, option.id === 'audio-speed' ? singleId : '');
+    });
+  }
+  followButton.addEventListener('click', () => followAudio(followButton.getAttribute('aria-pressed') !== 'true'));
+  $('recording-default').addEventListener('change', event => post('set_recording_default', { enabled: event.target.checked }));
+  $('enable-audio').addEventListener('change', event => post('set_recording', { enabled: event.target.checked }));
+  $('stop-audio').addEventListener('click', () => post('set_recording', { enabled: false }));
+  $('include-audio').addEventListener('change', event => post('set_audio_included', { enabled: event.target.checked }));
+  $('restore-audio').addEventListener('click', () => post('recover_audio', { discard: false }));
+  $('discard-audio').addEventListener('click', () => requestDiscard('recovery'));
   const sessionDay = new Intl.DateTimeFormat('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' });
   const sessionTime = new Intl.DateTimeFormat('ko-KR', { hour: 'numeric', minute: '2-digit' });
   function readSession(session) {
@@ -972,13 +1171,13 @@
     return {
       id: session.id, title: text(session.title) || '제목 없는 번역',
       created_at_ms: finiteMs(session.created_at_ms), elapsed_ms: finiteMs(session.elapsed_ms),
-      caption_count: Math.floor(finiteMs(session.caption_count))
+      audio_bytes: finiteMs(session.audio_bytes), caption_count: Math.floor(finiteMs(session.caption_count))
     };
   }
   function readLibrary(library) {
     if (!library || typeof library !== 'object') return emptyLibrary;
     return {
-      show: library.show === true, busy: library.busy === true, can_save: library.can_save === true,
+      audio: readAudio(library.audio), show: library.show === true, busy: library.busy === true, can_save: library.can_save === true,
       message: text(library.message), selected: readSession(library.selected),
       sessions: Array.isArray(library.sessions) ? library.sessions.map(readSession).filter(Boolean) : []
     };
@@ -1024,7 +1223,7 @@
         button.dataset.sessionId = session.id; button.title = session.title;
         const copy = document.createElement('span');
         const title = document.createElement('strong'); title.textContent = session.title;
-        const meta = document.createElement('small'); meta.textContent = [time, countCaptions(session.caption_count)].filter(Boolean).join(' · ');
+        const meta = document.createElement('small'); meta.textContent = [time, countCaptions(session.caption_count), session.audio_bytes && '녹음 ' + size(session.audio_bytes)].filter(Boolean).join(' · ');
         const duration = document.createElement('span'); duration.className = 'library-row-length'; duration.textContent = formatTime(session.elapsed_ms);
         duration.setAttribute('aria-label', '번역 시간 ' + duration.textContent);
         const icons = $('library-icons').content;
@@ -1045,7 +1244,10 @@
         target.focus({ preventScroll: true });
       }
     }
-    for (const row of libraryRows.values()) row.disabled = row.nextElementSibling.disabled = busy;
+    for (const row of libraryRows.values()) {
+      row.disabled = busy || state.library.can_save;
+      row.nextElementSibling.disabled = busy;
+    }
   }
   function renderLibrary() {
     const view = currentView();
@@ -1065,25 +1267,24 @@
     dom.newSession.disabled = dom.firstSession.disabled = busy;
     dom.save.disabled = busy || savingDraft;
     dom.discardReview.disabled = busy || savingDraft;
-    showLibraryMessage(message);
+    renderAudio(view);
+    showLibraryMessage([message, state.library.audio.error].filter(Boolean).join(' · '));
     if (home) renderLibraryRows();
     if (selected) {
       const { day, time } = dateLabels(selected);
       setText(dom.archiveTitle, selected.title);
-      setText(dom.archiveMeta, [day, time, formatTime(selected.elapsed_ms), countCaptions(selected.caption_count)].filter(Boolean).join(' · '));
+      setText(dom.archiveMeta, [day, time, formatTime(selected.elapsed_ms), countCaptions(selected.caption_count), selected.audio_bytes ? '녹음 ' + size(selected.audio_bytes) : '자막만 저장됨'].filter(Boolean).join(' · '));
     }
     if (!dom.review.hidden) {
       setText(dom.reviewTitle, home ? '저장하지 않은 번역' : '번역 결과 저장');
       setText(dom.reviewDuration, state.elapsed_ms ? formatTime(state.elapsed_ms) : '');
     }
-    const leavingSetup = !$('setup-inline').hidden && !modelsMissing();
     renderModels();
-    if (leavingSetup && !modalOpen() && view === 'translation') dom.systemInput.focus({ preventScroll: true });
     if (displayedView !== view && nativeReady && !modalOpen()) {
       if (home) (libraryRows.get(focusedSessionId) || dom.libraryTitle).focus({ preventScroll: true });
       else if (archive) dom.archiveTitle.focus({ preventScroll: true });
       else if (review) dom.titleInput.focus({ preventScroll: true });
-      else (modelsMissing() ? $('setup-inline') : dom.systemInput).focus({ preventScroll: true });
+      else (modelsMissing() ? dom.record : dom.systemInput).focus({ preventScroll: true });
     }
     displayedView = view;
   }
@@ -1185,7 +1386,7 @@
     setText($('language-help'), language?.error || (language?.forced
       ? '실행 환경에서 자동 인식을 지정했습니다.'
       : active() ? '번역을 마친 뒤 변경할 수 있어요.'
-      : '영어와 한국어를 번갈아 말하는 회의에서는 자동을 선택하세요. 한 문장 안에서 섞어 쓰면 인식이 부정확할 수 있어요.'));
+      : '두 언어를 번갈아 쓰면 자동을 선택하세요. 한 문장에 섞이면 인식이 부정확할 수 있어요.'));
     setText($('source-language'), state.bilingual ? '한·영 자동' : '영어');
     route.disabled = !language;
     if (!language && !languageMenu.hidden) toggleLanguageMenu(false);
@@ -1208,15 +1409,23 @@
     const readingAnchor = captureReadingAnchor();
     const recording = active();
     const action = recoveryAction();
-    const prepareModels = modelsMissing() && !recording && action === 'models';
+    const prepareModels = modelsMissing() && !recording;
     const inputError = Object.values(state.inputs).some((input) => input.state === 'error');
     const wasRecording = ['live', 'starting', 'finishing'].includes(dom.record.dataset.phase);
     dom.record.dataset.phase = state.phase;
     dom.cancel.hidden = !recording;
     const finishing = state.phase === 'finishing';
-    dom.record.disabled = finishing || (!recording && (state.models.installing || (!prepareModels && noInputs())));
-    setText(dom.recordLabel, finishing ? '자막 마무리 중' : recording ? '번역 중지' : prepareModels ? (state.models.installing ? '모델 준비 중' : '모델 설치') : state.phase === 'error' ? '다시 시작' : state.phase === 'stopped' ? '번역 다시 시작' : '번역 시작');
-    dom.record.setAttribute('aria-label', dom.recordLabel.textContent + ' (Command + Enter)');
+    const scanning = state.models.scanning && prepareModels;
+    const manage = !recording && (prepareModels || state.models.installing);
+    dom.record.classList.toggle('needs-model', manage);
+    dom.record.disabled = finishing || (!recording && scanning) || (!recording && !manage && noInputs());
+    const status = modelStatus();
+    const modelLabel = status.kind === 'progress' ? '받는 중 ' + status.label :
+      status.kind === 'error' ? '설치 확인' : status.label;
+    const recordLabel = finishing ? '자막 마무리 중' : recording ? '번역 중지' : manage ? modelLabel :
+      state.phase === 'error' ? '다시 시작' : state.phase === 'stopped' ? '번역 다시 시작' : '번역 시작';
+    setText(dom.recordLabel, recordLabel);
+    dom.record.setAttribute('aria-label', recordLabel + (desktop ? ' (Ctrl + Enter)' : ' (Command + Enter)'));
     if (wasRecording !== recording || !dom.recordIcon.firstChild) {
       dom.recordIcon.replaceChildren();
       if (recording) { const stop = document.createElement('span'); stop.className = 'stop-glyph'; dom.recordIcon.append(stop); }
@@ -1244,7 +1453,7 @@
     const languageRoute = state.bilingual ? '영어·한국어 → 한국어' : '영어 → 한국어';
     const activity = recording ? renderActivity() : '';
     const listening = state.bilingual ? '선택한 입력에서 음성을 듣고 있어요.' : '선택한 입력에서 영어를 듣고 있어요.';
-    setText(dom.status, !recording && state.models.installing ? '모델 작업 중입니다. 설정에서 진행 상황을 확인하세요.'
+    setText(dom.status, !recording && state.models.installing ? '상단의 모델 버튼에서 진행 상황을 확인하세요.'
       : noInputs() ? (recording ? '입력을 켜면 이어집니다. 지금까지의 자막은 유지돼요.' : '시스템 소리나 마이크를 켜서 입력을 선택하세요.')
       : needsAttention ? languageRoute + ' · 이 Mac에서 처리'
       : state.phase === 'live' && state.captions.length ? activity
@@ -1264,11 +1473,20 @@
     $('suggest-model').hidden = !slower;
     if (slower) setText($('suggest-model'), suggested && suggested.id !== state.models.active ? suggested.name + ' 구성 보기' : '성능 다시 확인하기');
     setText($('empty-instruction'), slower ? text(state.models.reason) : noInputs() ? '아래에서 시스템 소리나 마이크를 켜세요.' : state.bilingual ? '번역을 시작하면 영어와 한국어를 인식해 한국어 자막으로 표시해요.' : state.inputs.microphone.enabled ? '번역을 시작하면 선택한 입력에서 들리는 영어가 한국어 자막으로 표시돼요.' : '영어 영상이나 회의를 재생한 뒤 번역 시작을 누르세요.');
+    if (prepareModels) {
+      const waiting = scanning || jobBusy();
+      setText($('empty-title'), waiting ? status.title : status.kind === 'error' ? '설치를 마치지 못했어요' : '모델 설치가 필요해요');
+      setText($('empty-instruction'), scanning ? '설치한 모델을 확인하고 있어요.' :
+        status.kind === 'paused' ? '이어서 받을 수 있어요. 받은 파일은 그대로 남아 있습니다.' :
+        waiting ? '창을 닫아도 앱이 열려 있으면 설치가 계속됩니다.' :
+        status.kind === 'error' ? '아래 버튼을 눌러 원인을 확인하고 다시 시도하세요.' : '음성 인식과 번역에 사용할 모델을 설치하세요.');
+    }
     renderAccess(action);
     renderLibrary(); renderInputs(); syncTimer();
     if (view !== 'library') {
       renderHistory(); reconcileCaptions();
       restoreReadingAnchor(readingAnchor);
+      highlightAudio();
       if (followLatest) scheduleBottom();
     }
   }
@@ -1386,7 +1604,7 @@
       inputs[source] = { enabled, state: input && inputStates.has(input.state) ? input.state : !enabled ? 'off' : snapshot.phase === 'live' ? 'active' : snapshot.phase === 'starting' ? 'starting' : 'ready', signal: input && inputSignals.has(input.signal) ? input.signal : null };
     }
     const captions = Array.isArray(snapshot.captions) ? snapshot.captions.filter((c) => c && typeof c === 'object' && text(c.id)).map((c) => ({
-      id: text(c.id), source: c.source === 'microphone' ? 'microphone' : 'system', speaker: speakerValue(c.speaker), at_ms: finiteMs(c.at_ms), english: text(c.english), korean: text(c.korean), status: captionStatuses.has(c.status) ? c.status : text(c.korean) ? 'final' : 'untranslated', revised: c.revised === true, reason: text(c.reason)
+      id: text(c.id), source: c.source === 'microphone' ? 'microphone' : 'system', speaker: speakerValue(c.speaker), at_ms: finiteMs(c.at_ms), end_ms: finiteMs(c.end_ms), english: text(c.english), korean: text(c.korean), status: captionStatuses.has(c.status) ? c.status : text(c.korean) ? 'final' : 'untranslated', revised: c.revised === true, reason: text(c.reason)
     })) : [];
     const previousArchive = state.library.selected?.id;
     const previousView = currentView();
@@ -1399,6 +1617,7 @@
       savingDraft = false;
     }
     if (!library.can_save && !active() && !captions.length) dom.titleInput.value = '';
+    const wasMissing = modelsMissing();
     state = {
       language: snapshot.language, bilingual: snapshot.language?.bilingual === true,
       phase: snapshot.phase, status: text(snapshot.status), notice_message: text(snapshot.notice_message), speaker_notice: text(snapshot.speaker_notice),
@@ -1410,6 +1629,13 @@
     const changedScope = previousArchive !== library.selected?.id || (currentView() === 'library') !== (previousView === 'library');
     if (changedScope || state.models.job?.stage === 'error' && !dismissedError) {
       browsing = warningId = '';
+    }
+    if (changedScope || previousView !== currentView() || (!library.audio.bytes && !player.hidden)) {
+      clearTimeout(pendingListen);
+      localPosition = null; seeking = false; followedId = singleId = '';
+      followButton.setAttribute('aria-pressed', 'true');
+      audioSource.value = '3'; $('audio-mode').value = 'all';
+      for (const node of nodes.values()) setCaptionPlayback(node, false);
     }
     if (changedScope) {
       // Caption IDs belong to one session. Clear retained text and revision highlights before displaying another.
@@ -1426,6 +1652,17 @@
     else if (history.newer_count > 0) pauseFollow(false);
     pendingModel = false;
     nativeReady = true; elapsedAnchor = performance.now(); render();
+    if (currentView() === 'translation' && !active()) {
+      if (previousView === 'library') awaitingModels = true;
+      if (awaitingModels && !state.models.scanning) {
+        awaitingModels = false;
+        if (modelsMissing() && !modalOpen()) openModelSettings();
+      }
+      if (wasMissing && !modelsMissing() && !jobBusy() && state.models.job?.stage !== 'error') {
+        if (dom.models.open && !$('remove-dialog').open) dom.models.close();
+        if (!modalOpen()) (noInputs() ? dom.systemInput : dom.record).focus({ preventScroll: true });
+      }
+    }
     // Replacing a historical page can queue a scroll event before the next frame.
     // Land an explicit resume now so that event cannot be mistaken for a fresh user pause.
     if (resumedLatest) { stopBottom(); bottomImmediate = true; settleBottom(performance.now()); }
@@ -1436,7 +1673,7 @@
   };
   function toggleRecording() {
     if (dom.record.disabled || currentView() !== 'translation') return;
-    if (!active() && modelsMissing() && recoveryAction() === 'models') {
+    if (!active() && (state.models.installing || modelsMissing())) {
       openModelSettings();
       return;
     }
@@ -1453,12 +1690,17 @@
   dom.record.addEventListener('click', toggleRecording);
   function requestDiscard(intent) {
     if (dom.discardDialog.open || state.library.busy) return;
-    const hasText = state.library.can_save || state.captions.some((caption) => caption.english || caption.korean) || state.history.older_count || state.history.newer_count;
+    const hasText = intent === 'recovery' || state.library.audio.enabled || state.library.audio.bytes || state.library.can_save || state.captions.some((caption) => caption.english || caption.korean) || state.history.older_count || state.history.newer_count;
     if (!hasText) { post(intent === 'new' ? 'prepare_session' : 'cancel_to_home'); return; }
     discardIntent = intent;
     setText(dom.discardTitle, intent === 'new' ? '현재 번역을 닫고 새 번역을 시작할까요?' : '이 번역을 저장하지 않고 닫을까요?');
-    setText(dom.discardHelp, '현재 자막은 번역 기록에 남지 않아요.');
+    setText(dom.discardHelp, state.library.audio.enabled || state.library.audio.bytes ? '현재 자막과 녹음이 삭제됩니다.' : '현재 자막은 번역 기록에 남지 않아요.');
     setText(dom.confirmDiscard, intent === 'new' ? '닫고 새 번역 시작' : '저장하지 않고 닫기');
+    if (intent === 'recovery') {
+      setText(dom.discardTitle, '저장하지 못한 녹음을 버릴까요?');
+      setText(dom.discardHelp, '이 녹음은 다시 복구할 수 없어요.');
+      setText(dom.confirmDiscard, '녹음 버리기');
+    }
     dom.discardDialog.showModal();
     $('keep-draft').focus();
   }
@@ -1481,19 +1723,26 @@
   dom.firstSession.addEventListener('click', prepareSession);
   dom.back.addEventListener('click', () => { if (!active()) post('open_library'); });
   dom.reveal.addEventListener('click', () => { if (currentView() === 'archive' && !state.library.busy) post('reveal_session'); });
-  function confirmSessionTrash(session) {
+  function confirmSessionTrash(session, onlyAudio = false) {
     if (!session || state.library.busy || modalOpen()) return;
     trashSessionId = session.id;
+    audioOnly = onlyAudio;
+    setText($('trash-title'), onlyAudio ? '녹음만 삭제할까요?' : '번역 기록을 삭제할까요?');
+    setText($('trash-help'), onlyAudio ? '녹음이 휴지통으로 이동합니다. 자막은 그대로 남아요.'
+      : session.audio_bytes ? '자막과 녹음을 포함한 기록 폴더 전체가 휴지통으로 이동합니다.' : '자막과 이 기록 폴더에 저장된 파일이 휴지통으로 이동합니다.');
     setText(dom.trashTarget, session.title);
     dom.trashDialog.showModal();
     $('keep-session').focus();
   }
+  $('trash-audio').addEventListener('click', () => confirmSessionTrash(state.library.selected, true));
   dom.trash.addEventListener('click', () => confirmSessionTrash(state.library.selected));
   $('keep-session').addEventListener('click', () => dom.trashDialog.close());
   dom.confirmTrash.addEventListener('click', () => {
     const id = trashSessionId;
     dom.trashDialog.close();
-    if (id) post('trash_session', { id });
+    if (audioOnly) {
+      if (id && id === state.library.selected?.id) post('trash_audio');
+    } else if (id) post('trash_session', { id });
   });
   dom.trashDialog.addEventListener('close', () => { if (!dom.trashDialog.open) trashSessionId = ''; });
   dom.librarySearch.addEventListener('input', renderLibraryRows);
@@ -1507,13 +1756,18 @@
       return;
     }
     const row = event.target.closest('button[data-session-id]');
-    if (!row || state.library.busy) return;
+    if (!row || state.library.busy || state.library.can_save) return;
     focusedSessionId = row.dataset.sessionId;
     post('open_session', { id: focusedSessionId });
   });
   dom.review.addEventListener('submit', (event) => { event.preventDefault(); saveSession(); });
   $('keep-draft').addEventListener('click', () => dom.discardDialog.close());
   dom.confirmDiscard.addEventListener('click', () => {
+    if (discardIntent === 'recovery') {
+      dom.discardDialog.close();
+      post('recover_audio', { discard: true });
+      return;
+    }
     const startNew = discardIntent === 'new';
     dom.discardDialog.close();
     prepareAfterDiscard = startNew;
@@ -1523,30 +1777,36 @@
   // Input toggles stay available while native work is pending; snapshots own their pressed state.
   dom.systemInput.addEventListener('click', () => post('toggle_system'));
   dom.microphoneInput.addEventListener('click', () => post('toggle_microphone'));
-  function openModelSettings() {
-    if (!dom.settings.open) dom.settings.showModal();
-    $('model-details').open = true;
-    $('model-details').querySelector('summary').focus();
-    $('model-details').scrollIntoView({ block: 'start' });
-  }
-  dom.settingsButton.addEventListener('click', () => { if (!dom.settings.open) dom.settings.showModal(); });
-  dom.closeSettings.addEventListener('click', () => dom.settings.close());
-  dom.settings.addEventListener('click', (event) => {
-    if (event.target !== dom.settings) return;
-    const box = dom.settings.getBoundingClientRect();
-    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dom.settings.close();
-  });
-  $('suggest-model').addEventListener('click', () => {
-    selectModel(state.models.recommended);
-    dom.settings.showModal();
-    dom.settings.scrollTop = 0;
-  });
-  dom.settings.addEventListener('close', () => {
+  function openModelSettings(preferred) {
+    if (modalOpen()) return;
+    awaitingModels = false;
+    const current = state.models.active;
+    browsing = preferred || (!modelsMissing() && profileById(current) ? current : '');
     warningId = '';
-    if (!modelsMissing()) browsing = '';
+    $('model-details').open = false;
     renderModels();
+    dom.models.showModal();
+    dom.models.scrollTop = 0;
+  }
+  dom.modelsButton.addEventListener('click', () => openModelSettings());
+  dom.settingsButton.addEventListener('click', () => {
+    if (!modalOpen()) dom.settings.showModal();
   });
-  $('model-info').addEventListener('click', openModelSettings);
+  dom.closeSettings.addEventListener('click', () => dom.settings.close());
+  $('close-models').addEventListener('click', () => dom.models.close());
+  for (const dialog of [dom.settings, dom.models]) {
+    dialog.addEventListener('click', event => {
+      if (event.target !== dialog) return;
+      const box = dialog.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
+    });
+  }
+  $('suggest-model').addEventListener('click', () => openModelSettings(state.models.recommended));
+  dom.models.addEventListener('close', () => {
+    if (dom.models.open) return;
+    warningId = browsing = '';
+    if (currentView() === 'translation' && modelsMissing() && !modalOpen()) dom.record.focus({ preventScroll: true });
+  });
   $('analyze-device').addEventListener('click', () => modelAction('analyze_device'));
   $('install-speaker').addEventListener('click', () => {
     if (state.models.speaker) confirmRemoval(state.models.speaker_profile);
@@ -1587,14 +1847,20 @@
     dom.scroll.focus({ preventScroll: true });
   });
   dom.scroll.addEventListener('scroll', () => {
-    if (currentView() === 'archive' || currentView() === 'library') return;
     if (writtenScrollTop !== null && Math.abs(dom.scroll.scrollTop - writtenScrollTop) < 1) { writtenScrollTop = null; return; }
     writtenScrollTop = null;
+    if (!player.hidden || currentView() === 'archive' || currentView() === 'library') return;
     if (followLatest && !nearBottom()) pauseFollow();
     else if (!followLatest && nearBottom() && !state.history.newer_count && (!window.getSelection() || window.getSelection().isCollapsed)) requestHistory('show_latest_captions');
     renderFollowState();
   }, { passive: true });
-  dom.scroll.addEventListener('wheel', (event) => { if (event.deltaY < 0) pauseFollow(); }, { passive: true });
+  dom.scroll.addEventListener('wheel', (event) => { if (event.deltaY) followAudio(false); if (event.deltaY < 0) pauseFollow(); }, { passive: true });
+  dom.scroll.addEventListener('pointerdown', event => {
+    if (event.target === dom.scroll) followAudio(false);
+  });
+  dom.scroll.addEventListener('keydown', event => {
+    if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key) && event.target === dom.scroll) followAudio(false);
+  });
   document.addEventListener('selectionchange', () => {
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed && dom.list.contains(selection.anchorNode)) pauseFollow();
@@ -1608,14 +1874,13 @@
       if (!dom.review.hidden) { event.preventDefault(); saveSession(); }
       else if (view === 'translation') {
         event.preventDefault();
-        if (!active() && modelsMissing()) (inlineSetup.primary.hidden || inlineSetup.primary.disabled ? $('setup-inline') : inlineSetup.primary).focus();
-        else toggleRecording();
+        toggleRecording();
       }
     }
     if (command && event.key.toLowerCase() === 'n' && view === 'library') { event.preventDefault(); prepareSession(); }
     if (command && event.key.toLowerCase() === 'f' && view === 'library' && !dom.libraryBrowser.hidden) { event.preventDefault(); dom.librarySearch.focus(); dom.librarySearch.select(); }
     if (command && view === 'translation' && ['1', '2'].includes(event.key)) { event.preventDefault(); post(event.key === '1' ? 'toggle_system' : 'toggle_microphone'); }
-    if (command && event.key === ',') { event.preventDefault(); dom.settings.showModal(); }
+    if (command && event.key === ',') { event.preventDefault(); dom.settingsButton.click(); }
     if ((['PageUp', 'Home', 'ArrowUp'].includes(event.key) || (event.key === ' ' && event.shiftKey)) && dom.scroll.contains(document.activeElement)) pauseFollow();
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) updateTimer(); });

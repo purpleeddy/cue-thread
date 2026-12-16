@@ -7,7 +7,8 @@
 | macOS 26 이상 · Apple Silicon | DMG | 파일을 열고 CueThread를 응용 프로그램 폴더로 드래그하세요. 디스크를 추출한 뒤 응용 프로그램에서 실행하세요. |
 | Windows 11 x64 | Setup.exe (권장) | 설치를 마치면 시작 메뉴에서 CueThread를 열 수 있습니다. 현재 사용자 계정에만 설치됩니다. |
 | Windows 11 x64 | Portable.zip | 압축을 모두 풀고 폴더 안의 `CueThread.exe`를 실행하세요. `resources` 폴더를 함께 두세요. |
-| Ubuntu 24.04 x64 또는 ARM64 | 직접 빌드한 tar.gz | 압축을 푼 폴더에서 `./CueThread`를 실행하세요. |
+| Ubuntu 24.04 x64 | DEB | 다운로드한 폴더에서 `sudo apt install ./CueThread-linux-x64.deb`를 실행한 뒤 앱 목록에서 CueThread를 엽니다. |
+| Ubuntu 24.04 ARM64 | 직접 빌드한 tar.gz | 압축을 푼 폴더에서 `./CueThread`를 실행하세요. |
 
 처음 실행하면 **새 번역 → 추천 모델 설치**를 선택하세요. 다운로드 용량과 필요한 디스크 공간은 설치 전에 확인할 수 있습니다. 모델을 받을 때는 인터넷 연결이 필요합니다.
 
@@ -48,7 +49,11 @@ CPU 코어, 부하, 전체·가용 메모리와 디스크, 기존 설치 상태�
 | Windows | `%LOCALAPPDATA%\CueThread` | WebView2, WASAPI 루프백과 기본 마이크 |
 | Linux | `$XDG_DATA_HOME/CueThread` 또는 `~/.local/share/CueThread` | WebKitGTK, 기본 출력 모니터와 기본 마이크 |
 
-기록은 `Library`, 모델은 `LocalModels`에 보관합니다. 음성은 입력별로 최근 60초까지 메모리에 둡니다. Rust와 데스크톱 호스트는 전용 파이프로 통신합니다. 번역 서버는 임의 키를 생성해 127.0.0.1에만 연결합니다. 모델 작업자는 외부 연결을 차단하고 설치기만 명시적인 설치 요청에서 HTTPS를 사용합니다.
+기록은 `Library`, 모델은 `LocalModels`에 보관합니다. 실시간 인식용 음성은 입력별로 최근 60초까지 메모리에 둡니다. macOS에서 **이번 번역 녹음**이 켜져 있으면 별도로 압축한 음성을 기기에 보관합니다. 녹음과 다시 듣기는 현재 Mac에서 지원합니다. Rust와 데스크톱 호스트는 전용 파이프로 통신합니다. 번역 서버는 실행할 때마다 임의의 인증 키를 사용합니다.
+
+macOS에서는 번역 서버가 사용자 전용 임시 폴더의 유닉스 소켓을 사용합니다. 음성 인식, 마이크 음성 감지, 화자 구분, 번역과 모델 검사 작업에는 `sandbox-exec`로 IP 통신을 차단합니다. 차단 정책을 적용할 수 없으면 해당 작업을 시작하지 않습니다. Windows와 Linux에서는 번역 서버가 `127.0.0.1`에만 연결하며 macOS의 운영체제 수준 차단은 적용되지 않습니다.
+
+모델 설치나 이어받기를 요청하면 설치기가 HTTPS로 모델 파일을 받습니다. 다운로드 서버에는 연결 IP와 요청한 모델 파일, 이어받을 위치가 전달될 수 있습니다. 설치기에 음성, 자막, 용어집, 화자 특징이나 기기 분석 결과를 전달하지 않습니다.
 
 - `src/desktop.rs`, `support/desktop.py`가 창, 권한 설정, 오디오, 휴지통을 연결합니다. Mac 어댑터는 `src/platform.rs`와 `native/`입니다.
 - `src/catalog.rs`가 공통 카탈로그의 구성 순서와 번역·화자 모델을 유지하고 음성 인식 파일을 CPU용으로 교체합니다. 설치 시 파일별 SHA-256을 검사합니다. `src/job.rs`는 Windows 작업자와 하위 서버의 수명을 관리합니다.
@@ -73,11 +78,12 @@ Ubuntu에서는 `python3`을 사용합니다. 빌드 출력 폴더는 새 경로
 
 ## GitHub Actions 빌드
 
-[Desktop builds](../.github/workflows/build.yml)는 main에 푸시하거나 버전 태그를 만들 때, main 대상 PR과 수동 실행에서 두 운영체제를 각각 검사하고 빌드합니다. PR에서는 패키지를 올리지 않습니다. 다른 실행에서는 Actions 결과의 아티팩트를 내려받아 압축을 풀면 패키지와 SHA-256 파일이 나옵니다. 보관 기간은 5일입니다. 모델 가중치, 개인 녹음과 사용자 설정은 패키지에 넣지 않습니다.
+[Desktop builds](../.github/workflows/build.yml)는 main에 푸시하거나 버전 태그를 만들 때, main 대상 PR과 수동 실행에서 세 운영체제를 각각 검사하고 빌드합니다. PR에서는 패키지를 올리지 않습니다. 다른 실행에서는 Actions 결과의 아티팩트를 내려받아 압축을 풀면 패키지와 SHA-256 파일이 나옵니다. 보관 기간은 5일입니다. 모델 가중치, 개인 녹음과 사용자 설정은 패키지에 넣지 않습니다.
 
 | 아티팩트 | 용도 |
 |---|---|
 | `CueThread-macos-arm64` | Apple Silicon 테스트용 임시 서명 앱 |
+| `CueThread-linux-x64` | Ubuntu 24.04 x64 설치형 DEB |
 | `CueThread-windows-x64` | Windows 설치형 EXE와 포터블 ZIP |
 | `CueThread-macos-arm64-signed` | Developer ID로 서명한 앱이 담긴 서명된 DMG |
 

@@ -1,4 +1,5 @@
 use super::context::{ContextTurn, may_depend_on_previous_turn};
+use super::measurements::{Unit, measurements};
 use crate::sentences;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -13,16 +14,39 @@ pub(crate) enum Review {
 }
 
 pub(crate) fn translation_review(english: &str, korean: &str) -> Option<Review> {
-    let source = english.to_ascii_lowercase().replace('’', "'");
+    let price = super::measurements::normalized_price(english);
+    let source = price
+        .as_deref()
+        .unwrap_or(english)
+        .to_ascii_lowercase()
+        .replace('’', "'");
     let target = korean.to_lowercase();
     let translated = measurements(&target);
-    for (number, unit) in measurements(&source) {
-        if !translated.iter().any(|(value, _)| value == &number) {
+    let original = measurements(&source);
+    for item @ (number, unit) in &original {
+        if translated.contains(item) {
+            continue;
+        }
+        if !translated.iter().any(|(value, _)| value == number) {
             return Some(Review::NumberMismatch);
         }
-        if unit.is_some() && !translated.contains(&(number, unit)) {
-            return Some(Review::UnitMismatch);
+        if unit.is_none() {
+            continue;
         }
+        // An unmarked value may represent an abbreviation, unless it already
+        // accounts for another occurrence of that number in the source.
+        if matches!(unit, Some(Unit::Quantity(_))) {
+            let unmarked = |values: &[(String, Option<Unit>)]| {
+                values
+                    .iter()
+                    .filter(|(n, u)| n == number && u.is_none())
+                    .count()
+            };
+            if unmarked(&translated) > unmarked(&original) {
+                continue;
+            }
+        }
+        return Some(Review::UnitMismatch);
     }
     let word = |test: &str| {
         source
@@ -68,90 +92,6 @@ pub(crate) fn translation_review(english: &str, korean: &str) -> Option<Review> 
         return Some(Review::MissingNegation);
     }
     None
-}
-
-pub(crate) fn important_numbers(text: &str) -> Vec<String> {
-    measurements(text)
-        .into_iter()
-        .map(|(value, _)| value)
-        .collect()
-}
-
-#[derive(PartialEq)]
-enum Unit {
-    Millisecond,
-    Percent,
-    PercentagePoint,
-    Dollar,
-}
-
-// Bind only explicit, adjacent units. A separate check covers shared units in lists.
-fn adjacent_unit(before: &str, after: &str) -> Option<Unit> {
-    let tail = after.trim_start();
-    let starts = |token: &str| {
-        tail.strip_prefix(token)
-            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphabetic()))
-    };
-    if starts("%p")
-        || tail.starts_with("percentage point")
-        || tail.starts_with("퍼센트 포인트")
-        || tail.starts_with("퍼센트포인트")
-        || tail.starts_with("%포인트")
-    {
-        Some(Unit::PercentagePoint)
-    } else if tail.starts_with('%') || starts("percent") || tail.starts_with("퍼센트") {
-        Some(Unit::Percent)
-    } else if starts("ms")
-        || starts("milliseconds")
-        || starts("millisecond")
-        || tail.starts_with("밀리초")
-    {
-        Some(Unit::Millisecond)
-    } else if before.trim_end().ends_with('$')
-        || starts("usd")
-        || starts("dollars")
-        || starts("dollar")
-        || tail.starts_with("달러")
-    {
-        Some(Unit::Dollar)
-    } else {
-        None
-    }
-}
-
-fn measurements(text: &str) -> Vec<(String, Option<Unit>)> {
-    // Attach signs and decimal points to the literal. Ignore thousands separators.
-    let mut numbers = Vec::new();
-    let mut literal = String::new();
-    let mut start = 0;
-    for (index, ch) in text.char_indices() {
-        if literal.is_empty() {
-            start = index;
-        }
-        let after = text[index + ch.len_utf8()..].chars().next();
-        match ch {
-            '0'..='9' => literal.push(ch),
-            '-' | '−' | '+' if literal.is_empty() && after.is_some_and(|c| c.is_ascii_digit()) => {
-                literal.push(if ch == '−' { '-' } else { ch });
-            }
-            '.' if literal.chars().last().is_some_and(|c| c.is_ascii_digit())
-                && after.is_some_and(|c| c.is_ascii_digit()) =>
-            {
-                literal.push(ch)
-            }
-            ',' if literal.chars().last().is_some_and(|c| c.is_ascii_digit())
-                && after.is_some_and(|c| c.is_ascii_digit()) => {}
-            _ if !literal.is_empty() => numbers.push((
-                std::mem::take(&mut literal),
-                adjacent_unit(&text[..start], &text[index..]),
-            )),
-            _ => {}
-        }
-    }
-    if !literal.is_empty() {
-        numbers.push((literal, adjacent_unit(&text[..start], "")));
-    }
-    numbers
 }
 
 fn small_cardinal(word: &str) -> Option<usize> {
@@ -331,6 +271,70 @@ pub(super) fn leaked_background(source: &str, translated: &str, context: &[Conte
     })
 }
 
+// A paraphrased echo may evade word matching while still copying a price
+// and an entire phrase. A price alone is insufficient evidence.
+fn copied_amount(source: &str, translated: &str, context: &[ContextTurn]) -> bool {
+    if !translated.bytes().any(|ch| ch.is_ascii_digit())
+        || source
+            .chars()
+            .any(|ch| ch.is_numeric() || matches!(ch, '$' | '£' | '€' | '₩'))
+        || source.split(|ch: char| !ch.is_alphabetic()).any(|word| {
+            let lower = word.to_ascii_lowercase();
+            cardinal(&lower)
+                || matches!(
+                    lower.as_str(),
+                    "dollar"
+                        | "dollars"
+                        | "euros"
+                        | "pounds"
+                        | "yen"
+                        | "jpy"
+                        | "trillion"
+                        | "same"
+                        | "amount"
+                        | "price"
+                )
+        })
+    {
+        return false;
+    }
+    let amounts: Vec<_> = measurements(translated)
+        .into_iter()
+        .filter(|(value, unit)| {
+            // A phrase such as "free admission" can legitimately become 0 won.
+            value.bytes().any(|ch| matches!(ch, b'1'..=b'9'))
+                && matches!(
+                    unit,
+                    Some(Unit::Dollar | Unit::Euro | Unit::Pound | Unit::Won | Unit::Yen)
+                )
+        })
+        .collect();
+    if amounts.is_empty() {
+        return false;
+    }
+    let syllables = |s: &str| {
+        s.chars()
+            .filter(|c| ('가'..='힣').contains(c))
+            .collect::<String>()
+    };
+    let current = syllables(translated);
+    context.iter().any(|turn| {
+        if !measurements(&turn.korean)
+            .iter()
+            .any(|item| amounts.contains(item))
+        {
+            return false;
+        }
+        let prior = syllables(&turn.korean);
+        // Hangul syllables occupy three UTF-8 bytes each.
+        current.char_indices().any(|(i, _)| {
+            current
+                .get(i..i + 15)
+                .is_some_and(|phrase| prior.contains(phrase))
+        })
+    })
+}
+
 pub(super) fn echoes_previous_translation(
     source: &str,
     translated: &str,
@@ -344,6 +348,9 @@ pub(super) fn echoes_previous_translation(
         || may_depend_on_previous_turn(source)
     {
         return false;
+    }
+    if copied_amount(source, translated, context) {
+        return true;
     }
     fn words(text: &str) -> Vec<&str> {
         text.split_whitespace()

@@ -94,8 +94,47 @@ pub(crate) fn line_channel(
     rx
 }
 
+// The installer is the only worker with an unrestricted network path.
+// Apply the policy before loading Python so native modules and children inherit it.
+#[cfg(target_os = "macos")]
+const OFFLINE: &str = r#"(version 1)
+(allow default)
+(deny network*)
+(deny mach-lookup (global-name "com.apple.dnssd.service"))"#;
+
+#[cfg(target_os = "macos")]
+const LOCAL_SOCKET: &str = r#"(version 1)
+(allow default)
+(deny network*)
+(deny mach-lookup (global-name "com.apple.dnssd.service"))
+(allow network* (local unix-socket) (remote unix-socket))"#;
+
 pub(crate) fn local_command(executable: &Path) -> Command {
-    let mut command = Command::new(executable);
+    inference_command(executable, false)
+}
+
+pub(crate) fn inference_command(executable: &Path, local_socket: bool) -> Command {
+    #[cfg(target_os = "macos")]
+    {
+        // Never retry unsandboxed if the system refuses the policy.
+        let mut command = Command::new("/usr/bin/sandbox-exec");
+        command
+            .args(["-p", if local_socket { LOCAL_SOCKET } else { OFFLINE }])
+            .arg(executable);
+        configure(command)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = local_socket;
+        configure(Command::new(executable))
+    }
+}
+
+pub(crate) fn download_command(executable: &Path) -> Command {
+    configure(Command::new(executable))
+}
+
+fn configure(mut command: Command) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -153,4 +192,40 @@ pub(crate) fn runtime_python() -> PathBuf {
             }
             .into()
         })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inference_and_descendants_cannot_use_ip_even_on_loopback() {
+        // No user data, public destination, DNS, or Python audit hook is used.
+        let checks = r#"
+import errno, socket
+for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+        try:
+            with socket.socket(family, kind) as s:
+                s.settimeout(1)
+                if kind == socket.SOCK_STREAM:
+                    s.connect((host, 9))
+                else:
+                    s.sendto(b"", (host, 9))
+        except PermissionError as e:
+            assert e.errno in (errno.EACCES, errno.EPERM)
+        else:
+            raise AssertionError("unexpected IP access")
+"#;
+        for local_socket in [false, true] {
+            let result = inference_command(Path::new("/usr/bin/python3"), local_socket)
+                .args(["-I", "-B", "-c", "import sys,subprocess; exec(sys.argv[1]); subprocess.run([sys.executable, '-I', '-B', '-c', sys.argv[1]], check=True)",checks])
+                .output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
 }

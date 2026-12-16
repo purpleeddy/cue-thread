@@ -3,10 +3,15 @@
 //! Never examine the words, and never retract a previously displayed utterance.
 #[derive(Default)]
 pub(super) struct Evidence {
-    run: usize,
-    longest: usize,
+    envelope: [[f64; 25]; 2],
+    sustained: bool,
     samples: usize,
+    short_clip: Vec<i16>,
     levels: usize,
+    audible: usize,
+    lag_power: f64,
+    diff_sum: f64,
+    diff_squares: f64,
     sum: f64,
     squares: f64,
     passed: bool,
@@ -19,40 +24,266 @@ impl Evidence {
         }
         // Streaming packets are exactly 500 ms except the very last one.
         self.samples += pcm.len();
+        // Keep at most 1.5 seconds for one isolated end-of-turn check.
+        if self.samples <= 24_000 {
+            self.short_clip.extend_from_slice(pcm);
+        }
+        // Preserve a deliberately flushed recording shorter than a gate frame.
+        if self.samples < 960 {
+            return true;
+        }
         for block in pcm.chunks_exact(320) {
             let power = block
                 .iter()
                 .map(|&v| i64::from(v) * i64::from(v))
                 .sum::<i64>() as f64
                 / 320.;
-            if power < 4. {
-                self.run = 0;
-                continue;
+            let level = power.sqrt();
+            if level >= 2.0 {
+                let difference_power = |lag: usize| {
+                    let energy = block
+                        .iter()
+                        .zip(&block[lag..])
+                        .map(|(&a, &b)| (i64::from(a) - i64::from(b)).pow(2))
+                        .sum::<i64>();
+                    energy as f64 / (block.len() - lag) as f64
+                };
+                let diff_power = difference_power(1);
+                self.lag_power += difference_power(2);
+                self.diff_sum += diff_power.sqrt();
+                self.diff_squares += diff_power;
+                self.levels += 1;
+                self.audible += usize::from(level >= 8.0);
+                self.sum += level;
+                self.squares += power;
             }
-            self.run += 1;
-            self.longest = self.longest.max(self.run);
-            self.levels += 1;
-            self.sum += power.sqrt();
-            self.squares += power;
+            if !self.sustained {
+                self.sustained = self.observe(level);
+            }
         }
-        // Three consecutive 20 ms blocks filter out isolated clicks. Quiet audio
-        // needs more RMS variation to distinguish speech from steady rumble.
-        // Skip the variation check on short tails.
-        let min_cv = if self.sum < 36.0 * self.levels as f64 {
+        // Preserve extended passages even when speech has an unusual envelope.
+        if !self.sustained && self.audible < 75 {
+            return false;
+        }
+        // Low-frequency noise can vary in amplitude like speech while the
+        // RMS of sample-to-sample differences stays nearly constant. Require
+        // stronger amplitude modulation only while that variation is <= 5%.
+        // White noise can mask a short response. Unlike rumble, its
+        // difference energy barely grows when the lag doubles.
+        let stationary = self.lag_power > 1.5 * self.diff_squares
+            && self.diff_squares * self.levels as f64 <= self.diff_sum * self.diff_sum * 1.0025;
+        let min_cv = if stationary {
+            0.50
+        } else if self.sum < 36.0 * self.levels as f64 {
             0.32
         } else {
             0.08
         };
         let varying = self.levels < 12
             || self.squares * self.levels as f64 > self.sum * self.sum * (1. + min_cv * min_cv);
-        self.passed = (self.longest >= 3 && varying) || self.samples < 960;
+        self.passed = varying;
         self.passed
+    }
+    // A click can trigger Silero on its own. Require a continuous 100 ms
+    // before allowing the detector to rescue a blocked short response.
+    pub(super) fn short_response(&self) -> Option<&[i16]> {
+        if self.samples != self.short_clip.len() || self.passed {
+            return None;
+        }
+        let mut run = 0;
+        for block in self.short_clip.chunks_exact(320) {
+            let energy: i64 = block.iter().map(|&x| i64::from(x).pow(2)).sum();
+            if energy >= 320 * 12 * 12 {
+                run += 1;
+                if run == 5 {
+                    return Some(&self.short_clip);
+                }
+            } else {
+                run = 0;
+            }
+        }
+        None
+    }
+
+    // Slide by 20 ms, including across model packets. A click can occupy
+    // several frames, but concentrates most of its energy in a short peak.
+    fn observe(&mut self, level: f64) -> bool {
+        let history = self.envelope.as_flattened_mut();
+        history.rotate_left(1);
+        history[49] = level;
+        let window = &history[25..];
+        // Cap one outlier so that a key strike cannot mask a simultaneous word.
+        let (mut largest, mut second) = (0.0_f64, 0.0_f64);
+        for &value in window {
+            second = second.max(largest.min(value));
+            largest = largest.max(value);
+        }
+        let recent = history[..25].iter().copied().fold(largest, f64::max);
+        let floor = (recent * 0.05).clamp(2.0, 8.0).max(second * 0.1);
+        let mut run = 0;
+        let mut longest = 0;
+        let mut sum = 0.0;
+        let mut squares = 0.0;
+        let mut count = 0;
+        for &value in window {
+            if value >= floor {
+                run += 1;
+                longest = longest.max(run);
+                sum += value;
+                squares += value * value;
+                count += 1;
+            } else {
+                run = 0;
+            }
+        }
+        if longest < 6 {
+            return false;
+        }
+        // The remaining frames need their own modulation. A single click
+        // superimposed on a stationary noise floor cannot supply it.
+        sum -= largest;
+        squares -= largest * largest;
+        // Quiet bursts can straddle a frame boundary. Require up to 30 ms
+        // more support at their peak, capped at two frames of RMS 36.
+        let margin = (second * 1.5).min(2.0 * 36.0);
+        sum + second >= second * 5.5 + margin && squares * f64::from(count - 1) > sum * sum * 1.01
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn soft_sustained_audio_can_reach_the_detector_without_passing_the_gate() {
+        let mut e = Evidence::default();
+        let mut packet = [0; 8000];
+        packet[1600..3520].fill(18);
+        assert!(!e.allows(&packet));
+        assert_eq!(e.short_response(), Some(packet.as_slice()));
+        let mut scattered = Evidence::default();
+        for block in packet.chunks_exact_mut(640) {
+            block[..320].fill(0);
+        }
+        assert!(!scattered.allows(&packet));
+        assert!(scattered.short_response().is_none());
+    }
+
+    #[test]
+    fn only_continuous_short_audio_can_request_a_second_opinion() {
+        let mut e = Evidence::default();
+        let mut packet = [0; 8000];
+        packet[6720..].fill(180);
+        assert!(!e.allows(&packet));
+        assert!(e.short_response().is_none());
+        packet.fill(0);
+        packet[..320].fill(180);
+        assert!(!e.allows(&packet));
+        assert_eq!(e.short_response().unwrap().len(), 16000);
+        assert!(!e.allows(&[0; 8000]));
+        assert!(!e.allows(&[0; 320]));
+        assert!(e.short_response().is_none());
+    }
+
+    #[test]
+    fn a_quiet_burst_needs_more_than_a_few_peak_frames() {
+        let mut e = Evidence::default();
+        let mut packet = [0; 8000];
+        for (block, level) in packet
+            .chunks_exact_mut(320)
+            .zip([12, 24, 27, 30, 32, 28, 20, 12])
+        {
+            block.fill(level);
+        }
+        assert!(!e.allows(&packet));
+        packet[8 * 320..14 * 320].fill(10);
+        assert!(Evidence::default().allows(&packet));
+    }
+
+    #[test]
+    fn repeated_clicks_over_a_quiet_floor_do_not_latch() {
+        let mut e = Evidence::default();
+        let mut packet = [6; 8000];
+        packet[3100..3320].fill(2700);
+        for _ in 0..5 {
+            assert!(!e.allows(&packet));
+        }
+    }
+
+    #[test]
+    fn a_single_impulse_cannot_mask_a_short_response() {
+        let mut e = Evidence::default();
+        let mut packet = [0; 8000];
+        for (frame, level) in packet
+            .chunks_exact_mut(320)
+            .zip([55, 81, 96, 128, 3000, 102, 88, 72, 57])
+        {
+            frame.fill(level);
+        }
+        assert!(e.allows(&packet));
+    }
+
+    #[test]
+    fn a_decaying_click_and_its_tail_are_not_speech() {
+        let mut e = Evidence::default();
+        let mut packet = [0i16; 8000];
+        for (frame, level) in packet
+            .chunks_exact_mut(320)
+            .zip([700, 550, 300, 180, 110, 90, 45, 22])
+        {
+            frame.fill(level);
+        }
+        assert!(!e.allows(&packet));
+        assert!(!e.allows(&[0; 3200]));
+        assert!(!e.allows(&[]));
+        assert!(!Evidence::default().allows(&[1500; 960]));
+    }
+
+    #[test]
+    fn short_soft_answer_can_start_across_packets() {
+        let mut e = Evidence::default();
+        let mut packet = [0i16; 8000];
+        packet[6400..].fill(25);
+        assert!(!e.allows(&packet));
+        packet.fill(0);
+        packet[..1600].fill(16);
+        assert!(e.allows(&packet));
+        assert!(e.allows(&[]));
+    }
+
+    #[test]
+    fn a_soft_vowel_under_broadband_noise_is_not_rumble() {
+        let mut seed = 8123_u32;
+        let mut packet = [0_i16; 8000];
+        for (i, sample) in packet.iter_mut().enumerate() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let noise = (seed >> 16) as f64 / 80.0 - 410.0;
+            let amplitude = if i < 3200 { 1200.0 } else { 750.0 };
+            *sample = (noise + amplitude * (i as f64 * 0.05).sin()).round() as i16;
+        }
+        assert!(Evidence::default().allows(&packet));
+    }
+
+    #[test]
+    fn loud_rumble_does_not_latch_before_speech() {
+        let mut e = Evidence::default();
+        let mut seed = 123456_u32;
+        let mut filtered = 0.;
+        let mut packet = [0i16; 8000];
+        for _ in 0..6 {
+            for sample in &mut packet {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (seed >> 16) as f64 - 32768.;
+                filtered = 0.97 * filtered + 0.03 * noise;
+                *sample = filtered.round() as i16;
+            }
+            assert!(!e.allows(&packet));
+        }
+        for (i, sample) in packet.iter_mut().take(3200).enumerate() {
+            *sample += (5000. * (i as f64 * 0.12).sin()) as i16;
+        }
+        assert!(e.allows(&packet));
+    }
+
     #[test]
     fn low_level_rumble_needs_more_evidence() {
         let mut e = Evidence::default();

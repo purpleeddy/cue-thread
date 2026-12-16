@@ -64,8 +64,38 @@ pub(crate) fn translation_context(
             break;
         }
     }
+    // Parallel commands can shift "only" from the condition to the new object.
+    if !selected.is_empty() {
+        exclude_parallel_commands(source, &mut selected);
+    }
     selected.reverse();
     selected
+}
+
+fn exclude_parallel_commands(source: &str, history: &mut Vec<ContextTurn>) {
+    fn parts(text: &str) -> Option<(&str, &str, &str)> {
+        let text = text.trim().trim_end_matches('.');
+        let (command, condition) = text.split_once(" only if ")?;
+        let (verb, object) = command.split_once(" the ")?;
+        (!verb.is_empty()
+            && verb.bytes().all(|b| b.is_ascii_alphabetic())
+            && !object.is_empty()
+            && condition.split_whitespace().count() >= 2
+            && !text.contains(['?', '!', ',', '.', ';']))
+        .then_some((verb, object, condition))
+    }
+
+    let lower = source.to_ascii_lowercase();
+    if let Some((verb, object, condition)) = parts(&lower)
+        && !may_depend_on_previous_turn(source)
+    {
+        history.retain(|turn| {
+            let previous = turn.english.to_ascii_lowercase();
+            !parts(&previous).is_some_and(|(action, item, clause)| {
+                verb == action && object != item && condition == clause
+            })
+        });
+    }
 }
 
 // Some(true) denotes an explicit transition followed by a new topic in this turn.
@@ -149,7 +179,7 @@ pub(super) fn may_depend_on_previous_turn(source: &str) -> bool {
     })
 }
 
-pub(super) fn is_standalone_acknowledgment(text: &str) -> bool {
+pub(crate) fn is_standalone_acknowledgment(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let mut words = lower
         .split(|character: char| character.is_whitespace() || matches!(character, '.' | ',' | '!'))

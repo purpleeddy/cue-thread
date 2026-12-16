@@ -127,7 +127,7 @@ pub(super) struct TranslationDispatch {
 }
 
 pub(super) struct Pipeline {
-    capture: Arc<dyn Capture>,
+    pub(super) capture: Arc<dyn Capture>,
     pub(super) changed: bool,
     pub(super) phase: Phase,
     pub(super) status: String,
@@ -290,7 +290,7 @@ impl Pipeline {
                     let error = result
                         .as_ref()
                         .err()
-                        .filter(|error| error.as_str() != translation::CONTEXT_ECHO_REVIEW)
+                        .filter(|error| !translation::is_caption_review(error))
                         .cloned();
                     if self.captions.translated(&work, result) {
                         self.translation_error = error;

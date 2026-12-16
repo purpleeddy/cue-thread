@@ -8,6 +8,15 @@ use crate::{
 use std::sync::atomic::Ordering;
 
 #[test]
+fn settings_show_the_compiled_app_version() {
+    let expected = format!(
+        r#"<span class="app-version">CueThread 버전 {}</span>"#,
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(interface().contains(&expected));
+}
+
+#[test]
 fn repeated_recognition_without_a_caption_change_does_not_redraw() {
     let (asr, _) = mpsc::channel();
     let (translator, _) = mpsc::channel();
@@ -514,45 +523,47 @@ fn question_correction_and_translation_retry_persist_both_question_marks() {
 }
 
 #[test]
-fn echo_review_is_per_row_without_a_global_notice() {
-    let (asr, _) = mpsc::channel();
-    let (translator, _) = mpsc::channel();
-    let (events, _) = mpsc::channel();
-    let now = Instant::now();
-    let mut app = App::new(
-        Arc::new(AtomicU64::new(1)),
-        asr,
-        translator,
-        mpsc::sync_channel(1).0,
-        Arc::new(capture::Silent),
-        Models::new(),
-    );
-    app.pipeline.phase = Phase::Live;
-    app.pipeline.session = 1;
-    app.pipeline.captions.ingest(
-        1,
-        0,
-        1_000,
-        true,
-        "Lunch starts after the inspection.",
-        vec![],
-        false,
-        now,
-    );
-    let work = app.pipeline.captions.next_translation(now).unwrap();
-    app.handle(
-        Event::Translation {
-            session: 1,
-            work: Some(work),
-            result: Err(translation::CONTEXT_ECHO_REVIEW.into()),
-        },
-        &events,
-        now,
-    );
-    assert!(app.pipeline.translation_error.is_none());
-    let views = serde_json::to_value(app.pipeline.captions.views()).unwrap();
-    assert_eq!(views[0]["status"], "uncertain");
-    assert_eq!(views[0]["reason"], translation::CONTEXT_ECHO_REVIEW);
+fn translation_review_is_per_row_without_a_global_notice() {
+    for reason in [translation::CONTEXT_ECHO_REVIEW, translation::SCRIPT_REVIEW] {
+        let (asr, _) = mpsc::channel();
+        let (translator, _) = mpsc::channel();
+        let (events, _) = mpsc::channel();
+        let now = Instant::now();
+        let mut app = App::new(
+            Arc::new(AtomicU64::new(1)),
+            asr,
+            translator,
+            mpsc::sync_channel(1).0,
+            Arc::new(capture::Silent),
+            Models::new(),
+        );
+        app.pipeline.phase = Phase::Live;
+        app.pipeline.session = 1;
+        app.pipeline.captions.ingest(
+            1,
+            0,
+            1_000,
+            true,
+            "Lunch starts after the inspection.",
+            vec![],
+            false,
+            now,
+        );
+        let work = app.pipeline.captions.next_translation(now).unwrap();
+        app.handle(
+            Event::Translation {
+                session: 1,
+                work: Some(work),
+                result: Err(reason.into()),
+            },
+            &events,
+            now,
+        );
+        assert!(app.pipeline.translation_error.is_none());
+        let views = serde_json::to_value(app.pipeline.captions.views()).unwrap();
+        assert_eq!(views[0]["status"], "uncertain");
+        assert_eq!(views[0]["reason"], reason);
+    }
 }
 
 #[test]
