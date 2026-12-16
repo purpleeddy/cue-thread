@@ -1665,6 +1665,7 @@
       permissions: '시스템 오디오 권한이 필요해요',
       microphone_permissions: '마이크 권한이 필요해요',
       models: state.models.installing ? '로컬 모델을 준비하고 있어요' : '로컬 모델을 설치해 주세요',
+      lag: '이번 번역에서 자막이 밀렸어요',
       retry_translation: '한국어 번역에 실패했어요',
     };
     setText(dom.noticeTitle, notices[action] || (inputError ? '오디오 입력을 확인해 주세요' : '번역을 계속할 수 없어요'));
@@ -1682,6 +1683,7 @@
       permissions: '시스템 설정 열기',
       microphone_permissions: '시스템 설정 열기',
       models: status.kind === 'select' ? '모델 선택' : '모델 설치',
+      lag: '모델 비교',
       retry_translation: '번역 다시 시도',
     };
     setText(dom.recovery, recovery[action] || '다시 확인');
@@ -1849,7 +1851,7 @@
     state = {
       language: snapshot.language, bilingual: snapshot.language?.bilingual === true,
       phase: snapshot.phase, status: text(snapshot.status), notice_message: text(snapshot.notice_message), speaker_notice: text(snapshot.speaker_notice),
-      action: ['permissions', 'microphone_permissions', 'models', 'retry_translation'].includes(snapshot.action) ? snapshot.action : '',
+      action: ['permissions', 'microphone_permissions', 'models', 'lag', 'retry_translation'].includes(snapshot.action) ? snapshot.action : '',
       elapsed_ms: finiteMs(snapshot.elapsed_ms), models: readModels(snapshot.models),
       inputs, captions, history, library
     };
@@ -2087,8 +2089,8 @@
   $('refresh-status').addEventListener('click', () => post('refresh'));
   dom.recovery.addEventListener('click', () => {
     const action = recoveryAction();
-    if (action === 'models') {
-      openModelSettings();
+    if (action === 'models' || action === 'lag') {
+      openModelSettings(action === 'lag' ? 'light' : undefined);
       return;
     }
     const actions = {

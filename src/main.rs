@@ -410,8 +410,9 @@ fn main() {
             return;
         }
         Some("--model-status") => {
-            let (hy, qwen) = Models::new().capabilities();
-            println!("Hy-MT3: {hy}\nASR: {qwen}");
+            let models = Models::new();
+            let (hy, ready) = models.capabilities();
+            println!("Hy-MT3: {hy}\n{}: {ready}", models.asr_name());
             return;
         }
         Some("--check-local-translation") => {
@@ -1052,6 +1053,15 @@ impl App {
                     .translation_error
                     .as_deref()
                     .map(|message| ("retry_translation", message))
+            })
+            .or_else(|| {
+                (self.pipeline.phase == Phase::Stopped
+                    && self.pipeline.sustained_lag
+                    && !self.pipeline.stop_timed_out)
+                    .then_some((
+                        "lag",
+                        "인식 대기가 길어졌습니다. 다음 번역에 사용할 모델을 비교해 보세요.",
+                    ))
             })
             .unwrap_or(("", ""));
         let (caption_data, history, phase, elapsed_ms) =

@@ -130,7 +130,10 @@ def download(path, entry, report, stage=False):
                         "모델 크기가 예상보다 큽니다. 다운로드를 취소하고 다시 시도하세요.",
                     )
                     if stage and count // CHUNK % 16 == 0:
-                        check(shutil.disk_usage(path.parent).free > 512 * CHUNK, "저장 공간을 확보한 뒤 이어받으세요.")
+                        check(
+                            shutil.disk_usage(path.parent).free > 512 * CHUNK,
+                            "저장 공간을 확보한 뒤 이어받으세요.",
+                        )
                     out.write(block)
                     report(count)
                 out.flush()
@@ -410,7 +413,11 @@ class Store:
                 paths[ident] = (
                     dict(model=str(model))
                     if ident == "speaker"
-                    else dict(qwen=str(self.location(keys[0])), hy=str(model))
+                    else dict(
+                        qwen=str(self.location(keys[0])),
+                        hy=str(model),
+                        windowed=any(f["path"] == "model.bin" for f in self.parts[keys[0]]["files"]),
+                    )
                 )
         try:
             _, active, previous = self.removal_context(paths)
@@ -586,17 +593,29 @@ class Store:
                     verify_file(dest / f["path"], f)
             elif origin := source.location(key):
                 jobs.append((key, origin, part["files"]))
+        # Reclaim only files from this exact interrupted component revision.
+        for key, _, files in jobs:
+            staged = self.root / (".copy-" + key + "-" + files[0]["sha256"])
+            check(not staged.is_symlink() and not getattr(staged, "is_junction", lambda: False)())
+            if staged.is_dir():
+                for f in files:
+                    path = staged / f["path"]
+                    safe_size(path)
+                    path.unlink(missing_ok=True)
+                staged.rmdir()
         required = sum(f["size"] for _, _, files in jobs for f in files)
-        check(shutil.disk_usage(self.root).free >= required + INSTALL_RESERVE,
-              "대상 저장 장치의 여유 공간이 부족합니다.")
+        check(
+            shutil.disk_usage(self.root).free >= required + INSTALL_RESERVE,
+            "대상 저장 장치의 여유 공간이 부족합니다.",
+        )
         components = self.root / "components"
         components.mkdir(exist_ok=True)
         for key, origin, files in jobs:
             target = components / key
             check(not target.exists(), "대상 위치에 불완전한 모델이 있습니다. 다른 폴더를 선택하세요.")
-            with tempfile.TemporaryDirectory(dir=self.root) as folder:
-                staged = Path(folder) / key
-                staged.mkdir()
+            staged = self.root / (".copy-" + key + "-" + files[0]["sha256"])
+            staged.mkdir()
+            try:
                 for entry in files:
                     path = origin / entry["path"]
                     check(safe_size(path) == entry["size"])
@@ -607,6 +626,11 @@ class Store:
                         os.fsync(out.fileno())
                     verify_file(copied, entry)
                 staged.rename(target)
+            except Exception:
+                for entry in files:
+                    (staged / entry["path"]).unlink(missing_ok=True)
+                staged.rmdir()
+                raise
         for ident in source.owned_profiles(source.scan()["paths"]):
             atomic_json(self.receipt(ident), True)
 

@@ -150,3 +150,83 @@ pub(super) fn change(parent: &str, signal: &AtomicU64) -> Result<()> {
         locator.to_string().as_bytes(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{env, process};
+
+    #[test]
+    fn first_run_switch_and_restore() {
+        // Only the child sees the temporary account, even under parallel cargo test.
+        let Some(sandbox) = env::var_os("CT_LOCATION_TEST_HOME") else {
+            let root = env::temp_dir().join(format!("ct-location-{}", process::id()));
+            fs::create_dir(&root).unwrap();
+            let status = process::Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "setup::location::tests::first_run_switch_and_restore",
+                ])
+                .env("CT_LOCATION_TEST_HOME", &root)
+                .env("HOME", &root)
+                .env("LOCALAPPDATA", &root)
+                .env("XDG_DATA_HOME", &root)
+                .env_remove("CUETHREAD_MODEL_HOME")
+                .env_remove("CUETHREAD_SPEAKER_HOME")
+                .status()
+                .unwrap();
+            let restored = root.join("detached").join(MARKER).is_file();
+            fs::remove_dir_all(root).unwrap();
+            assert!(status.success() && restored);
+            return;
+        };
+        let sandbox = PathBuf::from(sandbox);
+        let home = data().unwrap();
+        assert!(home.starts_with(&sandbox) && !home.exists());
+        let default = home.join("LocalModels");
+        let parent = sandbox.join("외장 디스크");
+        let store = parent.join("CueThread Models");
+        let signal = AtomicU64::new(0);
+        fs::create_dir(&parent).unwrap();
+        assert_eq!(configured().unwrap(), default);
+        assert!(!default.exists());
+
+        // A same-named user directory must never be adopted or modified.
+        fs::create_dir(&store).unwrap();
+        assert!(change(parent.to_str().unwrap(), &signal).is_err());
+        fs::remove_dir(&store).unwrap();
+        assert!(!home.join("model-location.json").exists());
+
+        change(parent.to_str().unwrap(), &signal).unwrap();
+        assert_eq!(configured().unwrap(), store);
+        assert_eq!(selection(&store)["active"], false);
+        let id = marker(&store).unwrap();
+        let unrelated = store.join("notes.txt");
+        fs::write(&unrelated, b"keep").unwrap();
+        let pending = store.join("pending.json");
+        fs::write(&pending, br#"{"id":"light","action":"download"}"#).unwrap();
+        assert!(change("", &signal).is_err());
+        assert_eq!(configured().unwrap(), store);
+        assert_eq!(read_json(&pending)["id"], "light");
+        fs::remove_file(pending).unwrap();
+
+        change("", &signal).unwrap();
+        assert_eq!(configured().unwrap(), default);
+        assert_eq!(fs::read(&unrelated).unwrap(), b"keep");
+        assert!(!default.join("notes.txt").exists());
+        change(store.to_str().unwrap(), &signal).unwrap();
+        assert_eq!(configured().unwrap(), store);
+        assert_eq!(marker(&store).unwrap(), id);
+
+        // A replacement volume at the same path cannot impersonate the old store.
+        fs::rename(&store, sandbox.join("detached")).unwrap();
+        assert!(configured().is_err());
+        fs::create_dir(&store).unwrap();
+        fs::write(store.join(MARKER), br#"{"id":"other"}"#).unwrap();
+        assert!(configured().is_err());
+        change("", &signal).unwrap();
+        assert_eq!(configured().unwrap(), default);
+        assert_eq!(marker(&store).as_deref(), Some("other"));
+        assert!(!store.join("selection.json").exists());
+    }
+}

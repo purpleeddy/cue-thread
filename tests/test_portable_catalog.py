@@ -14,8 +14,11 @@ class CatalogTests(unittest.TestCase):
         base = json.loads((folder / "catalog.json").read_bytes())
         cpu = json.loads((folder / "portable_catalog.json").read_bytes())
         self.assertNotIn("profiles", cpu)
-        cpu["profiles"] = [p | cpu["recognizers"].get(p["qwen"], {})
-                           for p in base["profiles"] if p["qwen"] not in cpu["exclude_recognizers"]]
+        cpu["profiles"] = [
+            p | cpu["recognizers"].get(p["qwen"], {})
+            for p in base["profiles"]
+            if p["qwen"] not in cpu["exclude_recognizers"]
+        ]
         self.assertEqual(len(cpu["profiles"]), 20)
         self.assertTrue(cpu["components"].keys().isdisjoint(base["components"]))
         for key, size, shards in (("qwen06cpu", 1880560703, 1), ("qwen17cpu", 4703055333, 2)):

@@ -211,9 +211,20 @@ impl Models {
         });
     }
 
-    /// Weights, tokenizer/config files, exact package version, native MLX/Metal,
-    /// and the pinned llama executable must all be present. No model is loaded.
-    /// Activation changes selection.json. Explicit verification invalidates the cache too.
+    pub(crate) fn asr_name(&self) -> &'static str {
+        let selected = self.probed_installation().and_then(|(i, _)| i.paths);
+        match self
+            .eval_qwen_path
+            .as_ref()
+            .or_else(|| selected.as_ref().map(|paths| &paths.0))
+        {
+            Some(dir) if dir.join("model.bin").is_file() => "Whisper",
+            Some(_) => "Qwen3-ASR",
+            None => "ASR",
+        }
+    }
+
+    /// Probe the selected backend and translation runtime without loading weights.
     pub fn capabilities(&self) -> (bool, bool) {
         self.probed_installation()
             .map_or((false, false), |(_, ready)| ready)
@@ -358,7 +369,7 @@ impl Models {
         }
         let result = self.rpc("qwen", request, ASR_TIMEOUT)?;
         if result["started"] != true {
-            return Err("Qwen 스트리밍 준비를 확인하지 못했습니다.".into());
+            return Err("음성 인식 준비를 확인하지 못했습니다.".into());
         }
         Ok(())
     }

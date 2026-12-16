@@ -23,13 +23,7 @@ impl Manager {
             return None;
         }
         let live = pipeline.phase.session_active();
-        let lag = pipeline
-            .inputs
-            .iter()
-            .filter_map(|input| input.feed.as_ref())
-            .map(|feed| feed.processing_lag_ms())
-            .max()
-            .unwrap_or(0);
+        let lag = pipeline.input_lag_ms();
         if self.transfer.active && live && lag > 1000 {
             let _ = self
                 .signal
@@ -146,5 +140,55 @@ impl Task<'_> {
         self.script(&root, "cancel")?;
         fs::remove_file(pending).map_err(|_| "다운로드 상태를 확인하세요.")?;
         Ok(json!({"stage":"idle"}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{capture::Silent, pipeline::Phase};
+
+    #[test]
+    fn deferred_download_survives_scan_and_resumes_once_after_stop() {
+        let mut pipeline = Pipeline::new(
+            Arc::default(),
+            mpsc::channel().0,
+            mpsc::channel().0,
+            mpsc::sync_channel(1).0,
+            Arc::new(Silent),
+        );
+        let (events, _) = mpsc::channel();
+        let now = Instant::now();
+        let id = "turbo_hy18q4";
+        for (job, expected) in [
+            (json!({"stage":"paused","staged":true}), Some(id)),
+            (json!({"stage":"paused","auto_pause":true}), Some(id)),
+            (json!({"stage":"paused"}), None),
+        ] {
+            let mut manager = Manager {
+                current: id.into(),
+                busy: true,
+                ..Manager::default()
+            };
+            assert!(!manager.scanning());
+            manager.finish_transfer(&job);
+            // A scan owns the foreground slot while the download awaits publication.
+            manager.current.clear();
+            manager.busy = true;
+            assert!(manager.scanning());
+            pipeline.phase = Phase::Idle;
+            assert_eq!(manager.next_transfer(&pipeline, now, &events), None);
+            manager.busy = false;
+            for phase in [Phase::Live, Phase::Finishing] {
+                pipeline.phase = phase;
+                assert_eq!(manager.next_transfer(&pipeline, now, &events), None);
+            }
+            pipeline.phase = Phase::Stopped;
+            assert_eq!(
+                manager.next_transfer(&pipeline, now, &events).as_deref(),
+                expected
+            );
+            assert_eq!(manager.next_transfer(&pipeline, now, &events), None);
+        }
     }
 }

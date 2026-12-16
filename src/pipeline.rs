@@ -146,6 +146,8 @@ pub(super) struct Pipeline {
     pub(super) speaker_corroboration: bool,
     coalesce_previews: bool,
     pcm_wakeups: bool,
+    lag_started: Option<Instant>,
+    pub(super) sustained_lag: bool,
     pub(super) translation_warm: bool,
     pub(super) translating: Option<u64>,
     pub(super) started_at: Option<Instant>,
@@ -183,6 +185,8 @@ impl Pipeline {
                 == Some("corroborate"),
             coalesce_previews: crate::experiments::OPTIONS.previews.as_deref() != Some("immediate"),
             pcm_wakeups: live::pcm_wakeups_enabled(),
+            lag_started: None,
+            sustained_lag: false,
             translation_warm: false,
             translating: None,
             started_at: None,
@@ -367,6 +371,8 @@ impl Pipeline {
     }
 
     pub(super) fn start(&mut self, now: Instant, bilingual: bool) {
+        self.lag_started = None;
+        self.sustained_lag = false;
         self.session += 1;
         self.active.store(self.session, Ordering::Release);
         self.captions = Captions::default();
@@ -378,7 +384,7 @@ impl Pipeline {
         self.translation_error = None;
         self.capture_issue = None;
         self.phase = Phase::Starting;
-        self.status = "Qwen 음성 모델을 불러오는 중입니다.".into();
+        self.status = "음성 인식 모델을 불러오는 중입니다.".into();
         let _ = self.asr.send(AsrCommand::Warm {
             bilingual,
             session: self.session,
@@ -564,7 +570,26 @@ impl Pipeline {
         .into();
     }
 
+    pub(super) fn input_lag_ms(&self) -> i64 {
+        self.inputs
+            .iter()
+            .filter(|lane| lane.state == InputPhase::Active)
+            .filter_map(|lane| lane.feed.as_ref())
+            .map(|feed| feed.processing_lag_ms())
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(super) fn pump(&mut self, now: Instant) -> Option<TranslationDispatch> {
+        if self.phase == Phase::Live && !self.sustained_lag {
+            if self.input_lag_ms() > ASR_BACKLOG_MS {
+                self.sustained_lag = now
+                    .saturating_duration_since(*self.lag_started.get_or_insert(now))
+                    >= Duration::from_secs(10);
+            } else {
+                self.lag_started = None;
+            }
+        }
         let microphone = &mut self.inputs[InputSource::Microphone.index()];
         if microphone.state == InputPhase::Active
             && microphone.signal != InputSignal::Stalled
@@ -601,12 +626,7 @@ impl Pipeline {
         if !self.translation_warm || self.translating.is_some() {
             return None;
         }
-        let capture_catching_up = self
-            .inputs
-            .iter()
-            .filter(|lane| lane.state == InputPhase::Active)
-            .filter_map(|lane| lane.feed.as_ref())
-            .any(|feed| feed.processing_lag_ms() > ASR_BACKLOG_MS);
+        let capture_catching_up = self.input_lag_ms() > ASR_BACKLOG_MS;
         let work = self.captions.next_translation_with_previews(
             now,
             !capture_catching_up,

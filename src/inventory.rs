@@ -62,7 +62,10 @@ pub(crate) fn candidate_paths(root: &Path, paths: &Value) -> Option<(PathBuf, Pa
     let hy = PathBuf::from(paths["hy"].as_str()?);
     let canonical = root.canonicalize().ok()?;
     let whisper = qwen.join("model.bin");
-    let is_whisper = whisper.is_file() && !whisper.is_symlink();
+    let is_whisper = paths["windowed"] == true;
+    if whisper.is_symlink() || is_whisper != whisper.is_file() {
+        return None;
+    }
     if ![&qwen, &hy]
         .iter()
         .all(|p| p.is_absolute() && p.canonicalize().is_ok_and(|p| p.starts_with(&canonical)))
