@@ -50,3 +50,11 @@ __pycache__/
 /UI-*.md
 /SESSION-LIBRARY-DESIGN.md
 /RELEASE-*.md
+
+# Only reviewed README media may be distributed.
+!/docs/readme/
+/docs/readme/*
+!/docs/readme/meeting.gif
+!/docs/readme/meeting.mp4
+!/docs/readme/pipeline.svg
+!/docs/readme/sequence.svg

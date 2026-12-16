@@ -1,0 +1,258 @@
+<svg width="1240" height="750" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 750" id="ct7" role="img" aria-label="음성 입력부터 자막 표시까지의 처리 순서">
+<title>음성 입력부터 자막 표시까지의 처리 순서</title>
+<desc>화자 정보는 인식 언어나 번역 언어를 결정하는 데 쓰지 않는다. 점선으로 돌아가는 경로는 숫자가 달라지거나 앞 문장이 반복되거나 원문과 등록 용어에 없는 일본어 문자가 섞인 경우 한 번 더 번역하는 과정이다. 막대의 길이는 소요 시간과 무관하다.</desc>
+<defs>
+<marker id="ct7a0" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#161616"/>
+</marker>
+<marker id="ct7a1" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#525252"/>
+</marker>
+<marker id="ct7a2" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#174798"/>
+</marker>
+<marker id="ct7a3" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#414b54"/>
+</marker>
+<marker id="ct7a4" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#a33421"/>
+</marker>
+<marker id="ct7a5" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#a8a8a8"/>
+</marker>
+<marker id="ct7a6" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#ffffff"/>
+</marker>
+<pattern id="ct7h" width="6" height="6" patternUnits="userSpaceOnUse">
+<path d="M0 6L6 0" stroke="#afc4e4" stroke-width="1.4"/>
+</pattern>
+</defs>
+<linearGradient id="ct7pulse0">
+<stop offset="0" stop-color="#161616" stop-opacity="0"/>
+<stop offset="0.32" stop-color="#161616" stop-opacity="0.13"/>
+<stop offset="0.66" stop-color="#161616" stop-opacity="0.52"/>
+<stop offset="0.91" stop-color="#161616" stop-opacity="1"/>
+<stop offset="0.97" stop-color="#161616" stop-opacity="1"/>
+<stop offset="1" stop-color="#161616" stop-opacity="0"/>
+</linearGradient>
+<linearGradient id="ct7pulse2">
+<stop offset="0" stop-color="#174798" stop-opacity="0"/>
+<stop offset="0.32" stop-color="#174798" stop-opacity="0.13"/>
+<stop offset="0.66" stop-color="#174798" stop-opacity="0.52"/>
+<stop offset="0.91" stop-color="#174798" stop-opacity="1"/>
+<stop offset="0.97" stop-color="#174798" stop-opacity="1"/>
+<stop offset="1" stop-color="#174798" stop-opacity="0"/>
+</linearGradient>
+<linearGradient id="ct7pulse4">
+<stop offset="0" stop-color="#a33421" stop-opacity="0"/>
+<stop offset="0.32" stop-color="#a33421" stop-opacity="0.13"/>
+<stop offset="0.66" stop-color="#a33421" stop-opacity="0.52"/>
+<stop offset="0.91" stop-color="#a33421" stop-opacity="1"/>
+<stop offset="0.97" stop-color="#a33421" stop-opacity="1"/>
+<stop offset="1" stop-color="#a33421" stop-opacity="0"/>
+</linearGradient>
+<style>
+ text{font-family:"Apple SD Gothic Neo","Noto Sans CJK KR","Malgun Gothic",sans-serif;letter-spacing:-.018em}
+ .roman,.italic{font-family:"Times New Roman",Times,"AppleMyungjo",serif;letter-spacing:0}
+ .italic{font-style:italic}.mono{font-family:Menlo,Consolas,monospace;letter-spacing:-.02em}
+ .pulse{pointer-events:none}
+ .front{animation:signalPulse linear infinite}
+ @keyframes signalPulse{to{transform:translateX(var(--travel))}}
+ @media print,(prefers-reduced-motion:reduce){.pulse{display:none}}
+ </style>
+<rect x="0" y="0" width="1240" height="750" rx="0" stroke="none" stroke-width="1" fill="#ffffff" />
+<rect x="81" y="22" width="186" height="68" rx="0" stroke="#414b54" stroke-width="1.45" fill="#eaedef" />
+<text x="174.0" y="52.0" fill="#161616" font-size="19" font-weight="640" text-anchor="middle" class="" >음성 입력</text>
+<text x="174.0" y="76.0" fill="#161616" font-size="16" font-weight="450" text-anchor="middle" class="" >시스템 소리 · 마이크</text>
+<path d="M174 91L174 717" fill="none" stroke="#a8a8a8" stroke-width="1.5"  stroke-dasharray="5 5"/>
+<rect x="298" y="22" width="186" height="68" rx="0" stroke="#174798" stroke-width="1.45" fill="#edf3fc" />
+<text x="391.0" y="52.0" fill="#161616" font-size="19" font-weight="640" text-anchor="middle" class="" >음성 인식</text>
+<text x="391.0" y="76.0" fill="#161616" font-size="16" font-weight="450" text-anchor="middle" class="" >Qwen3-ASR</text>
+<path d="M391 91L391 717" fill="none" stroke="#a8a8a8" stroke-width="1.5"  stroke-dasharray="5 5"/>
+<rect x="514" y="22" width="186" height="68" rx="0" stroke="#525252" stroke-width="1.45" fill="#f4f4f4" />
+<text x="607.0" y="52.0" fill="#161616" font-size="19" font-weight="640" text-anchor="middle" class="" >자막 처리</text>
+<text x="607.0" y="76.0" fill="#161616" font-size="16" font-weight="450" text-anchor="middle" class="" >CueThread</text>
+<path d="M607 91L607 717" fill="none" stroke="#a8a8a8" stroke-width="1.5"  stroke-dasharray="5 5"/>
+<rect x="741" y="22" width="186" height="68" rx="0" stroke="#174798" stroke-width="1.45" fill="#edf3fc" />
+<text x="834.0" y="52.0" fill="#161616" font-size="19" font-weight="640" text-anchor="middle" class="" >한국어 번역</text>
+<text x="834.0" y="76.0" fill="#161616" font-size="16" font-weight="450" text-anchor="middle" class="" >Hy-MT3</text>
+<path d="M834 91L834 717" fill="none" stroke="#a8a8a8" stroke-width="1.5"  stroke-dasharray="5 5"/>
+<rect x="1000" y="22" width="186" height="68" rx="0" stroke="#525252" stroke-width="1.45" fill="#f4f4f4" />
+<text x="1093.0" y="52.0" fill="#161616" font-size="19" font-weight="640" text-anchor="middle" class="" >화면 · 기록</text>
+<text x="1093.0" y="76.0" fill="#161616" font-size="16" font-weight="450" text-anchor="middle" class="" >원문과 번역 표시</text>
+<path d="M1093 91L1093 717" fill="none" stroke="#a8a8a8" stroke-width="1.5"  stroke-dasharray="5 5"/>
+<rect x="168" y="123" width="12" height="186" rx="0" stroke="#525252" stroke-width="1.1" fill="#ffffff" />
+<rect x="385" y="163" width="12" height="148" rx="0" stroke="#525252" stroke-width="1.1" fill="#ffffff" />
+<rect x="601" y="250" width="12" height="394" rx="0" stroke="#525252" stroke-width="1.1" fill="#ffffff" />
+<rect x="828" y="373" width="12" height="222" rx="0" stroke="#525252" stroke-width="1.1" fill="#ffffff" />
+<rect x="1087" y="314" width="12" height="392" rx="0" stroke="#525252" stroke-width="1.1" fill="#ffffff" />
+<text x="12" y="127" fill="#174798" font-size="16" font-weight="600" text-anchor="start" class="mono" >01</text>
+<text x="12" y="151" fill="#525252" font-size="17" font-weight="560" text-anchor="start" class="" >말소리 감지</text>
+<text x="12" y="246" fill="#174798" font-size="16" font-weight="600" text-anchor="start" class="mono" >02</text>
+<text x="12" y="270" fill="#525252" font-size="17" font-weight="560" text-anchor="start" class="" >영어 원문 인식</text>
+<text x="12" y="366" fill="#174798" font-size="16" font-weight="600" text-anchor="start" class="mono" >03</text>
+<text x="12" y="390" fill="#525252" font-size="17" font-weight="560" text-anchor="start" class="" >번역 요청</text>
+<text x="12" y="522" fill="#174798" font-size="16" font-weight="600" text-anchor="start" class="mono" >04</text>
+<text x="12" y="546" fill="#525252" font-size="17" font-weight="560" text-anchor="start" class="" >재검토</text>
+<text x="12" y="645" fill="#174798" font-size="16" font-weight="600" text-anchor="start" class="mono" >05</text>
+<text x="12" y="669" fill="#525252" font-size="17" font-weight="560" text-anchor="start" class="" >표시</text>
+<text x="445" y="135" fill="#174798" font-size="17" font-weight="450" text-anchor="start" class="" >설정에 따라 등록한 영어 용어를 최대 8개 참고</text>
+<path d="M435 129H391V157" fill="none" stroke="#174798" stroke-width="1.5" marker-end="url(#ct7a2)" stroke-dasharray="4 4"/>
+<g class="pulse" aria-hidden="true" transform="translate(435.0 129.0) rotate(180.0)">
+<svg x="0" y="-2" width="44.000" height="4" overflow="hidden">
+<rect class="front" x="-40.950" width="40.950" height="4" fill="url(#ct7pulse2)" style="--travel:200.718px;animation-duration:2.6550s;animation-delay:-1.3799s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(391.0 129.0) rotate(90.0)">
+<svg x="0" y="-2" width="19.000" height="4" overflow="hidden">
+<rect class="front" x="-40.950" width="40.950" height="4" fill="url(#ct7pulse2)" style="--travel:200.718px;animation-duration:2.6550s;animation-delay:-1.9619s"/>
+</svg>
+</g>
+<path d="M180 173L385 173" fill="none" stroke="#414b54" stroke-width="1.65" marker-end="url(#ct7a3)" />
+<g class="pulse" aria-hidden="true" transform="translate(180.0 173.0) rotate(0.0)">
+<svg x="0" y="-2" width="196.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse0)" style="--travel:305.880px;animation-duration:2.3173s;animation-delay:-1.9603s"/>
+</svg>
+</g>
+<text x="282.5" y="164" fill="#414b54" font-size="17" font-weight="540" text-anchor="middle" class="" >말소리가 담긴 원음</text>
+<text x="205" y="123" fill="#414b54" font-size="16" font-weight="450" text-anchor="start" class="" >음량 변화 또는 말소리 감지</text>
+<path d="M397 195H452V226H397" fill="none" stroke="#174798" stroke-width="1.55" marker-end="url(#ct7a2)" />
+<g class="pulse" aria-hidden="true" transform="translate(397.0 195.0) rotate(0.0)">
+<svg x="0" y="-2" width="55.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:365.960px;animation-duration:2.7724s;animation-delay:-1.5364s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(452.0 195.0) rotate(90.0)">
+<svg x="0" y="-2" width="31.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:365.960px;animation-duration:2.7724s;animation-delay:-1.9531s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(452.0 226.0) rotate(180.0)">
+<svg x="0" y="-2" width="46.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:365.960px;animation-duration:2.7724s;animation-delay:-2.1879s"/>
+</svg>
+</g>
+<text x="467" y="216" fill="#174798" font-size="17" font-weight="450" text-anchor="start" class="" >기본 0.5초 단위 · 지연 시 묶어서 인식</text>
+<path d="M397 265L601 265" fill="none" stroke="#161616" stroke-width="1.65" marker-end="url(#ct7a0)" />
+<g class="pulse" aria-hidden="true" transform="translate(397.0 265.0) rotate(0.0)">
+<svg x="0" y="-2" width="195.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:428.960px;animation-duration:3.2497s;animation-delay:-1.1457s"/>
+</svg>
+</g>
+<text x="499.0" y="256" fill="#161616" font-size="17" font-weight="540" text-anchor="middle" class="" >인식한 원문과 시각</text>
+<text x="631" y="270" fill="#525252" font-size="17" font-weight="450" text-anchor="start" class="" >시스템 소리는 잡음을 확인한 뒤 원문 표시</text>
+<path d="M397 309L601 309" fill="none" stroke="#161616" stroke-width="1.65" marker-end="url(#ct7a0)" />
+<g class="pulse" aria-hidden="true" transform="translate(397.0 309.0) rotate(0.0)">
+<svg x="0" y="-2" width="195.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:428.960px;animation-duration:3.2497s;animation-delay:-0.1974s"/>
+</svg>
+</g>
+<text x="499.0" y="300" fill="#161616" font-size="17" font-weight="540" text-anchor="middle" class="" >구간별 최종 원문</text>
+<rect x="748" y="300" width="174" height="21" rx="0" stroke="none" stroke-width="1" fill="#ffffff" />
+<path d="M613 327L1087 327" fill="none" stroke="#525252" stroke-width="1.65" marker-end="url(#ct7a1)" stroke-dasharray="5 4"/>
+<g class="pulse" aria-hidden="true" transform="translate(613.0 327.0) rotate(0.0)">
+<svg x="0" y="-2" width="465.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:473.960px;animation-duration:3.5906s;animation-delay:-2.7610s"/>
+<rect class="front" x="408.960" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:473.960px;animation-duration:3.5906s;animation-delay:-2.7610s"/>
+</svg>
+</g>
+<text x="850.0" y="318" fill="#525252" font-size="17" font-weight="540" text-anchor="middle" class="" >영어 원문 먼저 표시</text>
+<path d="M613 389L828 389" fill="none" stroke="#174798" stroke-width="1.65" marker-end="url(#ct7a2)" />
+<g class="pulse" aria-hidden="true" transform="translate(613.0 389.0) rotate(0.0)">
+<svg x="0" y="-2" width="206.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:439.960px;animation-duration:3.3330s;animation-delay:-1.5904s"/>
+</svg>
+</g>
+<text x="720.5" y="380" fill="#174798" font-size="17" font-weight="540" text-anchor="middle" class="" >원문과 선택한 앞 문장</text>
+<path d="M828 436L613 436" fill="none" stroke="#174798" stroke-width="1.65" marker-end="url(#ct7a2)" stroke-dasharray="5 4"/>
+<g class="pulse" aria-hidden="true" transform="translate(828.0 436.0) rotate(180.0)">
+<svg x="0" y="-2" width="206.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:439.960px;animation-duration:3.3330s;animation-delay:-1.8909s"/>
+</svg>
+</g>
+<text x="720.5" y="427" fill="#174798" font-size="17" font-weight="540" text-anchor="middle" class="" >한국어 번역</text>
+<rect x="501" y="455" width="421" height="149" rx="0" stroke="#a33421" stroke-width="1.2" fill="none" stroke-dasharray="6 4"/>
+<rect x="516" y="445" width="320" height="26" rx="0" stroke="none" stroke-width="1" fill="#ffffff" />
+<text x="526" y="463" fill="#a33421" font-size="17" font-weight="650" text-anchor="start" class="" >번역 검토  ·  필요하면 한 번 더 번역</text>
+<path d="M613 515L828 515" fill="none" stroke="#a33421" stroke-width="1.65" marker-end="url(#ct7a4)" />
+<g class="pulse" aria-hidden="true" transform="translate(613.0 515.0) rotate(0.0)">
+<svg x="0" y="-2" width="206.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse4)" style="--travel:752.800px;animation-duration:5.7030s;animation-delay:-2.9177s"/>
+</svg>
+</g>
+<text x="720.5" y="506" fill="#a33421" font-size="17" font-weight="540" text-anchor="middle" class="" >누락·반복 등 오류 감지</text>
+<path d="M828 568L613 568" fill="none" stroke="#a33421" stroke-width="1.65" marker-end="url(#ct7a4)" stroke-dasharray="5 4"/>
+<g class="pulse" aria-hidden="true" transform="translate(828.0 568.0) rotate(180.0)">
+<svg x="0" y="-2" width="206.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse4)" style="--travel:752.800px;animation-duration:5.7030s;animation-delay:-3.4319s"/>
+</svg>
+</g>
+<text x="720.5" y="559" fill="#a33421" font-size="17" font-weight="540" text-anchor="middle" class="" >재번역 결과</text>
+<path d="M613 642L1087 642" fill="none" stroke="#161616" stroke-width="1.65" marker-end="url(#ct7a0)" />
+<g class="pulse" aria-hidden="true" transform="translate(613.0 642.0) rotate(0.0)">
+<svg x="0" y="-2" width="465.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:473.960px;animation-duration:3.5906s;animation-delay:-2.4845s"/>
+<rect class="front" x="408.960" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:473.960px;animation-duration:3.5906s;animation-delay:-2.4845s"/>
+</svg>
+</g>
+<text x="850.0" y="633" fill="#161616" font-size="17" font-weight="540" text-anchor="middle" class="" >최신 원문에 맞는 번역만 반영</text>
+<path d="M168 279H144V516H165" fill="none" stroke="#414b54" stroke-width="1.5" marker-end="url(#ct7a3)" stroke-dasharray="5 4"/>
+<g class="pulse" aria-hidden="true" transform="translate(168.0 279.0) rotate(180.0)">
+<svg x="0" y="-2" width="24.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse0)" style="--travel:349.880px;animation-duration:2.6506s;animation-delay:-1.0606s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(144.0 279.0) rotate(90.0)">
+<svg x="0" y="-2" width="237.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse0)" style="--travel:349.880px;animation-duration:2.6506s;animation-delay:-1.2425s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(144.0 516.0) rotate(0.0)">
+<svg x="0" y="-2" width="12.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse0)" style="--travel:349.880px;animation-duration:2.6506s;animation-delay:-0.3873s"/>
+</svg>
+</g>
+<rect x="165" y="478" width="250" height="76" rx="0" stroke="#414b54" stroke-width="1.45" fill="#eaedef" />
+<text x="290.0" y="512.0" fill="#414b54" font-size="20" font-weight="640" text-anchor="middle" class="" >WeSpeaker</text>
+<text x="290.0" y="536.0" fill="#414b54" font-size="16" font-weight="450" text-anchor="middle" class="" >목소리의 특징 분석</text>
+<path d="M361 554V698H1087" fill="none" stroke="#414b54" stroke-width="1.6" marker-end="url(#ct7a3)" stroke-dasharray="6 5"/>
+<g class="pulse" aria-hidden="true" transform="translate(361.0 554.0) rotate(90.0)">
+<svg x="0" y="-2" width="144.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse0)" style="--travel:349.880px;animation-duration:2.6506s;animation-delay:-1.1519s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(361.0 698.0) rotate(0.0)">
+<svg x="0" y="-2" width="717.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse0)" style="--travel:349.880px;animation-duration:2.6506s;animation-delay:-2.2428s"/>
+<rect class="front" x="284.880" width="65.000" height="4" fill="url(#ct7pulse0)" style="--travel:349.880px;animation-duration:2.6506s;animation-delay:-2.2428s"/>
+<rect class="front" x="634.760" width="65.000" height="4" fill="url(#ct7pulse0)" style="--travel:349.880px;animation-duration:2.6506s;animation-delay:-2.2428s"/>
+</svg>
+</g>
+<rect x="523" y="669" width="391" height="25" rx="0" stroke="none" stroke-width="1" fill="#ffffff" />
+<text x="717" y="689" fill="#414b54" font-size="18" font-weight="550" text-anchor="middle" class="" >화자 구분을 켜면 분석이 끝난 자막에 별명 추가</text>
+<rect x="155" y="563" width="196" height="62" rx="0" stroke="none" stroke-width="1" fill="#ffffff" />
+<text x="162" y="587" fill="#414b54" font-size="16" font-weight="450" text-anchor="start" class="" >화자 분석 중에도</text>
+<text x="162" y="610" fill="#414b54" font-size="16" font-weight="450" text-anchor="start" class="" >원문과 번역을 표시한다.</text>
+<path d="M1099 652H1182V703H1099" fill="none" stroke="#525252" stroke-width="1.5" marker-end="url(#ct7a1)" />
+<g class="pulse" aria-hidden="true" transform="translate(1099.0 652.0) rotate(0.0)">
+<svg x="0" y="-2" width="83.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:441.960px;animation-duration:3.3482s;animation-delay:-0.2915s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(1182.0 652.0) rotate(90.0)">
+<svg x="0" y="-2" width="51.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:441.960px;animation-duration:3.3482s;animation-delay:-0.9203s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(1182.0 703.0) rotate(180.0)">
+<svg x="0" y="-2" width="74.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct7pulse2)" style="--travel:441.960px;animation-duration:3.3482s;animation-delay:-1.3067s"/>
+</svg>
+</g>
+<text x="1111" y="679" fill="#525252" font-size="15" font-weight="450" text-anchor="start" class="" >저장 시</text>
+<path d="M174 716H1084" stroke="#28766f" stroke-width="1.6" stroke-dasharray="6 4" fill="none"/>
+<path d="M1082 711L1092 716L1082 721Z" fill="#28766f"/>
+<rect x="332" y="704" width="478" height="24" fill="white"/>
+<text x="571" y="722" text-anchor="middle" fill="#226760" font-size="16" font-weight="550">녹음 시 입력별 음성을 한 파일에 별도 트랙으로 저장 (Opus)</text>
+<text x="931" y="740" fill="#525252" font-size="16" font-weight="450" text-anchor="start" class="" >자막과 녹음 구간 연결</text>
+</svg>

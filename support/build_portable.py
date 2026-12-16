@@ -88,6 +88,7 @@ def main():
         base = Path(tmp) / name
         res = base / "resources"
         res.mkdir(parents=True)
+        shutil.copy2(ROOT / "LICENSE", res / "LICENSE")
         for asset in ("silero_vad.onnx", "Silero-LICENSE.txt"):
             shutil.copy2(SUPPORT / asset, res / asset)
         if windows:

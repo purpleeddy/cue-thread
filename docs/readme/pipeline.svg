@@ -1,0 +1,301 @@
+<svg width="1240" height="750" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 750" id="ct4" role="img" aria-label="말소리 감지부터 번역 검토까지">
+<title>말소리 감지부터 번역 검토까지</title>
+<desc>위쪽은 자막 생성 경로다. 아래쪽은 클릭을 거르는 과정과 영어 인식 결과, 번역 검사 예시다. 앱은 금액·단위·부정 표현의 누락과 원문에 없는 일본어 문자를 확인한다. 이 검사는 번역의 정확성을 보장하지 않는다.</desc>
+<defs>
+<marker id="ct4a0" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#161616"/>
+</marker>
+<marker id="ct4a1" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#525252"/>
+</marker>
+<marker id="ct4a2" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#174798"/>
+</marker>
+<marker id="ct4a3" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#414b54"/>
+</marker>
+<marker id="ct4a4" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#a33421"/>
+</marker>
+<marker id="ct4a5" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#a8a8a8"/>
+</marker>
+<marker id="ct4a6" markerWidth="7" markerHeight="7" refX="6.5" refY="3.5" orient="auto" viewBox="0 0 7 7">
+<path d="M0 0L7 3.5 0 7 1.6 3.5Z" fill="#ffffff"/>
+</marker>
+<pattern id="ct4h" width="6" height="6" patternUnits="userSpaceOnUse">
+<path d="M0 6L6 0" stroke="#afc4e4" stroke-width="1.4"/>
+</pattern>
+</defs>
+<linearGradient id="ct4pulse0">
+<stop offset="0" stop-color="#161616" stop-opacity="0"/>
+<stop offset="0.32" stop-color="#161616" stop-opacity="0.13"/>
+<stop offset="0.66" stop-color="#161616" stop-opacity="0.52"/>
+<stop offset="0.91" stop-color="#161616" stop-opacity="1"/>
+<stop offset="0.97" stop-color="#161616" stop-opacity="1"/>
+<stop offset="1" stop-color="#161616" stop-opacity="0"/>
+</linearGradient>
+<linearGradient id="ct4pulse2">
+<stop offset="0" stop-color="#174798" stop-opacity="0"/>
+<stop offset="0.32" stop-color="#174798" stop-opacity="0.13"/>
+<stop offset="0.66" stop-color="#174798" stop-opacity="0.52"/>
+<stop offset="0.91" stop-color="#174798" stop-opacity="1"/>
+<stop offset="0.97" stop-color="#174798" stop-opacity="1"/>
+<stop offset="1" stop-color="#174798" stop-opacity="0"/>
+</linearGradient>
+<linearGradient id="ct4pulse4">
+<stop offset="0" stop-color="#a33421" stop-opacity="0"/>
+<stop offset="0.32" stop-color="#a33421" stop-opacity="0.13"/>
+<stop offset="0.66" stop-color="#a33421" stop-opacity="0.52"/>
+<stop offset="0.91" stop-color="#a33421" stop-opacity="1"/>
+<stop offset="0.97" stop-color="#a33421" stop-opacity="1"/>
+<stop offset="1" stop-color="#a33421" stop-opacity="0"/>
+</linearGradient>
+<style>
+ text{font-family:"Apple SD Gothic Neo","Noto Sans CJK KR","Malgun Gothic",sans-serif;letter-spacing:-.018em}
+ .roman,.italic{font-family:"Times New Roman",Times,"AppleMyungjo",serif;letter-spacing:0}
+ .italic{font-style:italic}.mono{font-family:Menlo,Consolas,monospace;letter-spacing:-.02em}
+ .pulse{pointer-events:none}
+ .front{animation:signalPulse linear infinite}
+ @keyframes signalPulse{to{transform:translateX(var(--travel))}}
+ @media print,(prefers-reduced-motion:reduce){.pulse{display:none}}
+ </style>
+<rect x="0" y="0" width="1240" height="750" rx="0" stroke="none" stroke-width="1" fill="#ffffff" />
+<text x="12" y="30" fill="#414b54" font-size="24" font-weight="650" text-anchor="start" class="italic" >(a)</text>
+<text x="55" y="30" fill="#161616" font-size="22" font-weight="660" text-anchor="start" class="" >말소리 감지  /  음성 입력</text>
+<path d="M12 43L399 43" fill="none" stroke="#414b54" stroke-width="1.25"  />
+<text x="424" y="30" fill="#174798" font-size="24" font-weight="650" text-anchor="start" class="italic" >(b)</text>
+<text x="467" y="30" fill="#161616" font-size="22" font-weight="660" text-anchor="start" class="" >영어 인식  /  원문</text>
+<path d="M424 43L811 43" fill="none" stroke="#174798" stroke-width="1.25"  />
+<text x="836" y="30" fill="#a33421" font-size="24" font-weight="650" text-anchor="start" class="italic" >(c)</text>
+<text x="879" y="30" fill="#161616" font-size="22" font-weight="660" text-anchor="start" class="" >번역 검토  /  자막</text>
+<path d="M836 43L1223 43" fill="none" stroke="#a33421" stroke-width="1.25"  />
+<rect x="14" y="80" width="149" height="56" rx="0" stroke="#414b54" stroke-width="1" fill="#eaedef" />
+<text x="27" y="115" fill="#414b54" font-size="19" font-weight="650" text-anchor="start" class="" >시스템</text>
+<path d="M85.52 108L157.04 108" fill="none" stroke="#414b54" stroke-width="0.65"  />
+<path d="M85.52 108.00V108.00M85.93 108.00V108.00M86.34 108.00V108.00M86.75 108.00V108.00M87.15 108.00V108.00M87.56 108.00V108.00M87.97 108.00V108.00M88.38 108.00V108.00M88.79 108.00V108.00M89.20 108.00V108.00M89.61 108.00V108.00M90.02 108.00V108.00M90.42 108.00V108.00M90.83 108.00V108.00M91.24 108.00V108.00M91.65 108.00V108.00M92.06 108.00V108.00M92.47 108.00V108.00M92.88 108.00V108.00M93.29 108.00V108.00M93.69 107.60V108.32M94.10 106.91V108.81M94.51 102.52V110.74M94.92 93.54V115.25M95.33 91.82V115.94M95.74 91.52V116.01M96.15 91.82V114.99M96.55 97.16V113.73M96.96 101.67V111.52M97.37 104.66V110.13M97.78 106.19V109.20M98.19 106.64V108.74M98.60 107.36V108.53M99.01 107.59V108.26M99.42 105.02V110.89M99.82 102.93V112.35M100.23 103.91V112.02M100.64 101.55V112.74M101.05 103.98V112.82M101.46 103.95V112.05M101.87 104.41V111.40M102.28 104.51V110.72M102.68 102.42V112.28M103.09 93.80V114.76M103.50 90.92V114.74M103.91 90.40V114.19M104.32 89.04V114.20M104.73 88.45V115.09M105.14 88.61V115.22M105.55 91.14V114.50M105.95 92.57V114.97M106.36 93.06V115.11M106.77 93.13V115.12M107.18 93.14V114.73M107.59 92.37V114.91M108.00 91.03V115.14M108.41 90.93V115.81M108.82 91.13V115.95M109.22 93.10V115.27M109.63 97.58V116.26M110.04 96.64V117.41M110.45 96.75V117.72M110.86 97.12V118.15M111.27 97.16V118.28M111.68 97.22V118.13M112.08 97.35V117.57M112.49 97.63V117.11M112.90 97.57V115.49M113.31 96.88V114.08M113.72 96.34V114.22M114.13 95.82V114.42M114.54 96.40V113.88M114.95 93.29V114.52M115.35 92.19V115.30M115.76 92.06V115.84M116.17 92.54V115.14M116.58 94.28V117.12M116.99 92.63V116.83M117.40 92.85V117.22M117.81 92.21V117.77M118.21 92.51V117.69M118.62 92.40V117.01M119.03 93.01V116.90M119.44 94.33V116.89M119.85 97.04V113.44M120.26 102.63V111.96M120.67 104.42V111.29M121.08 105.69V110.09M121.48 105.77V109.97M121.89 105.28V110.93M122.30 105.69V110.79M122.71 104.96V111.04M123.12 105.21V109.76M123.53 105.33V110.75M123.94 105.32V110.43M124.35 105.52V110.53M124.75 106.41V109.84M125.16 107.24V109.14M125.57 107.74V108.34M125.98 107.66V108.27M126.39 107.40V108.81M126.80 106.89V109.04M127.21 106.52V109.29M127.61 104.29V110.10M128.02 96.95V114.41M128.43 92.66V115.22M128.84 90.99V114.24M129.25 90.84V114.38M129.66 92.78V114.70M130.07 97.53V113.92M130.48 94.63V114.65M130.88 94.40V115.28M131.29 94.11V115.68M131.70 94.60V115.26M132.11 99.39V114.67M132.52 101.34V112.19M132.93 104.61V110.68M133.34 106.66V109.08M133.74 107.10V108.65M134.15 106.41V108.81M134.56 106.95V109.13M134.97 106.91V108.84M135.38 106.83V109.26M135.79 107.09V109.07M136.20 106.74V109.32M136.61 105.83V109.18M137.01 103.65V112.10M137.42 97.03V114.76M137.83 91.65V114.46M138.24 89.16V115.35M138.65 87.90V114.57M139.06 87.35V115.16M139.47 87.72V116.81M139.88 88.69V116.02M140.28 90.22V115.57M140.69 90.93V116.24M141.10 90.79V115.39M141.51 90.79V114.35M141.92 91.33V113.04M142.33 91.37V113.76M142.74 92.72V113.70M143.14 95.89V114.02M143.55 100.85V113.79M143.96 104.73V110.54M144.37 106.37V109.58M144.78 107.06V108.91M145.19 106.89V108.67M145.60 107.70V108.52M146.01 107.84V108.24M146.41 107.72V108.31M146.82 107.60V108.41M147.23 107.50V108.47M147.64 107.18V108.83M148.05 107.02V109.45M148.46 104.90V112.59M148.87 95.57V114.95M149.27 89.84V114.27M149.68 88.59V114.15M150.09 88.63V114.20M150.50 88.03V114.23M150.91 87.23V114.27M151.32 87.00V114.41M151.73 87.83V114.15M152.14 88.51V114.07M152.54 89.38V114.81M152.95 90.36V115.91M153.36 90.78V115.75M153.77 90.42V115.81M154.18 90.75V116.27M154.59 90.71V116.60M155.00 92.20V116.66M155.41 93.91V115.87M155.81 97.33V114.39M156.22 95.61V115.62M156.63 95.82V116.55" fill="none" stroke="#414b54" stroke-width="0.3514697142857143"  />
+<path d="M163 108L207 108" fill="none" stroke="#414b54" stroke-width="1.65" marker-end="url(#ct4a3)" />
+<g class="pulse" aria-hidden="true" transform="translate(163.0 108.0) rotate(0.0)">
+<svg x="0" y="-2" width="35.000" height="4" overflow="hidden">
+<rect class="front" x="-22.750" width="22.750" height="4" fill="url(#ct4pulse0)" style="--travel:72.030px;animation-duration:1.7150s;animation-delay:-0.5230s"/>
+</svg>
+</g>
+<rect x="207" y="80" width="173" height="56" rx="3" stroke="#525252" stroke-width="1.45" fill="#ffffff" />
+<text x="293.5" y="104.0" fill="#161616" font-size="18" font-weight="640" text-anchor="middle" class="" >음량 변화 확인</text>
+<text x="293.5" y="128.0" fill="#161616" font-size="16" font-weight="450" text-anchor="middle" class="" >감지 전 최대 160 ms</text>
+<path d="M380 108H403V158H439" fill="none" stroke="#414b54" stroke-width="1.5" marker-end="url(#ct4a3)" />
+<g class="pulse" aria-hidden="true" transform="translate(380.0 108.0) rotate(0.0)">
+<svg x="0" y="-2" width="23.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse0)" style="--travel:205.800px;animation-duration:1.7150s;animation-delay:-1.0825s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(403.0 108.0) rotate(90.0)">
+<svg x="0" y="-2" width="50.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse0)" style="--travel:205.800px;animation-duration:1.7150s;animation-delay:-1.2742s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(403.0 158.0) rotate(0.0)">
+<svg x="0" y="-2" width="27.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse0)" style="--travel:205.800px;animation-duration:1.7150s;animation-delay:-1.6908s"/>
+</svg>
+</g>
+<rect x="14" y="181" width="149" height="56" rx="0" stroke="#414b54" stroke-width="1" fill="#eaedef" />
+<text x="27" y="216" fill="#414b54" font-size="19" font-weight="650" text-anchor="start" class="" >마이크</text>
+<path d="M85.52 209L157.04 209" fill="none" stroke="#414b54" stroke-width="0.65"  />
+<path d="M85.52 209.00V209.00M85.93 208.97V209.02M86.34 204.84V213.25M86.75 203.55V215.60M87.15 198.16V217.11M87.56 195.18V219.44M87.97 194.97V219.84M88.38 195.29V220.21M88.79 195.42V220.30M89.20 194.99V219.61M89.61 195.16V218.34M90.02 195.35V216.84M90.42 195.41V216.72M90.83 195.53V216.68M91.24 195.82V216.41M91.65 196.52V216.52M92.06 197.02V217.32M92.47 195.94V217.76M92.88 195.87V217.86M93.29 195.42V217.87M93.69 195.17V218.01M94.10 195.22V217.90M94.51 194.60V216.69M94.92 193.02V217.03M95.33 191.77V216.69M95.74 189.66V217.34M96.15 188.59V219.09M96.55 189.95V219.51M96.96 189.77V219.90M97.37 190.12V219.56M97.78 189.67V219.62M98.19 189.47V218.89M98.60 188.77V217.83M99.01 189.52V216.66M99.42 195.60V215.62M99.82 199.86V215.36M100.23 204.73V212.41M100.64 206.92V211.10M101.05 208.00V210.04M101.46 208.44V209.56M101.87 208.67V209.34M102.28 208.94V209.06M102.68 208.98V209.03M103.09 208.99V209.01M103.50 208.67V209.25M103.91 207.50V210.78M104.32 207.42V210.66M104.73 207.40V210.33M105.14 207.83V210.63M105.55 208.07V210.08M105.95 206.02V211.69M106.36 200.85V215.37M106.77 196.40V216.44M107.18 192.32V216.16M107.59 189.96V216.05M108.00 188.77V215.94M108.41 188.80V216.21M108.82 188.99V217.12M109.22 188.88V217.04M109.63 188.78V216.85M110.04 188.00V215.46M110.45 188.73V216.53M110.86 189.15V216.09M111.27 189.16V216.23M111.68 189.69V215.49M112.08 193.65V215.09M112.49 196.26V215.14M112.90 197.05V215.73M113.31 197.90V215.53M113.72 201.52V214.51M114.13 203.69V213.64M114.54 204.04V214.61M114.95 203.97V214.15M115.35 206.57V211.61M115.76 207.20V210.91M116.17 207.53V210.65M116.58 208.19V209.96M116.99 208.69V209.33M117.40 208.88V209.17M117.81 208.93V209.06M118.21 208.84V209.33M118.62 208.21V209.58M119.03 208.12V209.95M119.44 199.03V213.41M119.85 194.07V215.29M120.26 190.49V215.34M120.67 190.77V216.18M121.08 191.53V215.63M121.48 195.77V213.99M121.89 201.62V213.20M122.30 204.21V212.69M122.71 204.77V211.82M123.12 206.25V211.39M123.53 207.29V210.01M123.94 207.96V209.66M124.35 203.88V212.18M124.75 201.67V213.87M125.16 198.18V214.45M125.57 193.51V216.11M125.98 194.18V216.74M126.39 191.11V217.73M126.80 188.58V217.25M127.21 188.49V216.42M127.61 188.59V215.97M128.02 188.09V216.27M128.43 188.54V215.90M128.84 189.25V216.09M129.25 190.60V216.39M129.66 191.47V217.69M130.07 191.27V217.08M130.48 191.39V216.51M130.88 191.66V216.19M131.29 192.40V216.26M131.70 192.24V215.97M132.11 191.96V215.84M132.52 190.72V216.12M132.93 192.01V216.61M133.34 192.66V216.22M133.74 190.74V215.88M134.15 190.83V215.64M134.56 191.64V215.77M134.97 193.53V215.99M135.38 196.41V216.35M135.79 196.56V216.93M136.20 196.49V216.88M136.61 202.04V215.81M137.01 205.52V211.85M137.42 207.69V210.64M137.83 204.63V211.84M138.24 205.64V212.87M138.65 203.19V215.65M139.06 204.71V213.78M139.47 204.71V212.40M139.88 200.10V216.13M140.28 193.96V216.26M140.69 192.16V215.44M141.10 191.52V215.27M141.51 191.75V216.08M141.92 193.78V215.77M142.33 192.01V216.05M142.74 190.74V215.03M143.14 191.35V215.12M143.55 195.63V214.71M143.96 200.25V213.95M144.37 203.76V212.91M144.78 204.80V212.12M145.19 205.70V211.64M145.60 206.45V210.74M146.01 204.88V210.73M146.41 204.16V212.87M146.82 194.81V215.49M147.23 192.29V216.39M147.64 190.91V216.11M148.05 192.48V215.66M148.46 195.33V214.15M148.87 200.01V213.60M149.27 201.61V213.70M149.68 204.52V213.74M150.09 204.40V212.27M150.50 205.36V211.32M150.91 206.90V211.14M151.32 207.23V210.92M151.73 206.24V211.54M152.14 206.56V211.41M152.54 207.14V210.86M152.95 207.35V210.60M153.36 207.03V210.55M153.77 205.35V211.40M154.18 200.57V214.31M154.59 194.80V216.05M155.00 191.16V216.13M155.41 190.67V217.12M155.81 192.48V218.51M156.22 194.45V216.30M156.63 196.68V214.01" fill="none" stroke="#414b54" stroke-width="0.3514697142857143"  />
+<path d="M163 209L207 209" fill="none" stroke="#414b54" stroke-width="1.65" marker-end="url(#ct4a3)" />
+<g class="pulse" aria-hidden="true" transform="translate(163.0 209.0) rotate(0.0)">
+<svg x="0" y="-2" width="35.000" height="4" overflow="hidden">
+<rect class="front" x="-22.750" width="22.750" height="4" fill="url(#ct4pulse0)" style="--travel:72.030px;animation-duration:1.7150s;animation-delay:-0.4865s"/>
+</svg>
+</g>
+<rect x="207" y="181" width="173" height="56" rx="3" stroke="#174798" stroke-width="1.45" fill="#edf3fc" />
+<text x="293.5" y="205.0" fill="#161616" font-size="18" font-weight="640" text-anchor="middle" class="" >Silero VAD</text>
+<text x="293.5" y="229.0" fill="#161616" font-size="16" font-weight="450" text-anchor="middle" class="" >감지 전 최대 320 ms</text>
+<path d="M380 209H403V158H439" fill="none" stroke="#414b54" stroke-width="1.5" marker-end="url(#ct4a3)" />
+<g class="pulse" aria-hidden="true" transform="translate(380.0 209.0) rotate(0.0)">
+<svg x="0" y="-2" width="23.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse0)" style="--travel:207.208px;animation-duration:1.7096s;animation-delay:-1.0427s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(403.0 209.0) rotate(-90.0)">
+<svg x="0" y="-2" width="51.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse0)" style="--travel:207.208px;animation-duration:1.7096s;animation-delay:-1.2325s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(403.0 158.0) rotate(0.0)">
+<svg x="0" y="-2" width="27.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse0)" style="--travel:207.208px;animation-duration:1.7096s;animation-delay:-1.6533s"/>
+</svg>
+</g>
+<rect x="445" y="123" width="7" height="70" rx="0" stroke="#414b54" stroke-width="1" fill="#eaedef" />
+<rect x="455" y="123" width="7" height="70" rx="0" stroke="#414b54" stroke-width="1" fill="#eaedef" />
+<rect x="465" y="123" width="7" height="70" rx="0" stroke="#414b54" stroke-width="1" fill="#eaedef" />
+<rect x="475" y="123" width="7" height="70" rx="0" stroke="#414b54" stroke-width="1" fill="#eaedef" />
+<rect x="485" y="123" width="7" height="70" rx="0" stroke="#414b54" stroke-width="1" fill="#eaedef" />
+<rect x="495" y="123" width="7" height="70" rx="0" stroke="#414b54" stroke-width="1" fill="#eaedef" />
+<text x="473" y="100" fill="#414b54" font-size="18" font-weight="600" text-anchor="middle" class="roman" >0.5 s</text>
+<path d="M505 158L535 158" fill="none" stroke="#161616" stroke-width="1.65" marker-end="url(#ct4a0)" />
+<g class="pulse" aria-hidden="true" transform="translate(505.0 158.0) rotate(0.0)">
+<svg x="0" y="-2" width="21.000" height="4" overflow="hidden">
+<rect class="front" x="-13.650" width="13.650" height="4" fill="url(#ct4pulse2)" style="--travel:84.570px;animation-duration:2.1685s;animation-delay:-0.2526s"/>
+</svg>
+</g>
+<rect x="542" y="115" width="234" height="76" rx="0" stroke="#174798" stroke-width="1" fill="#edf3fc" />
+<rect x="538" y="118" width="234" height="76" rx="0" stroke="#174798" stroke-width="1" fill="#ffffff" />
+<rect x="535" y="121" width="234" height="76" rx="0" stroke="#174798" stroke-width="1.45" fill="#edf3fc" />
+<text x="652.0" y="155.0" fill="#174798" font-size="20" font-weight="640" text-anchor="middle" class="" >Qwen3-ASR</text>
+<text x="652.0" y="179.0" fill="#174798" font-size="16" font-weight="450" text-anchor="middle" class="" >0.6B / 1.7B  ·  8 bit</text>
+<rect x="535" y="121" width="6" height="76" rx="0" stroke="none" stroke-width="1" fill="#174798" />
+<text x="652" y="77" fill="#174798" font-size="17" font-weight="550" text-anchor="middle" class="" >등록한 영어 용어 (선택)</text>
+<path d="M652 85L652 115" fill="none" stroke="#174798" stroke-width="1.65" marker-end="url(#ct4a2)" stroke-dasharray="4 4"/>
+<g class="pulse" aria-hidden="true" transform="translate(652.0 85.0) rotate(90.0)">
+<svg x="0" y="-2" width="21.000" height="4" overflow="hidden">
+<rect class="front" x="-13.650" width="13.650" height="4" fill="url(#ct4pulse2)" style="--travel:84.570px;animation-duration:2.1685s;animation-delay:-1.9838s"/>
+</svg>
+</g>
+<path d="M651 197L651 235" fill="none" stroke="#161616" stroke-width="1.65" marker-end="url(#ct4a0)" />
+<g class="pulse" aria-hidden="true" transform="translate(651.0 197.0) rotate(90.0)">
+<svg x="0" y="-2" width="29.000" height="4" overflow="hidden">
+<rect class="front" x="-18.850" width="18.850" height="4" fill="url(#ct4pulse2)" style="--travel:97.770px;animation-duration:2.5069s;animation-delay:-0.9702s"/>
+</svg>
+</g>
+<rect x="535" y="235" width="234" height="60" rx="3" stroke="#525252" stroke-width="1.45" fill="#ffffff" />
+<text x="652.0" y="261.0" fill="#161616" font-size="18" font-weight="640" text-anchor="middle" class="" >시스템 소리의 잡음 확인</text>
+<text x="652.0" y="285.0" fill="#161616" font-size="16" font-weight="450" text-anchor="middle" class="" >문장 연결 · 번역 요청</text>
+<path d="M769 262H808V112H855" fill="none" stroke="#161616" stroke-width="1.65" marker-end="url(#ct4a0)" />
+<g class="pulse" aria-hidden="true" transform="translate(769.0 262.0) rotate(0.0)">
+<svg x="0" y="-2" width="39.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse2)" style="--travel:460.960px;animation-duration:3.4921s;animation-delay:-2.4907s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(808.0 262.0) rotate(-90.0)">
+<svg x="0" y="-2" width="150.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse2)" style="--travel:460.960px;animation-duration:3.4921s;animation-delay:-2.7861s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(808.0 112.0) rotate(0.0)">
+<svg x="0" y="-2" width="38.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse2)" style="--travel:460.960px;animation-duration:3.4921s;animation-delay:-0.4304s"/>
+</svg>
+</g>
+<rect x="862" y="74" width="202" height="64" rx="0" stroke="#174798" stroke-width="1" fill="#edf3fc" />
+<rect x="858" y="77" width="202" height="64" rx="0" stroke="#174798" stroke-width="1" fill="#ffffff" />
+<rect x="855" y="80" width="202" height="64" rx="0" stroke="#174798" stroke-width="1.45" fill="#edf3fc" />
+<text x="956.0" y="108.0" fill="#174798" font-size="20" font-weight="640" text-anchor="middle" class="" >Hy-MT3</text>
+<text x="956.0" y="132.0" fill="#174798" font-size="16" font-weight="450" text-anchor="middle" class="" >1.8B / 7B · Q4 / Q8</text>
+<rect x="855" y="80" width="6" height="64" rx="0" stroke="none" stroke-width="1" fill="#174798" />
+<rect x="855" y="205" width="202" height="59" rx="3" stroke="#525252" stroke-width="1.45" fill="#ffffff" />
+<text x="956.0" y="240.62" fill="#161616" font-size="18" font-weight="640" text-anchor="middle" class="" >원문과 번역 대조</text>
+<path d="M956 144L956 205" fill="none" stroke="#161616" stroke-width="1.65" marker-end="url(#ct4a0)" />
+<g class="pulse" aria-hidden="true" transform="translate(956.0 144.0) rotate(90.0)">
+<svg x="0" y="-2" width="52.000" height="4" overflow="hidden">
+<rect class="front" x="-33.800" width="33.800" height="4" fill="url(#ct4pulse2)" style="--travel:165.672px;animation-duration:2.6550s;animation-delay:-2.2245s"/>
+</svg>
+</g>
+<path d="M855 235H835V112H855" fill="none" stroke="#a33421" stroke-width="1.4" marker-end="url(#ct4a4)" stroke-dasharray="5 4"/>
+<g class="pulse" aria-hidden="true" transform="translate(855.0 235.0) rotate(180.0)">
+<svg x="0" y="-2" width="20.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse4)" style="--travel:700.800px;animation-duration:5.3091s;animation-delay:-1.6457s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(835.0 235.0) rotate(-90.0)">
+<svg x="0" y="-2" width="123.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse4)" style="--travel:700.800px;animation-duration:5.3091s;animation-delay:-1.7972s"/>
+</svg>
+</g>
+<g class="pulse" aria-hidden="true" transform="translate(835.0 112.0) rotate(0.0)">
+<svg x="0" y="-2" width="11.000" height="4" overflow="hidden">
+<rect class="front" x="-65.000" width="65.000" height="4" fill="url(#ct4pulse4)" style="--travel:700.800px;animation-duration:5.3091s;animation-delay:-2.7290s"/>
+</svg>
+</g>
+<text x="866" y="180" fill="#a33421" font-size="16" font-weight="520" text-anchor="start" class="" >최대 1회</text>
+<path d="M1057 234L1100 234" fill="none" stroke="#161616" stroke-width="1.65" marker-end="url(#ct4a0)" />
+<g class="pulse" aria-hidden="true" transform="translate(1057.0 234.0) rotate(0.0)">
+<svg x="0" y="-2" width="34.000" height="4" overflow="hidden">
+<rect class="front" x="-22.100" width="22.100" height="4" fill="url(#ct4pulse2)" style="--travel:108.324px;animation-duration:2.6550s;animation-delay:-0.2877s"/>
+</svg>
+</g>
+<rect x="1100" y="205" width="124" height="59" rx="3" stroke="#525252" stroke-width="1.45" fill="#f4f4f4" />
+<text x="1162.0" y="240.28" fill="#161616" font-size="17" font-weight="640" text-anchor="middle" class="" >자막 표시</text>
+<rect x="1100" y="80" width="124" height="64" rx="3" stroke="#414b54" stroke-width="1.45" fill="#eaedef" />
+<text x="1162.0" y="108.0" fill="#414b54" font-size="18" font-weight="640" text-anchor="middle" class="" >앞 문장 선택</text>
+<text x="1162.0" y="132.0" fill="#414b54" font-size="16" font-weight="450" text-anchor="middle" class="" >최대 2문장 참고</text>
+<path d="M1100 112L1064 112" fill="none" stroke="#414b54" stroke-width="1.65" marker-end="url(#ct4a3)" />
+<g class="pulse" aria-hidden="true" transform="translate(1100.0 112.0) rotate(180.0)">
+<svg x="0" y="-2" width="27.000" height="4" overflow="hidden">
+<rect class="front" x="-17.550" width="17.550" height="4" fill="url(#ct4pulse0)" style="--travel:57.810px;animation-duration:1.4823s;animation-delay:-0.9941s"/>
+</svg>
+</g>
+<text x="15" y="279" fill="#414b54" font-size="16" font-weight="520" text-anchor="start" class="" >각 입력에서 80 ms마다 말소리 확인</text>
+<path d="M51 307v10h308v-10M205 317v32" fill="none" stroke="#525252" stroke-width="1"  stroke-dasharray="4 3"/>
+<circle cx="205" cy="355" r="14" fill="#174798" stroke="none" stroke-width="1"/>
+<text x="205" y="360.5" fill="#ffffff" font-size="16" font-weight="650" text-anchor="middle" class="roman" >d</text>
+<text x="205" y="402" fill="#161616" font-size="21" font-weight="660" text-anchor="middle" class="" >클릭음과 말소리 구별</text>
+<path d="M463 307v10h308v-10M617 317v32" fill="none" stroke="#525252" stroke-width="1"  stroke-dasharray="4 3"/>
+<circle cx="617" cy="355" r="14" fill="#174798" stroke="none" stroke-width="1"/>
+<text x="617" y="360.5" fill="#ffffff" font-size="16" font-weight="650" text-anchor="middle" class="roman" >e</text>
+<text x="617" y="402" fill="#161616" font-size="21" font-weight="660" text-anchor="middle" class="" >시간에 따른 영어 인식 변화</text>
+<path d="M875 307v10h308v-10M1029 317v32" fill="none" stroke="#525252" stroke-width="1"  stroke-dasharray="4 3"/>
+<circle cx="1029" cy="355" r="14" fill="#174798" stroke="none" stroke-width="1"/>
+<text x="1029" y="360.5" fill="#ffffff" font-size="16" font-weight="650" text-anchor="middle" class="roman" >f</text>
+<text x="1029" y="402" fill="#161616" font-size="21" font-weight="660" text-anchor="middle" class="" >숫자·단위·부정 표현 확인</text>
+<path d="M411 385L411 735" fill="none" stroke="#a8a8a8" stroke-width="1"  />
+<path d="M823 385L823 735" fill="none" stroke="#a8a8a8" stroke-width="1"  />
+<g transform="translate(1 441) scale(0.67)">
+<g transform="translate(0 0) scale(1)">
+<rect x="153.6" y="34" width="121.6" height="86" rx="0" stroke="none" stroke-width="1" fill="#fceee8" />
+<rect x="275.2" y="34" width="243.2" height="86" rx="0" stroke="none" stroke-width="1" fill="#eaedef" />
+<path d="M32 76L564 76" fill="none" stroke="#a8a8a8" stroke-width="1"  />
+<path d="M108.0 56.8V76.0M222.0 75.9V76.2M222.9 75.9V76.2M223.9 74.9V76.3M224.8 75.4V78.1M225.8 67.6V79.5M226.8 69.4V87.3M227.7 44.0V85.1M228.6 65.9V90.1M229.6 41.3V85.4M230.5 66.5V90.3M231.5 39.1V85.9M232.4 66.9V89.6M233.4 37.6V86.5M234.3 61.9V89.7M235.3 38.9V86.2M236.2 43.2V89.0M237.2 40.8V86.0M238.1 38.6V88.8M239.1 52.5V85.7M240.0 38.6V88.1M241.0 69.7V87.4M241.9 39.0V85.6M242.9 76.0V87.4M243.8 38.8V86.6M244.8 76.0V87.7M245.8 38.0V86.4M246.7 71.3V85.5M247.6 38.2V87.4M248.6 71.5V85.0M249.5 38.9V88.2M250.5 73.9V87.5M251.4 39.5V85.7M252.4 76.0V89.1M253.3 41.4V86.2M254.3 74.3V89.2M255.2 43.5V86.0M256.2 58.2V88.1M257.1 56.6V84.3M258.1 49.9V83.3M259.0 76.0V83.4M260.0 63.4V77.9M260.9 76.0V81.5M261.9 69.4V80.0M262.9 71.2V79.5M263.8 72.9V79.3M264.8 72.0V78.1M265.7 76.0V78.5M266.6 73.1V76.7M267.6 74.7V77.7M268.5 74.0V77.2M269.5 73.8V77.1M270.4 76.0V77.2M271.4 74.5V76.3M272.4 75.5V76.9M273.3 75.1V76.6M274.2 75.0V76.5M275.2 76.0V76.6M276.1 75.3V76.2M277.1 75.6V76.4M278.0 75.6V76.4M279.0 75.5V76.1M279.9 76.0V76.3M280.9 75.8V76.2M281.9 75.9V76.0M282.8 75.8V76.1M283.8 75.5V76.6M284.7 75.0V78.4M285.6 73.6V79.5M286.6 72.5V79.7M287.5 72.4V78.4M288.5 72.5V78.6M289.4 71.1V80.1M290.4 73.8V80.3M291.3 72.4V78.7M292.3 71.8V79.3M293.2 70.7V81.3M294.2 72.1V79.7M295.1 71.4V79.5M296.1 72.9V79.7M297.1 71.7V79.4M298.0 72.5V79.0M298.9 71.4V79.7M299.9 73.4V78.5M300.8 73.5V79.3M301.8 72.6V79.6M302.8 72.1V80.3M303.7 72.4V79.7M304.6 73.4V79.4M305.6 73.6V79.0M306.6 71.9V80.2M307.5 73.8V79.2M308.4 70.0V79.4M309.4 72.0V80.4M310.3 70.6V80.7M311.3 68.2V82.5M312.2 65.0V86.9M313.2 63.6V84.0M314.1 63.4V88.7M315.1 60.3V86.0M316.1 57.9V89.9M317.0 58.3V86.4M317.9 55.8V89.7M318.9 55.0V88.5M319.8 65.5V88.4M320.8 47.6V89.7M321.8 76.0V90.9M322.7 45.4V85.9M323.6 76.0V91.1M324.6 45.2V86.5M325.6 62.9V92.2M326.5 45.4V86.7M327.4 62.4V92.7M328.4 44.9V86.7M329.3 49.5V92.8M330.3 75.6V85.6M331.2 43.9V87.5M332.2 75.8V92.7M333.1 44.0V87.6M334.1 61.3V91.3M335.1 48.6V85.5M336.0 44.2V91.5M336.9 74.4V85.9M337.9 45.6V87.2M338.8 62.5V92.2M339.8 45.7V83.9M340.8 61.3V92.3M341.7 74.9V85.4M342.6 45.1V87.2M343.6 74.1V91.3M344.6 45.4V83.4M345.5 61.7V91.4M346.4 74.9V85.2M347.4 45.8V86.5M348.3 75.1V92.0M349.3 46.9V82.7M350.2 62.2V92.2M351.2 74.4V85.6M352.1 45.9V86.4M353.1 68.1V91.9M354.1 45.6V82.2M355.0 53.6V91.9M355.9 74.4V85.1M356.9 47.1V84.7M357.8 62.3V92.5M358.8 74.7V85.0M359.8 45.6V85.7M360.7 74.6V91.8M361.6 45.2V82.6M362.6 46.9V91.3M363.6 74.4V84.7M364.5 46.1V83.0M365.4 64.0V91.3M366.4 74.8V84.2M367.3 45.4V85.4M368.3 64.5V90.4M369.2 75.1V84.3M370.2 45.9V82.4M371.1 66.6V90.5M372.1 76.0V83.6M373.1 45.6V80.7M374.0 57.5V89.8M374.9 76.0V85.0M375.9 75.4V79.8M376.8 48.4V78.0M377.8 76.0V90.2M378.8 75.7V78.9M379.7 51.1V79.5M380.6 70.0V90.1M381.6 76.0V81.5M382.6 53.4V79.8M383.5 52.5V87.5M384.4 76.0V89.5M385.4 76.0V77.7M386.3 54.9V79.9M387.3 72.5V88.1M388.2 76.0V79.9M389.2 62.9V79.2M390.1 55.5V81.8M391.1 76.0V87.6M392.1 76.0V78.3M393.0 58.3V79.1M393.9 67.5V85.1M394.9 76.0V84.1M395.8 76.0V78.0M396.8 61.0V78.8M397.8 75.8V83.4M398.7 76.0V79.2M399.6 75.6V78.7M400.6 61.5V77.4M401.5 76.0V81.4M402.5 76.0V78.8M403.4 70.2V79.5M404.4 62.6V77.4M405.3 76.0V81.5M406.3 76.0V79.1M407.2 66.7V79.3M408.2 64.1V78.1M409.1 76.0V80.1M410.1 76.0V78.8M411.0 68.0V77.3M412.0 68.8V78.2M412.9 76.0V78.7M413.9 76.0V78.1M414.8 70.7V76.6M415.8 75.3V78.1M416.8 76.0V77.6M417.7 72.8V76.5M418.6 72.2V77.2M419.6 76.0V77.7M420.5 75.7V77.1M421.5 73.2V76.2M422.4 75.3V77.3M423.4 76.0V77.1M424.3 74.2V76.3M425.3 74.1V76.6M426.2 76.0V76.9M427.2 75.8V76.4M428.1 75.2V76.0M429.1 76.0V76.3M430.0 76.0V76.1M431.0 76.0V76.0M431.9 76.0V76.0M432.9 76.0V76.0M433.8 76.0V76.0M434.8 76.0V76.0M435.8 76.0V76.0M436.7 76.0V76.0M437.6 76.0V76.0M438.6 76.0V76.0M439.5 76.0V76.0M440.5 76.0V76.0M441.4 76.0V76.0M442.4 76.0V76.0M443.3 76.0V76.0M444.3 76.0V76.0M445.2 76.0V76.0M446.2 76.0V76.0M447.1 76.0V76.0M448.1 76.0V76.0M449.0 76.0V76.0M450.0 76.0V76.0M450.9 76.0V76.0M451.9 76.0V76.0M452.8 76.0V76.0M453.8 76.0V76.0M454.8 76.0V76.0M455.7 76.0V76.0M456.6 76.0V76.0M457.6 76.0V76.0M458.5 76.0V76.0M459.5 76.0V76.0M460.4 76.0V76.0M461.4 76.0V76.0M462.3 76.0V76.0M463.3 76.0V76.0M464.2 76.0V76.0M465.2 76.0V76.0M466.1 76.0V76.0M467.1 76.0V76.0M468.0 76.0V76.0M469.0 76.0V76.0M469.9 76.0V76.0M470.9 76.0V76.0M471.8 76.0V76.0M472.8 76.0V76.0M473.8 76.0V76.0M474.7 76.0V76.0M475.6 76.0V76.0M476.6 76.0V76.0M477.5 76.0V76.0M478.5 76.0V76.0M479.4 76.0V76.0M480.4 76.0V76.0M481.3 76.0V76.0M482.3 76.0V76.0M483.2 76.0V76.0M484.2 76.0V76.0M485.1 76.0V76.0M486.1 76.0V76.0M487.0 76.0V76.0M488.0 76.0V76.0M488.9 76.0V76.0M489.9 76.0V76.0M490.8 76.0V76.0M491.8 76.0V76.0M492.8 76.0V76.0M493.7 76.0V76.0M494.6 76.0V76.0M495.6 76.0V76.0M496.5 76.0V76.0M497.5 76.0V76.0M498.4 76.0V76.0M499.4 76.0V76.0M500.3 76.0V76.0M501.3 76.0V76.0M502.2 76.0V76.0M503.2 76.0V76.0M504.1 76.0V76.0" fill="none" stroke="#414b54" stroke-width="1.2"  />
+<text x="108" y="22" fill="#525252" font-size="17" font-weight="600" text-anchor="middle" class="" >클릭</text>
+<text x="214" y="22" fill="#a33421" font-size="17" font-weight="600" text-anchor="middle" class="" >앞 320 ms</text>
+<text x="397" y="22" fill="#414b54" font-size="17" font-weight="600" text-anchor="middle" class="" >말소리 판정</text>
+<path d="M108 27L108 43" fill="none" stroke="#525252" stroke-width="1"  />
+<text x="32" y="145" fill="#525252" font-size="17" font-weight="450" text-anchor="middle" class="roman" >0</text>
+<path d="M154 33L154 126" fill="none" stroke="#525252" stroke-width="0.95"  stroke-dasharray="3 3"/>
+<text x="154" y="145" fill="#525252" font-size="17" font-weight="450" text-anchor="middle" class="roman" >0.32</text>
+<path d="M275 33L275 126" fill="none" stroke="#525252" stroke-width="0.95"  stroke-dasharray="3 3"/>
+<text x="275" y="145" fill="#525252" font-size="17" font-weight="450" text-anchor="middle" class="roman" >0.64</text>
+<path d="M518 33L518 126" fill="none" stroke="#525252" stroke-width="0.95"  stroke-dasharray="3 3"/>
+<text x="518" y="145" fill="#525252" font-size="17" font-weight="450" text-anchor="middle" class="roman" >1.28</text>
+<path d="M32 121L564 121" fill="none" stroke="#525252" stroke-width="1"  />
+<text x="564" y="145" fill="#525252" font-size="17" font-weight="450" text-anchor="middle" class="italic" >t (s)</text>
+</g>
+</g>
+<text x="14" y="589" fill="#525252" font-size="17" font-weight="450" text-anchor="start" class="" >0.20초의 클릭음은 제외했다.</text>
+<text x="14" y="621" fill="#525252" font-size="17" font-weight="450" text-anchor="start" class="" >첫 발화 구간은 0.64초에 시작했다.</text>
+<text x="14" y="653" fill="#525252" font-size="17" font-weight="450" text-anchor="start" class="" >첫 음절을 살리기 위해 앞 320 ms도 포함했다.</text>
+<text x="436" y="470" fill="#525252" font-size="18" font-weight="450" text-anchor="start" class="roman" >0.50 s</text>
+<rect x="504" y="446" width="292" height="34" rx="0" stroke="none" stroke-width="1" fill="#f4f4f4" />
+<text x="517" y="470" fill="#525252" font-size="20" font-weight="550" text-anchor="start" class="roman" >The trick.</text>
+<text x="436" y="512" fill="#525252" font-size="18" font-weight="450" text-anchor="start" class="roman" >1.00 s</text>
+<rect x="504" y="488" width="292" height="34" rx="0" stroke="none" stroke-width="1" fill="#f4f4f4" />
+<text x="517" y="512" fill="#525252" font-size="20" font-weight="550" text-anchor="start" class="roman" >The train leaves for.</text>
+<text x="436" y="554" fill="#525252" font-size="18" font-weight="450" text-anchor="start" class="roman" >2.00 s</text>
+<rect x="504" y="530" width="292" height="34" rx="0" stroke="none" stroke-width="1" fill="#f4f4f4" />
+<text x="517" y="554" fill="#525252" font-size="20" font-weight="550" text-anchor="start" class="roman" >… from platform four.</text>
+<text x="436" y="596" fill="#525252" font-size="18" font-weight="450" text-anchor="start" class="roman" >2.50 s</text>
+<rect x="504" y="572" width="292" height="34" rx="0" stroke="none" stroke-width="1" fill="#fceee8" />
+<text x="517" y="596" fill="#a33421" font-size="20" font-weight="550" text-anchor="start" class="roman" >… at eight fifty.</text>
+<text x="436" y="638" fill="#525252" font-size="18" font-weight="450" text-anchor="start" class="roman" >3.00 s</text>
+<rect x="504" y="614" width="292" height="34" rx="0" stroke="none" stroke-width="1" fill="#eaedef" />
+<text x="517" y="638" fill="#414b54" font-size="20" font-weight="550" text-anchor="start" class="roman" >… at eight fifteen.</text>
+<rect x="839" y="443" width="380" height="40" rx="0" stroke="none" stroke-width="1" fill="#f4f4f4" />
+<text x="849" y="469" fill="#161616" font-size="17" font-weight="600" text-anchor="start" class="" >숫자·부호</text>
+<text x="969" y="469" fill="#525252" font-size="17" font-weight="450" text-anchor="start" class="" >값이나 부호가 바뀌었는지</text>
+<rect x="839" y="488" width="380" height="40" rx="0" stroke="none" stroke-width="1" fill="#f4f4f4" />
+<text x="849" y="514" fill="#161616" font-size="17" font-weight="600" text-anchor="start" class="" >단위 예시</text>
+<text x="969" y="514" fill="#525252" font-size="17" font-weight="450" text-anchor="start" class="" >ms  ·  USD  ·  bp  ·  %p</text>
+<rect x="839" y="533" width="380" height="40" rx="0" stroke="none" stroke-width="1" fill="#fceee8" />
+<text x="849" y="559" fill="#161616" font-size="17" font-weight="600" text-anchor="start" class="" >부정 표현</text>
+<text x="969" y="559" fill="#a33421" font-size="17" font-weight="450" text-anchor="start" class="" >Do not  →  하지 마세요</text>
+<text x="839" y="613" fill="#525252" font-size="17" font-weight="450" text-anchor="start" class="" >빠진 표현이 있으면 다시 번역을 요청한다.</text>
+<text x="839" y="643" fill="#525252" font-size="17" font-weight="450" text-anchor="start" class="" >문제가 남으면 확인이 필요한 부분을 알린다.</text>
+<rect x="12" y="687" width="387" height="45" rx="0" stroke="none" stroke-width="1" fill="#eaedef" />
+<text x="205" y="716" fill="#414b54" font-size="18" font-weight="650" text-anchor="middle" class="" >0.32초부터 음성 인식에 사용</text>
+<rect x="424" y="687" width="387" height="45" rx="0" stroke="none" stroke-width="1" fill="#edf3fc" />
+<text x="617" y="716" fill="#174798" font-size="18" font-weight="650" text-anchor="middle" class="" >최종 인식  eight fifteen (8시 15분)</text>
+<rect x="836" y="687" width="387" height="45" rx="0" stroke="none" stroke-width="1" fill="#fceee8" />
+<text x="1029" y="716" fill="#a33421" font-size="18" font-weight="650" text-anchor="middle" class="" >예시  금지의 뜻이 전달됐는지 확인</text>
+</svg>
