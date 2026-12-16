@@ -15,12 +15,11 @@ pub(crate) fn run(
     root: &Path,
     action: &str,
     id: &str,
-    state: &Value,
     interrupted: impl Fn() -> bool,
     progress: impl Fn(Value),
 ) -> Result<Value, String> {
     let python = runtime_process::runtime_python();
-    let mut command = if action == "install" {
+    let mut command = if matches!(action, "install" | "download" | "stage") {
         runtime_process::download_command(&python)
     } else {
         runtime_process::local_command(&python)
@@ -29,16 +28,6 @@ pub(crate) fn run(
         .args(["-I", "-B", "-u", "-c", INSTALLER])
         .arg(root)
         .args([action, id]);
-    if action == "remove" {
-        for key in ["active", "previous"] {
-            if let Some(id) = super::selected_id(state, key) {
-                command.arg(id);
-            }
-        }
-        if root.join("active.json").is_file() {
-            command.arg("accurate");
-        }
-    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -57,7 +46,11 @@ pub(crate) fn run(
     let mut stage = String::new();
     let mut result = None;
     loop {
-        if action != "cancel" && action != "scan" && interrupted() {
+        if !matches!(
+            action,
+            "cancel" | "scan" | "remove" | "remove_current" | "clear"
+        ) && interrupted()
+        {
             return Err("작업 중단".into());
         }
         if start.elapsed() > Duration::from_secs(if action == "scan" { 10 } else { 7200 }) {

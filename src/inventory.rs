@@ -25,6 +25,10 @@ pub(crate) fn selected_id<'a>(state: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn active_id<'a>(scan: &Value, state: &'a Value) -> &'a str {
+    // An explicit deselection must also suppress the legacy fallback.
+    if state["active"] == false {
+        return "";
+    }
     for key in ["active", "previous"] {
         if let Some(id) = selected_id(state, key)
             && scan["paths"][id]["qwen"].is_string()
@@ -48,7 +52,7 @@ pub(crate) fn active_paths(root: &Path) -> Option<Value> {
         return None;
     }
     let state = selection(root);
-    let scan = store::run(root, "scan", "", &state, || false, |_| {}).ok()?;
+    let scan = store::run(root, "scan", "", || false, |_| {}).ok()?;
     let id = active_id(&scan, &state);
     scan["paths"].get(id).cloned()
 }
@@ -57,13 +61,19 @@ pub(crate) fn candidate_paths(root: &Path, paths: &Value) -> Option<(PathBuf, Pa
     let qwen = PathBuf::from(paths["qwen"].as_str()?);
     let hy = PathBuf::from(paths["hy"].as_str()?);
     let canonical = root.canonicalize().ok()?;
+    let whisper = qwen.join("model.bin");
+    let is_whisper = paths["windowed"] == true;
+    if whisper.is_symlink() || is_whisper != whisper.is_file() {
+        return None;
+    }
     if ![&qwen, &hy]
         .iter()
         .all(|p| p.is_absolute() && p.canonicalize().is_ok_and(|p| p.starts_with(&canonical)))
-        || !qwen.join("config.json").is_file()
-        || !(qwen.join("model.safetensors").is_file()
-            || (cfg!(not(target_os = "macos"))
-                && qwen.join("model.safetensors.index.json").is_file()))
+        || (!is_whisper
+            && (!qwen.join("config.json").is_file()
+                || !(qwen.join("model.safetensors").is_file()
+                    || (cfg!(not(target_os = "macos"))
+                        && qwen.join("model.safetensors.index.json").is_file()))))
         || !hy.is_file()
         || hy.extension()? != "gguf"
     {
@@ -82,6 +92,13 @@ mod tests {
         let state = json!({"active":{"id":"balanced"},"previous":{"id":"accurate"}});
         let mut scan = json!({"paths":{"accurate":{"qwen":"q"}},"profiles":[{"id":"accurate","installed":true,"legacy":true}]});
         assert_eq!(active_id(&scan, &state), "accurate");
+        assert_eq!(
+            active_id(
+                &scan,
+                &json!({"active":false, "previous":{"id":"accurate"}})
+            ),
+            ""
+        );
         assert_eq!(active_id(&scan, &json!({"measurements":{}})), "accurate");
         scan["profiles"][0]["legacy"] = json!(false);
         assert_eq!(active_id(&scan, &Value::Null), "");

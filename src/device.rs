@@ -158,7 +158,8 @@ impl Device {
         } else {
             ["advanced", "maximum"]
         };
-        catalog::ids()
+        catalog::PRESETS
+            .into_iter()
             .filter(|id| !excluded.contains(id))
             .take(4)
             .collect()
@@ -166,7 +167,10 @@ impl Device {
 
     // Comparing the next tier must not make it eligible for recommendation.
     pub fn display_tiers(&self, recommended: &str, active: &str) -> Vec<&'static str> {
-        let order: Vec<_> = catalog::ids().collect();
+        let mut order = catalog::PRESETS.to_vec();
+        if let Some(current) = catalog::ids().find(|id| *id == active && !order.contains(id)) {
+            order.push(current);
+        }
         let next = order
             .windows(2)
             .find(|pair| pair[0] == recommended)
@@ -269,6 +273,16 @@ impl Device {
 
     // Past latency cannot guarantee that the working set still fits.
     fn sample_has_headroom(&self, id: &str) -> bool {
+        if !catalog::PRESETS.contains(&id) {
+            return catalog::footprint(id).is_some_and(|bytes| {
+                let usable = if self.cpu_only {
+                    self.available
+                } else {
+                    self.available.min(self.budget)
+                };
+                usable >= bytes + 2 * GIB
+            });
+        }
         if self.cpu_only {
             return self.available >= Self::cpu_minimum(id);
         }
@@ -297,6 +311,21 @@ impl Device {
                 "unknown",
                 "Metal 연결을 확인할 수 없습니다. 기기를 다시 검사하세요.",
             );
+        }
+        if !catalog::PRESETS.contains(&id) {
+            let Some(bytes) = catalog::footprint(id) else {
+                return ("unknown", "모델 정보를 확인하세요.");
+            };
+            if self.total > 0 && bytes > self.total {
+                return ("unsupported", "이 구성은 기기 메모리보다 큽니다.");
+            }
+            if measured["slow"].is_null() {
+                return if self.available > 0 && !self.sample_has_headroom(id) {
+                    ("possible_lag", "현재 메모리 여유가 적습니다.")
+                } else {
+                    ("unknown", "설치 후 이 기기에서 자막 속도를 확인합니다.")
+                };
+            }
         }
         if self.cpu_only && self.cpu_suitability(id).0 == "unsupported" {
             return self.cpu_suitability(id);
@@ -486,6 +515,7 @@ impl Device {
                 "advanced" => &["accurate", "balanced", "light"],
                 "accurate" => &["balanced", "efficient", "light"],
                 "efficient" | "balanced" => &["light"],
+                _ if !catalog::PRESETS.contains(&active) => &["accurate", "balanced", "light"],
                 _ => &[],
             };
             if let Some(id) = lighter
@@ -529,7 +559,7 @@ impl Device {
         };
         // Offer a larger eligible option without switching the active model.
         // Under pressure prefer the current installation or the lightest tier.
-        for id in catalog::ids().rev() {
+        for id in catalog::PRESETS.into_iter().rev() {
             if !eligible(id) {
                 continue;
             }

@@ -407,7 +407,7 @@ fn comparison_preserves_active_recommended_and_next_tiers() {
     );
     assert_eq!(d.suitability("advanced", &Value::Null).0, "possible_lag");
     assert_eq!(d.display_tiers("", ""), d.tiers());
-    let order: Vec<_> = catalog::ids().collect();
+    let order = catalog::PRESETS.to_vec();
     for ram in [8, 16, 24, 32, 48, 64] {
         let device = workstation(ram);
         for (index, recommended) in order.iter().enumerate() {
@@ -421,4 +421,20 @@ fn comparison_preserves_active_recommended_and_next_tiers() {
             }
         }
     }
+}
+
+#[test]
+fn direct_variants_require_a_local_measurement_and_do_not_reorder_presets() {
+    let d = machine();
+    let id = "turbo_hy18q8";
+    assert!(catalog::is_profile(id));
+    assert_eq!(d.suitability(id, &Value::Null).0, "unknown");
+    assert_eq!(
+        d.suitability(id, &json!({"slow":false,"final_ms":320})).0,
+        "measured_good"
+    );
+    let shown = d.display_tiers("accurate", id);
+    assert_eq!(shown.len(), 4);
+    assert!(shown.contains(&id) && shown.contains(&"accurate"));
+    assert!(!d.tiers().contains(&id));
 }

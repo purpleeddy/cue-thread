@@ -50,28 +50,36 @@ impl SpeakerEngine {
     /// Synchronous; call from a dedicated background lane. Installation is an
     /// explicit separate step, never a side effect.
     pub fn open() -> Result<Self, String> {
-        Self::open_with_timeline(None)
+        Self::open_at(crate::models::model_root()?)
+    }
+
+    pub(crate) fn open_at(store: PathBuf) -> Result<Self, String> {
+        Self::open_with_timeline(None, store)
     }
 
     pub fn open_timeline() -> Result<Self, String> {
         let models = timeline_models().ok_or("화자 분리 모델을 사용할 수 없습니다.")?;
-        Self::open_with_timeline(Some(models))
+        Self::open_with_timeline(Some(models), crate::models::model_root()?)
     }
 
-    fn open_with_timeline(timeline: Option<(PathBuf, PathBuf)>) -> Result<Self, String> {
+    fn open_with_timeline(
+        timeline: Option<(PathBuf, PathBuf)>,
+        store: PathBuf,
+    ) -> Result<Self, String> {
         let runtime = if let Some(resources) = crate::runtime_process::resources() {
             let python = if cfg!(target_os = "macos") {
                 resources.join("runtime/bin/speaker-python3")
             } else {
                 crate::runtime_process::runtime_python()
             };
-            let store = crate::models::model_root()?;
             let component = store.join("components/speaker").join(MODEL_NAME);
             let model = if !store.join("speaker.invalid").exists()
                 && fs::metadata(&component).is_ok_and(|m| m.len() == MODEL_BYTES)
             {
                 component
-            } else if store.join("speaker.legacy.invalid").exists() {
+            } else if store.join(".cuethread-store").exists()
+                || store.join("speaker.legacy.invalid").exists()
+            {
                 return Err("화자 모델을 다시 설치하세요.".into());
             } else {
                 Self::legacy_release()?.join(MODEL_NAME)
@@ -402,14 +410,11 @@ impl Drop for SpeakerEngine {
 fn root() -> Result<PathBuf, String> {
     let path = if let Some(path) = std::env::var_os("CUETHREAD_SPEAKER_HOME") {
         PathBuf::from(path)
-    } else if crate::runtime_process::resources().is_some() {
+    } else {
         crate::models::model_root()?
             .parent()
             .ok_or("모델 폴더 경로를 찾을 수 없습니다.")?
             .join("SpeakerModels")
-    } else {
-        PathBuf::from(std::env::var_os("HOME").ok_or("사용자 폴더를 찾을 수 없습니다.")?)
-            .join("Library/Application Support/CueThread/SpeakerModels")
     };
     if !path.is_absolute() {
         return Err("화자 모델 경로는 절대 경로여야 합니다.".into());

@@ -1,4 +1,5 @@
 {
+  "exclude_recognizers": ["qwen06lite", "qwen17lite"],
   "recognizers": {
     "qwen06": {
       "qwen": "qwen06cpu",

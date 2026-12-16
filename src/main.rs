@@ -77,6 +77,9 @@ enum Request {
     InstallModels {
         id: String,
     },
+    DownloadModels {
+        id: String,
+    },
     PauseInstall {
         id: String,
     },
@@ -98,7 +101,18 @@ enum Request {
     RemoveProfile {
         id: String,
     },
+    RemoveCurrentProfile {
+        id: String,
+    },
     AnalyzeDevice,
+    RevealModels,
+    ChooseModelFolder {
+        parent: String,
+    },
+    RestoreModelFolder,
+    ClearModels {
+        token: String,
+    },
     OpenPermissions,
     OpenMicrophonePermissions,
     Refresh,
@@ -145,13 +159,17 @@ enum Request {
 impl Request {
     fn model_action(&self) -> Option<(&'static str, &str)> {
         Some(match self {
-            Self::InstallModels { id } | Self::ResumeInstall { id } => ("install", id),
+            Self::InstallModels { id } => ("install", id),
+            Self::DownloadModels { id } => ("download", id),
+            Self::ResumeInstall { id } => ("resume", id),
             Self::PauseInstall { id } => ("pause", id),
             Self::CancelInstall { id } => ("cancel", id),
             Self::VerifyModels { id } => ("verify", id),
             Self::BenchmarkModels { id } => ("benchmark", id),
             Self::ActivateProfile { id } => ("activate", id),
             Self::RemoveProfile { id } => ("remove", id),
+            Self::RemoveCurrentProfile { id } => ("remove_current", id),
+            Self::ClearModels { token } => ("clear", token),
             _ => return None,
         })
     }
@@ -193,6 +211,7 @@ enum Event {
         spans: Option<Vec<speakers::SpeechSpan>>,
     },
     InstallUpdate(serde_json::Value),
+    TransferFinished(serde_json::Value),
     SetupFinished(Result<serde_json::Value, String>, (bool, bool)),
     Library(session_store::Change),
     SourceEof {
@@ -391,8 +410,9 @@ fn main() {
             return;
         }
         Some("--model-status") => {
-            let (hy, qwen) = Models::new().capabilities();
-            println!("Hy-MT3: {hy}\nQwen3-ASR: {qwen}");
+            let models = Models::new();
+            let (hy, ready) = models.capabilities();
+            println!("Hy-MT3: {hy}\n{}: {ready}", models.asr_name());
             return;
         }
         Some("--check-local-translation") => {
@@ -494,6 +514,15 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
             app.handle(event, &events, now);
         }
         let _ = app.pump(now);
+        if let Some(id) = app.setup.next_transfer(&app.pipeline, now, &events) {
+            app.model_view.installing = true;
+            app.setup.launch(
+                "resume",
+                id,
+                events.clone(),
+                app.model_probe.worker_models(),
+            );
+        }
         if app.window_ready && app.dirty && now.duration_since(last_ui) >= TICK {
             app.show(now);
             last_ui = now;
@@ -652,23 +681,31 @@ impl App {
         if !catalog::allows(action, id) {
             return;
         }
+        let profile = if action == "clear" { "" } else { id };
         if action == "pause" || (action == "cancel" && self.setup.busy) {
             self.setup.interrupt(id, action == "cancel");
         } else if self.setup.busy {
             return;
+        } else if action == "download"
+            || (action == "resume" && self.model_view.details["job"]["action"] == "download")
+        {
+            self.setup.stage(id.into(), events.clone());
+            self.model_view.details["job"] = serde_json::json!({"id":id,"stage":"downloading","action":"download","message":"다운로드 준비 중"});
+        } else if action == "cancel" && self.model_view.details["job"]["action"] == "download" {
+            self.setup.cancel_staged(id.into(), events.clone());
         } else if self.pipeline.phase.session_active() {
             self.model_view.details["job"] = serde_json::json!({
-                "id":id, "stage":"error", "message":"번역을 마친 뒤 모델을 관리할 수 있습니다."
+                "id":profile, "stage":"error", "message":"번역을 마친 뒤 모델을 관리할 수 있습니다."
             });
         } else {
             self.model_view.installing = true;
-            let stage = if action == "install" {
+            let stage = if matches!(action, "install" | "download" | "resume") {
                 "downloading"
             } else {
                 "verifying"
             };
             self.model_view.details["job"] = serde_json::json!({
-                "id":id, "stage":stage, "message":"모델 파일 확인 중"
+                "id":profile, "stage":stage, "action":action, "message":"모델 파일 확인 중"
             });
             self.setup.launch(
                 action,
@@ -825,6 +862,33 @@ impl App {
                 self.pipeline.retry_translations();
                 self.clear_model_issue();
             }
+            Event::Ui(
+                request @ (Request::ChooseModelFolder { .. } | Request::RestoreModelFolder),
+            ) => {
+                if !self.setup.busy && !self.pipeline.phase.session_active() {
+                    let parent = match request {
+                        Request::ChooseModelFolder { parent } => parent,
+                        _ => String::new(),
+                    };
+                    self.model_view.installing = true;
+                    self.model_view.details["job"] = serde_json::json!({"stage":"moving","action":"move","message":"모델 파일을 복사하고 확인합니다."});
+                    self.setup.launch(
+                        "move",
+                        parent,
+                        events.clone(),
+                        self.model_probe.worker_models(),
+                    );
+                }
+            }
+            Event::Ui(Request::RevealModels) => {
+                // Only reveal the application-owned location. Never accept a path from the page.
+                if let Ok(root) = models::model_root()
+                    && root.is_dir()
+                    && !root.is_symlink()
+                {
+                    platform::reveal_record(&root);
+                }
+            }
             Event::Ui(Request::OpenPermissions) => platform::open_permissions(),
             Event::Ui(Request::OpenMicrophonePermissions) => {
                 platform::open_microphone_permissions()
@@ -837,13 +901,26 @@ impl App {
                     self.model_probe.worker_models(),
                 );
             }
+            Event::TransferFinished(job) => {
+                self.setup.finish_transfer(&job);
+                self.model_view.details["job"] = job;
+            }
             Event::InstallUpdate(job) => self.model_view.details["job"] = job,
             Event::SetupFinished(result, ready) => {
                 self.setup.busy = false;
                 self.model_view.installing = false;
                 match result {
-                    Ok(details) => self.model_view.details = details,
+                    Ok(details) => {
+                        if details["job"]["action"] == "move" {
+                            self.model_probe.refresh_root();
+                        }
+                        self.model_view.details = details;
+                    }
                     Err(message) => {
+                        if models::model_root().is_err() {
+                            self.model_view.details["custom_folder"] = true.into();
+                            self.model_view.details["model_folder"] = "연결 끊김".into();
+                        }
                         self.model_view.details["job"] =
                             serde_json::json!({"stage":"error","message":message});
                         self.model_view.details["reason"] = serde_json::json!(message);
@@ -977,6 +1054,15 @@ impl App {
                     .as_deref()
                     .map(|message| ("retry_translation", message))
             })
+            .or_else(|| {
+                (self.pipeline.phase == Phase::Stopped
+                    && self.pipeline.sustained_lag
+                    && !self.pipeline.stop_timed_out)
+                    .then_some((
+                        "lag",
+                        "인식 대기가 길어졌습니다. 다음 번역에 사용할 모델을 비교해 보세요.",
+                    ))
+            })
             .unwrap_or(("", ""));
         let (caption_data, history, phase, elapsed_ms) =
             if let Some(record) = &self.library.selected {
@@ -1024,7 +1110,8 @@ impl App {
         });
         // The page is already a JSON value. Move it into the snapshot instead
         // of serializing all of its caption strings through json! again.
-        snapshot["models"]["scanning"] = (self.setup.busy && !self.model_view.installing).into();
+        snapshot["models"]["scanning"] =
+            (self.setup.scanning() && !self.model_view.installing).into();
         #[cfg(target_os = "macos")]
         {
             snapshot["library"]["audio"] = self.library.audio.view(

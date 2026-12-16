@@ -13,6 +13,18 @@ from support import desktop
 
 
 class DesktopTests(unittest.TestCase):
+    def test_window_uses_available_work_area(self):
+        frame = desktop.window_frame
+        screen = (0, 0, 1440, 900)
+        self.assertEqual(frame([screen], None), (360, 30, 720, 840))
+        self.assertEqual(frame([(0, 24, 1280, 680)], None), (280, 24, 720, 680))
+        self.assertEqual(frame([screen], None, 1.5), (180, 0, 1080, 900))
+        secondary = (-1200, 0, 1200, 900)
+        saved = [-1100, 80, 680, 740]
+        self.assertEqual(frame([screen, secondary], saved), tuple(saved))
+        self.assertEqual(frame([screen], saved), (380, 80, 680, 740))
+        self.assertEqual(frame([screen], [1400, 850, 80, 90]), (920, 340, 520, 560))
+
     def setUp(self):
         self.messages = []
         self.send = lambda **message: self.messages.append(message)
@@ -82,6 +94,15 @@ class DesktopTests(unittest.TestCase):
             payload = {"type": "install_models", "id": ident}
             api.post({**payload, "path": "/ignored"})
             self.assertEqual(self.messages.pop(), {"op": "ui", "data": payload})
+
+    def test_clear_models_requires_preview_token(self):
+        api = desktop.Bridge(self.send)
+        for token in (None, "", "a" * 65, "../", "x" * 64):
+            api.post({"type": "clear_models", "token": token})
+        self.assertEqual(self.messages, [])
+        payload = {"type": "clear_models", "token": "a" * 64}
+        api.post({**payload, "path": "/ignored"})
+        self.assertEqual(self.messages, [{"op": "ui", "data": payload}])
 
     def test_model_actions_accept_all_portable_profiles(self):
         catalog = json.loads((Path(desktop.__file__).parent / "catalog.json").read_bytes())

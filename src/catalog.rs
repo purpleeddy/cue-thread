@@ -19,12 +19,21 @@ fn resolve(base: &str, overlay: Option<&str>) -> Option<Value> {
     if let Some(source) = overlay {
         let mut portable: Value = serde_json::from_str(source).ok()?;
         let replacements = portable["recognizers"].as_object()?;
+        let excluded = portable["exclude_recognizers"].as_array()?.clone();
+        data["profiles"]
+            .as_array_mut()?
+            .retain(|p| !excluded.contains(&p["qwen"]));
         for profile in data["profiles"].as_array_mut()? {
-            let replacement = replacements.get(profile["qwen"].as_str()?)?;
+            let Some(replacement) = replacements.get(profile["qwen"].as_str()?) else {
+                continue;
+            };
             profile["qwen"] = replacement["qwen"].clone();
             profile["asr"] = replacement["asr"].clone();
         }
         let parts = data["components"].as_object_mut()?;
+        for key in excluded {
+            parts.remove(key.as_str()?);
+        }
         for key in replacements.keys() {
             parts.remove(key)?;
         }
@@ -69,10 +78,38 @@ pub(crate) fn ids() -> impl DoubleEndedIterator<Item = &'static str> {
         .filter_map(|profile| profile["id"].as_str())
 }
 
+// Curated tiers are independent of catalog order and direct-selection variants.
+pub(crate) const PRESETS: [&str; 6] = [
+    "light",
+    "balanced",
+    "efficient",
+    "accurate",
+    "advanced",
+    "maximum",
+];
+
+pub(crate) fn component_bytes(key: &str) -> Option<u64> {
+    catalog().ok()?["components"][key]["files"]
+        .as_array()?
+        .iter()
+        .try_fold(0u64, |sum, f| sum.checked_add(f["size"].as_u64()?))
+}
+
+pub(crate) fn footprint(id: &str) -> Option<u64> {
+    let p = catalog().ok()?["profiles"]
+        .as_array()?
+        .iter()
+        .find(|p| p["id"] == id)?;
+    component_bytes(p["qwen"].as_str()?)?.checked_add(component_bytes(p["hy"].as_str()?)?)
+}
+
 pub(crate) fn allows(action: &str, id: &str) -> bool {
     match action {
-        "activate" | "benchmark" => is_profile(id),
-        "install" | "pause" | "cancel" | "remove" | "verify" => id == "speaker" || is_profile(id),
+        "clear" => id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "activate" | "benchmark" | "download" | "remove_current" => is_profile(id),
+        "install" | "resume" | "pause" | "cancel" | "remove" | "verify" => {
+            id == "speaker" || is_profile(id)
+        }
         _ => false,
     }
 }
@@ -91,7 +128,7 @@ mod tests {
         let base = resolve(BASE, None).unwrap();
         let cpu = resolve(BASE, Some(PORTABLE)).unwrap();
         assert_eq!(
-            ids().collect::<Vec<_>>(),
+            ids().take(6).collect::<Vec<_>>(),
             [
                 "light",
                 "balanced",
@@ -102,7 +139,14 @@ mod tests {
             ]
         );
         let mut expected = base.clone();
+        expected["profiles"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|p| !p["qwen"].as_str().unwrap().ends_with("lite"));
         for profile in expected["profiles"].as_array_mut().unwrap() {
+            if !profile["qwen"].as_str().unwrap().starts_with("qwen") {
+                continue;
+            }
             profile["qwen"] = json!(format!("{}cpu", profile["qwen"].as_str().unwrap()));
             profile["asr"] = json!(profile["asr"].as_str().unwrap().replace("8-bit", "(CPU)"));
         }

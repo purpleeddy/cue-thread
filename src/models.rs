@@ -185,9 +185,11 @@ impl Models {
 
     pub(crate) fn with_asr_evaluation_model(mut self, path: Option<&Path>) -> Result<Self, String> {
         if path.is_some_and(|path| {
-            !path.is_absolute() || !path.is_dir() || !path.join("config.json").is_file()
+            !path.is_absolute()
+                || !path.is_dir()
+                || !(path.join("config.json").is_file() || path.join("model.bin").is_file())
         }) {
-            return Err("--qwen-model requires an absolute path to a local checkpoint directory containing config.json.".into());
+            return Err("--qwen-model requires an absolute path to a local checkpoint directory containing config.json or model.bin.".into());
         }
         self.eval_qwen_path = path.map(Path::to_path_buf);
         Ok(self)
@@ -196,15 +198,33 @@ impl Models {
     /// The UI increments `generation` on stop/restart. Both cold loading and
     /// decoding observe it every 50ms, including while stdin is backpressured.
     pub fn set_cancellation(&mut self, generation: Arc<AtomicU64>, expected: u64) {
+        if self
+            .cancellation
+            .as_ref()
+            .is_none_or(|old| old.expected != expected)
+        {
+            self.refresh_root();
+        }
         self.cancellation = Some(Cancellation {
             generation,
             expected,
         });
     }
 
-    /// Weights, tokenizer/config files, exact package version, native MLX/Metal,
-    /// and the pinned llama executable must all be present. No model is loaded.
-    /// Activation changes selection.json. Explicit verification invalidates the cache too.
+    pub(crate) fn asr_name(&self) -> &'static str {
+        let selected = self.probed_installation().and_then(|(i, _)| i.paths);
+        match self
+            .eval_qwen_path
+            .as_ref()
+            .or_else(|| selected.as_ref().map(|paths| &paths.0))
+        {
+            Some(dir) if dir.join("model.bin").is_file() => "Whisper",
+            Some(_) => "Qwen3-ASR",
+            None => "ASR",
+        }
+    }
+
+    /// Probe the selected backend and translation runtime without loading weights.
     pub fn capabilities(&self) -> (bool, bool) {
         self.probed_installation()
             .map_or((false, false), |(_, ready)| ready)
@@ -349,7 +369,7 @@ impl Models {
         }
         let result = self.rpc("qwen", request, ASR_TIMEOUT)?;
         if result["started"] != true {
-            return Err("Qwen 스트리밍 준비를 확인하지 못했습니다.".into());
+            return Err("음성 인식 준비를 확인하지 못했습니다.".into());
         }
         Ok(())
     }
@@ -453,7 +473,16 @@ impl Models {
         result
     }
 
-    /// Explicitly release model memory on meeting stop, as well as on Drop.
+    pub(crate) fn refresh_root(&mut self) {
+        let root = model_root();
+        if self.root != root {
+            self.stop();
+            self.root = root;
+            self.candidate = None;
+            self.invalidate();
+        }
+    }
+
     pub fn stop(&mut self) {
         self.hy.take();
         self.qwen.take();
@@ -463,6 +492,7 @@ impl Models {
         let installation = Installation::candidate(root, paths)
             .ok_or("모델 파일 또는 앱에 포함된 실행 환경을 확인하세요.")?;
         let mut models = Self::new();
+        models.root = Ok(root.to_path_buf());
         models.candidate = Some(installation);
         Ok(models)
     }
@@ -678,7 +708,7 @@ fn parse_stream_result(result: &Value, finish: bool) -> Result<StreamTranscript,
     }
     let decoded_chunks = result["decoded_chunks"].as_u64().unwrap_or(1);
     let pending_samples = result["pending_samples"].as_u64().unwrap_or(0);
-    let preview_limit = if cfg!(target_os = "macos") {
+    let preview_limit = if cfg!(target_os = "macos") && result["windowed"] != true {
         16_000
     } else {
         64_000
@@ -1090,9 +1120,7 @@ pub(crate) fn model_root() -> Result<PathBuf, String> {
             Err("CUETHREAD_MODEL_HOME은 절대 경로여야 합니다.".into())
         };
     }
-    Ok(crate::storage::data_dir()
-        .ok_or("사용자 데이터 경로를 찾을 수 없습니다.")?
-        .join("LocalModels"))
+    crate::setup::location::configured()
 }
 
 pub(crate) fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), String> {

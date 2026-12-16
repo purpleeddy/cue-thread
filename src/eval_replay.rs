@@ -494,7 +494,7 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
     }
     let mut models = Models::new();
     if models.capabilities() != (true, true) {
-        return Err("Install Qwen3-ASR and Hy-MT3 before replaying audio.".into());
+        return Err("Install an ASR model and Hy-MT3 before replaying audio.".into());
     }
     let audio = std::fs::read(path).map_err(|error| error.to_string())?;
     let pcm = audio
@@ -609,7 +609,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         .worker_models()
         .with_translation_evaluation_model(options.hy_model.as_deref())?;
     if model_probe.capabilities() != (true, true) {
-        return Err("Install Qwen3-ASR and Hy-MT3 before running the evaluation.".into());
+        return Err("Install an ASR model and Hy-MT3 before running the evaluation.".into());
     }
     let probe = Command::new("ffprobe")
         .args([
@@ -656,7 +656,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         "speaker_timeline_enabled":crate::speaker_engine::timeline_models().is_some(),
         "drain_limit_ms":options.drain.as_millis(), "source_path":options.media,
         "source_probe":probe, "model_start":"cold_process", "os_cache":"uncontrolled",
-        "asr":"Qwen3-ASR", "translation":"Hy-MT3", "speaker":"production_detector",
+        "asr":asr_models.asr_name(), "translation":"Hy-MT3", "speaker":"production_detector",
         "evaluation_qwen_model":options.qwen_model,
         "evaluation_hy_model":options.hy_model,
         "pipeline":"App/start/handle/pump + live::run + translate + speakers::run",

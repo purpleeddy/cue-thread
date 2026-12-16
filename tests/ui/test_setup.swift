@@ -14,6 +14,7 @@ if let output {
 func source(_ file: String) throws -> String {
   try String(contentsOfFile: "ui/" + file, encoding: .utf8)
 }
+let catalog = try String(contentsOfFile: "support/catalog.json", encoding: .utf8)
 let mock = """
   window.sent = [];
   window.webkit = { messageHandlers: { cue: { postMessage: payload => sent.push(payload) } } };
@@ -21,7 +22,7 @@ let mock = """
     ['light', '가볍게', '0.6B', 'Q4_K_M'], ['balanced', '균형 있게', '0.6B', 'Q8_0'],
     ['accurate', '정확도 우선', '1.7B', 'Q8_0'], ['efficient', '인식 강화', '1.7B', 'Q4_K_M']
   ].map(([id, name, asr, quant], i) => ({
-    id, name, asr: 'Qwen3-ASR ' + asr + ' 8-bit', translation: 'Hy-MT3 1.8B ' + quant,
+    id, name, qwen: asr==='1.7B'?'qwen17':'qwen06', asr: 'Qwen3-ASR ' + asr + ' 8-bit', translation: 'Hy-MT3 1.8B ' + quant,
     download_bytes: [2359203394, 2919299682, 4376384951, 3816288663][i],
     required_bytes: [2426312258, 2986408546, 4443493815, 3883397527][i],
     reason:['저장 공간과 메모리 사용을 줄입니다.', '작은 음성 인식 모델과 정밀한 번역 모델을 사용합니다.',
@@ -43,9 +44,38 @@ let mock = """
   window.picker = selector => el('setup-models').querySelector(selector);
   window.selected = id => picker('.model-slide.selected')?.dataset.id === id;
   window.optionIds = () => [...el('setup-models').querySelectorAll('.model-option')].map(o=>o.dataset.id);
+  const catalog = \(catalog);
+  window.fullCatalog = (stored = ['qwen06','hy18q4','hy18q8']) => {
+    const bytes = key => catalog.components[key].files.reduce((n,f) => n + f.size, 0);
+    model.profiles = catalog.profiles.map(p => {
+      const asr_installed=stored.includes(p.qwen), mt_installed=stored.includes(p.hy);
+      const asr_bytes=bytes(p.qwen), mt_bytes=bytes(p.hy);
+      const download_bytes=(asr_installed?0:asr_bytes)+(mt_installed?0:mt_bytes);
+      return {...p, available:true, asr_installed, mt_installed, asr_bytes, mt_bytes,
+        installed:asr_installed && mt_installed, installed_bytes:asr_bytes+mt_bytes,
+        download_bytes, required_bytes:download_bytes ? download_bytes+67108864 : 0,
+        suitability:'unknown', suitability_reason:'내장 음성으로 번역 속도를 확인하세요.',
+        removable:true, removal_bytes:mt_bytes};
+    });
+    Object.assign(model.profiles.find(p=>p.id==='light'), {suitability:'estimated_good'});
+    Object.assign(model.profiles.find(p=>p.id==='balanced'), {
+      suitability:'measured_good',suitability_reason:'내장 음성으로 원활한 실행을 확인했어요.',
+      first_ms:2110, final_ms:420, asr_ratio:0.25
+    });
+    model.unique_bytes=model.clear_bytes=stored.reduce((n,key)=>n+bytes(key),0);
+    model.model_folder_available=true;
+    model.clear_token='a'.repeat(64);
+    refresh();
+  };
+  window.change = (id,value) => {
+    el(id).value=value;
+    el(id).dispatchEvent(new Event('change'));
+  };
+  window.manage = id => el('installed-profiles').querySelector('button[data-id='+id+']');
+  window.command = type => el('installed-profiles').querySelector('.installed-grid[aria-expanded=true]')?.parentElement.querySelector('button[data-command='+type+']');
   window.highTiers = () => {
     if (!model.profiles.some(p=>p.id==='advanced')) {
-      const large = {asr:'Qwen3-ASR 1.7B 8-bit', available:true, installed:false, suitability:'estimated_good'};
+      const large = {qwen:'qwen17', asr:'Qwen3-ASR 1.7B 8-bit', available:true, installed:false, suitability:'estimated_good'};
       model.profiles.push(
         {...large,id:'advanced',name:'번역 강화',translation:'Hy-MT3 7B Q4_K_M',download_bytes:7613387735,required_bytes:7680496599},
         {...large,id:'maximum',name:'최고 사양',translation:'Hy-MT3 7B Q8_0',download_bytes:11193605111,required_bytes:11260713975});
@@ -180,8 +210,60 @@ func inspectLayout(
       "#close-models, #analyze-device"
     ),
     (
+      "manual",
+      """
+          fullCatalog(); el('model-custom').click()
+      """, "#model-asr, #model-mt, #custom-name"
+    ),
+    (
+      "manual-download",
+      """
+          change('model-asr','turbo')
+      """, "#model-asr, #model-mt, .download-only, #install-models, #install-speaker"
+    ),
+    (
+      "manual-live",
+      "refresh('live')", "#model-asr, #model-mt, .download-only, .setup-message"
+    ),
+    (
+      "installed",
+      "refresh(); el('model-installed').click(); manage('light').click()",
+      "#installed-heading, #installed-profiles button, .installed-row .profile-actions, #clear-models"
+    ),
+    (
+      "legacy-installed",
+      """
+          model.active='accurate'; fullCatalog(['qwen17','hy18q8']);
+          model.clear_bytes=0;model.speaker=true;
+          Object.assign(model.speaker_profile,{installed:true,legacy:true,removable:true,name:'화자 구분',removal_bytes:26534404});
+          Object.assign(model.profiles.find(p=>p.id==='accurate'),{legacy:true,removal_bytes:model.unique_bytes,
+            final_ms:552,asr_ratio:0.3125,first_ms:1194});
+          refresh()
+      """, "#installed-heading, #installed-profiles .installed-remove, #install-speaker"
+    ),
+    (
+      "legacy-confirm",
+      "manage('accurate').parentElement.querySelector('.installed-remove').click()",
+      "#remove-title, #remove-space, #remove-help, #confirm-remove"
+    ),
+    (
+      "installed-all",
+      """
+          el('remove-dialog').close('cancel');model.speaker=false;model.active='balanced';
+          fullCatalog(Object.keys(catalog.components)); manage('light').click();
+          el('models-dialog').scrollTop=0
+      """, "#close-models, #model-modes, #installed-heading"
+    ),
+    (
+      "turbo-active",
+      """
+          model.active='turbo_hy18q8';refresh();el('model-custom').click()
+      """, "#model-asr, #model-mt, #custom-name, #install-speaker"
+    ),
+    (
       "profiles",
       """
+          model.active='balanced';refresh();el('model-presets').click();
           picker('.model-option[data-id=light]').click();
           el('model-details').open=true; el('model-details').scrollIntoView({block:'start'})
       """, "#close-models, #model-details summary, #profile-list section"
@@ -199,15 +281,22 @@ func inspectLayout(
       """, "#close-settings, #speech-language, #language-help"
     ),
     (
+      "location",
+      """
+          model.custom_folder=true; model.model_folder='CueThread Models'; refresh();
+          el('model-location').scrollIntoView({block:'center'})
+      """, "#theme, #choose-model-folder, #restore-model-folder"
+    ),
+    (
       "permissions", "el('settings-dialog').scrollTop=el('settings-dialog').scrollHeight",
-      "#close-settings, #theme, #open-permissions, #refresh-status"
+      "#close-settings, #open-permissions, #refresh-status"
     ),
     (
       "live",
       """
           el('settings-dialog').close(); el('model-details').open=false;
           cueReceive({phase:'live', models:model, captions:[{id:'sample', english:'Good morning, everyone.', korean:'여러분, 좋은 아침입니다.', status:'final'}]})
-      """, "#record-button, #system-input, #microphone-input, #cancel-to-home"
+      """, "#record-button, #system-input, #microphone-input"
     ),
   ]
   let initialTheme = try await evaluate(
@@ -216,7 +305,9 @@ func inspectLayout(
   let selections = [
     "high-recommended-dark-520", "high-alternative-light-520", "setup-dark-520", "alternative-light-520",
     "missing-dark-520", "language-light-520", "language-dark-860", "download-light-680", "models-dark-860", "profiles-light-980",
-    "error-dark-520",
+    "error-dark-520", "manual-dark-520", "manual-download-light-520", "manual-dark-860",
+    "installed-dark-520", "installed-light-520", "installed-all-dark-520", "location-light-520",
+    "manual-live-light-520", "turbo-active-dark-520", "legacy-installed-dark-520", "legacy-confirm-dark-520",
   ]
   for width in [520, 680, 860, 980, 1180, 1560] {
     let height = width == 520 ? 560 : (width < 980 ? 740 : 900)
@@ -281,6 +372,29 @@ func inspectLayout(
             if (screen==='missing' && (dialog.open || el('record-label').innerText!=='모델 설치')) return 'missing setup';
             if (screen==='ready' && dialog.open) return 'did not return to translation';
             if (screen==='models' && !el('install-models').hidden) return 'unexpected action for current model';
+            if (screen==='manual-download' && (el('model-mt').value!=='turbo_hy18q8' ||
+                el('model-asr').options.length!==6 || el('model-mt').options.length!==5))
+              return 'incomplete catalog or unexpected pair';
+            if (screen==='installed-all' && el('installed-profiles').childElementCount!==30)
+              return 'wrong installed profile count';
+            if (screen==='manual-live' && (!el('install-models').hidden || picker('.download-only').disabled))
+              return 'unsafe or inaccessible action during live translation';
+            if (screen==='turbo-active') {
+              // Native select elements report the control width even when the text is clipped.
+              for (const select of [el('model-asr'),el('model-mt')]) {
+                const style=getComputedStyle(select);
+                const label=document.createElement('span');
+                label.style.cssText='position:absolute;white-space:pre;visibility:hidden';
+                label.style.font=style.fontWeight+' '+style.fontSize+' '+style.fontFamily;
+                document.body.append(label);
+                const room=select.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight);
+                for (const option of select.options) {
+                  label.textContent=option.text;
+                  if (label.offsetWidth>room) return 'clipped label '+option.text+' '+label.offsetWidth+' > '+room;
+                }
+                label.remove();
+              }
+            }
             if (screen==='details' && (!dialog.open || !selected('accurate') || !el('model-details').open))
               return 'details did not follow selection';
             if (dialog.open && dialog.scrollWidth>dialog.clientWidth) return 'dialog overflow';
@@ -619,19 +733,20 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
     check(
       """
       highTiers();
-      const manage = id => el('profile-list').querySelector('button[data-id='+id+']');
+      el('model-installed').click();
       manage('light').click();
-      selected('light') && optionIds().length===4 &&
-      picker('.model-option.recommended').dataset.id==='advanced' &&
-      el('install-models').dataset.id==='light' && !el('profile-list').querySelector('button[aria-label$=" 삭제"]')
+      manage('light').getAttribute('aria-expanded')==='true' && !!manage('balanced') &&
+      !!command('activate_profile') && !command('remove_profile') && el('model-details').hidden
       """)
     check(
       """
+      el('model-presets').click();
       picker('.model-option.recommended').click();
-      optionIds().join()===model.tiers.join() && !!manage('balanced') && sent.length===beforeBrowse
+      optionIds().join()===model.tiers.join() && selected('advanced') &&
+      el('profile-list').querySelectorAll('section').length===1 && sent.length===beforeBrowse
       """)
     check(
-      "manage('light').click(); el('install-models').click(); last('activate_profile','light') && sent.length===beforeBrowse+1"
+      "el('model-installed').click(); command('activate_profile').click(); last('activate_profile','light') && sent.length===beforeBrowse+1"
     )
     check(
       """
@@ -648,7 +763,7 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       model.tiers=['speaker','../file','missing','future_v2-3','future_v2-3','efficient','balanced','accurate'];
       model.recommended='future_v2-3';
       model.reason='';
-      refresh();
+      refresh(); el('model-presets').click();
       optionIds().join()==='future_v2-3,efficient,balanced,accurate' &&
       selected('future_v2-3') &&
       picker('.model-slide.selected strong').textContent==='새 구성' &&
@@ -670,6 +785,199 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       el('install-models').click();
       selected('advanced') && picker('.model-next').disabled && !!picker('.setup-message.warning') &&
       sent.length===countBeforeComparison && picker('.model-option.recommended').dataset.id==='accurate'
+      """)
+    check("""
+      model.job={}; standardTiers();
+      const beforeCustom=sent.length;
+      el('model-custom').click();
+      el('model-asr').value='qwen17';
+      el('model-asr').dispatchEvent(new Event('change'));
+      el('model-mt').value='maximum';
+      el('model-mt').dispatchEvent(new Event('change'));
+      sent.length===beforeCustom && el('model-mt').value==='maximum' &&
+      !picker('.download-only').hidden && !picker('.download-only').disabled
+      """)
+    check("picker('.download-only').click(); last('download_models','maximum')")
+    check("""
+      model.job={id:'maximum',stage:'error',action:'download',message:'연결 오류'}; refresh();
+      picker('.model-other').click();
+      el('model-installed').click();
+      if (manage('light').getAttribute('aria-expanded')!=='true') manage('light').click();
+      command('activate_profile').click();
+      last('activate_profile','light')
+      """)
+    check("""
+      model.job={id:'light',stage:'ready',action:'download'};model.active='';model.qwen=model.hy=false;refresh();
+      el('models-dialog').open && el('record-label').textContent==='모델 선택'
+      """)
+    check("""
+      model.active='light';model.hy=model.qwen=true;model.job={};
+      Object.assign(model.profiles.find(p=>p.id==='light'),{legacy:true,removable:true,removal_bytes:1250000000,removal_affects:['balanced']});
+      model.clear_bytes=2800000000;model.clear_token='a'.repeat(64);model.clear_profiles=['light','balanced'];refresh();
+      if(!el('models-dialog').open) el('models-button').click();
+      el('model-installed').click();
+      const initial=sent.length;
+      model.speaker=true; model.speaker_profile.removable=true; refresh();
+      const speakerAction=el('install-speaker');
+      const speakerStatus=el('speaker-installed');
+      const speakerTabCheck=['presets','custom','installed','presets','installed'].every(mode=>{
+        el('model-'+mode).click();
+        if(mode==='installed') return speakerStatus.hidden && !speakerAction.hidden &&
+          !!speakerAction.querySelector('svg') && speakerAction.title==='모델 삭제';
+        speakerAction.click();
+        return !speakerStatus.hidden && speakerAction.hidden && !speakerAction.title &&
+          !speakerAction.querySelector('svg') && !el('remove-dialog').open;
+      });
+      model.speaker=false;refresh();
+      speakerTabCheck && !speakerAction.hidden && speakerAction.textContent==='설치' &&
+      speakerStatus.hidden && sent.length===initial
+      """)
+    check("""
+      const removeLight=manage('light').parentElement.querySelector('.installed-remove');
+      removeLight.click();
+      removeLight.title==='모델 삭제' && removeLight.querySelector('svg[aria-hidden=true]') &&
+      removeLight.getAttribute('aria-label').includes('삭제') &&
+      el('remove-dialog').open && el('remove-space').innerText.includes('1.25 GB') &&
+      el('remove-impact').innerText.includes('균형 있게') && sent.length===initial
+      """)
+    check("""
+      el('remove-dialog').close('cancel');el('clear-models').click();
+      el('remove-space').innerText.includes('2.8 GB') && sent.length===initial
+      """)
+    check("""
+      el('remove-dialog').close('cancel');
+      model.active='balanced'; model.previous='light'; model.recommended='light';
+      fullCatalog();
+      el('model-custom').click();
+      change('model-asr','turbo');
+      const paired = () => el('model-mt').value;
+      const turbo = 'turbo_hy18q8';
+      el('model-asr').options.length===6 && el('model-mt').options.length===5 &&
+      paired()===turbo && el('install-models').dataset.id===turbo &&
+      el('model-pair').innerText.includes('사용 중') &&
+      el('model-mt').selectedOptions[0].text.includes('설치됨') &&
+      el('setup-models').innerText.includes('874.19 MB') && sent.length===initial
+      """)
+    check("""
+      change('model-mt','turbo_hy7iq2');
+      change('model-asr','wsmall');
+      const keptActive=paired()==='wsmall_hy18q8';
+      model.active=''; model.recommended='balanced'; model.previous='';
+      fullCatalog(['hy18q4']); change('model-asr','turbo');
+      const keptInstalled=paired()==='turbo_hy18q4';
+      fullCatalog([]); change('model-asr','wsmall');
+      const pickedRecommended=paired()==='wsmall_hy18q8';
+      const allPairs = [...el('model-asr').options].every(o=>{
+        change('model-asr',o.value);
+        return el('model-mt').options.length===5 &&
+          [...el('model-mt').options].every(t=>{
+            change('model-mt',t.value);
+            return el('install-models').dataset.id===t.value && picker('.download-only').dataset.id===t.value;
+          });
+      });
+      keptActive && keptInstalled && pickedRecommended && allPairs && sent.length===initial
+      """)
+    check("""
+      el('model-installed').click();
+      !el('browse-models').hidden && el('installed-profiles').childElementCount===0 &&
+      el('clear-models').hidden && el('model-details').hidden
+      """)
+    check("""
+      model.active='balanced'; fullCatalog(['qwen06','hy18q4','hy18q8','turbo']);
+      const p = id => model.profiles.find(p=>p.id===id);
+      Object.assign(p(turbo), {final_ms:310, asr_ratio:0.5, first_ms:1823});
+      refresh();
+      manage(turbo).click();
+      const rows = [...el('installed-profiles').querySelectorAll('[data-id]')];
+      rows[0].dataset.id===turbo && rows[1].dataset.id==='balanced' &&
+      manage('light').innerText.includes('미측정') && manage(turbo).innerText.includes('2.00배') &&
+      manage(turbo).innerText.includes('310 ms') && el('installed-profiles').innerText.includes('1823 ms') &&
+      el('installed-total').innerText.includes((model.unique_bytes/1e9).toFixed(2)) &&
+      el('installed-profiles').querySelectorAll('section').length===1 && sent.length===initial
+      """)
+    check("""
+      command('benchmark_models').click();
+      last('benchmark_models',turbo) && model.active==='balanced'
+      """)
+    check("""
+      refresh(); command('verify_models').click(); last('verify_models',turbo)
+      """)
+    check("""
+      refresh(); el('reveal-models').click(); last('reveal_models')
+      """)
+    check("""
+      // Flush the close handler synchronously while the in-process WebView is inside the test driver.
+      const confirmRemove = () => {
+        el('remove-dialog').close('remove');
+        el('remove-dialog').dispatchEvent(new Event('close'));
+        el('remove-dialog').returnValue='';
+      };
+      const beforeRemove=sent.length;
+      command('remove_profile').click(); p(turbo).removal_bytes++; refresh(); confirmRemove();
+      const staleRejected=sent.length===beforeRemove;
+      command('remove_profile').click(); confirmRemove();
+      staleRejected && last('remove_profile',turbo) && sent.length===beforeRemove+1
+      """)
+    check("""
+      refresh(); manage('balanced').click(); command('remove_profile').click(); confirmRemove();
+      last('remove_current_profile','balanced')
+      """)
+    check("""
+      refresh(); el('clear-models').click(); model.clear_token='b'.repeat(64);refresh();confirmRemove();
+      const staleClearRejected=last('remove_current_profile','balanced');
+      el('clear-models').click();confirmRemove();
+      staleClearRejected && last('clear_models') && sent.at(-1).token===model.clear_token
+      """)
+    check("""
+      model.active=turbo; el('models-dialog').close(); refresh(); el('models-button').click();
+      !el('model-customize').hidden && paired()===turbo && el('install-models').hidden &&
+      el('use-asr-terms').disabled && !el('term-fields').disabled && !el('add-term').disabled
+      """)
+    check("""
+      el('model-presets').click();
+      optionIds().join()===model.tiers.join() && !optionIds().includes(turbo) &&
+      el('profile-list').querySelectorAll('section').length===1
+      """)
+    check("""
+      el('models-dialog').close(); model.active='balanced'; fullCatalog();
+      el('settings-button').click(); model.custom_folder=true; model.model_folder='New SSD'; refresh();
+      el('choose-model-folder').click();
+      last('choose_model_folder') && el('model-folder').innerText.includes('New SSD') &&
+      !el('restore-model-folder').hidden && !el('use-asr-terms').disabled
+      """)
+    check("""
+      el('restore-model-folder').click(); model.job={action:'move',stage:'moving',message:'복사 중'}; refresh();
+      last('restore_model_folder') && el('restore-model-folder').disabled &&
+      el('choose-model-folder').disabled && el('folder-status').innerText.includes('복사 중')
+      """)
+    check("""
+      model.job={action:'move',stage:'error',message:'폴더 오류'}; refresh();
+      el('folder-status').innerText.includes('폴더 오류') && !el('choose-model-folder').disabled
+      """)
+    check("""
+      el('settings-dialog').close(); model.job={}; refresh('live'); el('models-button').click();
+      el('model-custom').click(); change('model-asr','turbo');
+      const beforeDownload=sent.length;
+      el('install-models').click(); el('install-speaker').click(); el('analyze-device').click();
+      picker('.download-only').click();
+      el('models-dialog').open && el('choose-model-folder').disabled && el('restore-model-folder').disabled &&
+      sent.length===beforeDownload+1 && last('download_models',turbo)
+      """)
+    check("""
+      model.job={id:turbo, action:'download',stage:'downloading',total:1024,received:512,message:'번역 중 다운로드'};
+      refresh('live');el('install-models').click();
+      last('pause_install',turbo) && picker('.setup-message').innerText.includes('번역 중 다운로드')
+      """)
+    check("""
+      model.job.stage='paused';model.job.message='자동 정지';refresh('live');el('install-models').click();
+      last('resume_install',turbo) && picker('.setup-message').innerText.includes('자동 정지')
+      """)
+    check("""
+      refresh('live'); picker('.setup-cancel').click(); last('cancel_install',turbo)
+      """)
+    check("""
+      model.job.action='install'; refresh('live');
+      el('install-models').disabled && picker('.setup-cancel').disabled
       """)
     print("Model setup checks passed")
     exit(0)

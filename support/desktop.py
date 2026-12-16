@@ -27,6 +27,8 @@ ACTIONS = {
     "pause_caption_follow",
     "show_latest_captions",
     "analyze_device",
+    "reveal_models",
+    "restore_model_folder",
     "open_permissions",
     "open_microphone_permissions",
     "refresh",
@@ -36,6 +38,7 @@ ACTIONS = {
 }
 MODEL_ACTIONS = {
     "install_models",
+    "download_models",
     "pause_install",
     "resume_install",
     "cancel_install",
@@ -43,6 +46,7 @@ MODEL_ACTIONS = {
     "benchmark_models",
     "activate_profile",
     "remove_profile",
+    "remove_current_profile",
 }
 
 
@@ -76,6 +80,13 @@ class Bridge:
             return
         action = payload["type"]
         request = {"type": action}
+        if action == "choose_model_folder":
+            import webview
+
+            paths = webview.windows[0].create_file_dialog(webview.FileDialog.FOLDER)
+            if paths:
+                self._send(op="ui", data={"type": action, "parent": str(paths[0])})
+            return
         if action == "set_theme":
             theme = payload.get("theme")
             if theme in THEMES:
@@ -91,6 +102,11 @@ class Bridge:
             if not isinstance(ident, str) or not MODEL_ID.fullmatch(ident):
                 return
             request["id"] = ident
+        elif action == "clear_models":
+            token = payload.get("token")
+            if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token):
+                return
+            request["token"] = token
         elif action == "save_vocabulary":
             value = payload.get("vocabulary")
             if not isinstance(value, dict) or type(value.get("enabled")) is not bool:
@@ -122,6 +138,74 @@ class Bridge:
         if action == "ready":
             self.ready_worker = threading.current_thread()
         self._send(op="ui", data=request)
+
+
+def window_frame(areas, saved, scale=1.0):
+    # Restore only onto an attached monitor. Windows reports physical pixels.
+    left, top, width, height = areas[0]
+    w, h = round(720 * scale), round(840 * scale)
+    x = y = None
+    if isinstance(saved, list) and len(saved) == 4 and all(type(v) is int for v in saved):
+        sx, sy, w, h = saved
+        for ax, ay, aw, ah in areas:
+            if ax <= sx < ax + aw and ay <= sy < ay + ah:
+                left, top, width, height = ax, ay, aw, ah
+                x, y = sx, sy
+                break
+    w = max(round(520 * scale), min(w, width))
+    h = max(round(560 * scale), min(h, height))
+    if x is None:
+        x, y = left + (width - w) // 2, top + (height - h) // 2
+    return max(left, min(x, left + width - w)), max(top, min(y, top + height - h)), w, h
+
+
+def restore_window(window):
+    path = theme_path().with_name("window.json")
+    try:
+        saved = json.loads(path.read_text(encoding="ascii"))
+    except (ValueError, OSError):
+        saved = None
+
+    def save(frame):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(frame), encoding="ascii")
+        except OSError:
+            pass
+
+    host = window.native
+    if WINDOWS:
+        from System.Drawing import Rectangle
+        from System.Windows.Forms import FormStartPosition, FormWindowState, Screen
+
+        def bounds(rect):
+            return rect.X, rect.Y, rect.Width, rect.Height
+
+        def closing(sender, event):
+            save(bounds(host.Bounds if host.WindowState == FormWindowState.Normal else host.RestoreBounds))
+
+        screens = sorted(Screen.AllScreens, key=lambda screen: not screen.Primary)
+        areas = [bounds(screen.WorkingArea) for screen in screens]
+        host.StartPosition = FormStartPosition.Manual
+        host.Bounds = Rectangle(*window_frame(areas, saved, host.DeviceDpi / 96))
+        host.FormClosing += closing
+    else:
+        display = host.get_display()
+        monitors = [display.get_monitor(i) for i in range(display.get_n_monitors())]
+        monitors.sort(key=lambda monitor: monitor != display.get_primary_monitor())
+        areas = [(r.x, r.y, r.width, r.height) for r in (m.get_workarea() for m in monitors)]
+        if not areas:
+            return
+        x, y, w, h = window_frame(areas, saved)
+        host.resize(w, h)
+        if saved:
+            host.move(x, y)
+
+        def closing():
+            if not host.is_maximized():
+                save((*host.get_position(), *host.get_size()))
+
+        window.events.closing += closing
 
 
 def restrict_navigation(window):
@@ -416,11 +500,12 @@ def main():
         "CueThread",
         html=interface(init["html"]),
         js_api=bridge,
-        width=860,
-        height=740,
+        width=720,
+        height=840,
         min_size=(520, 560),
     )
     window.events.before_show += restrict_navigation
+    window.events.before_show += restore_window
 
     audio = Audio(send)
 
