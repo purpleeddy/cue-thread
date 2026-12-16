@@ -6,7 +6,7 @@
 |---|---|---|
 | macOS 26 이상 · Apple Silicon | DMG | 파일을 열고 CueThread를 응용 프로그램 폴더로 드래그하세요. 디스크를 추출한 뒤 응용 프로그램에서 실행하세요. |
 | Windows 11 x64 | Setup.exe (권장) | 설치를 마치면 시작 메뉴에서 CueThread를 열 수 있습니다. 현재 사용자 계정에만 설치됩니다. |
-| Windows 11 x64 | Portable.zip | 압축을 모두 풀고 폴더 안의 `CueThread.exe`를 실행하세요. `resources` 폴더를 함께 두세요. |
+| Windows 11 x64 | Portable.zip | 로컬 드라이브에 압축을 모두 풀고 `CueThread.exe`를 실행하세요. 같은 폴더의 DLL과 `resources`는 그대로 두세요. |
 | Ubuntu 24.04 x64 | DEB | 다운로드한 폴더에서 `sudo apt install ./CueThread-linux-x64.deb`를 실행한 뒤 앱 목록에서 CueThread를 엽니다. |
 | Ubuntu 24.04 ARM64 | 직접 빌드한 tar.gz | 압축을 푼 폴더에서 `./CueThread`를 실행하세요. |
 
@@ -14,13 +14,23 @@
 
 macOS 앱과 DMG는 Developer ID로 서명했으며 Apple 공증은 받지 않았습니다. Windows 앱과 설치 파일은 서명하지 않았습니다. 운영체제의 보안 설정에 따라 실행이 제한될 수 있습니다.
 
-Windows에서는 WebView2 Runtime, .NET Framework 4.8, Visual C++ x64 런타임이 필요합니다. Python 3.12는 포함되어 있습니다. 설치형과 포터블은 같은 Windows 계정의 모델과 번역 기록을 공유합니다. 다른 PC로 포터블 폴더만 옮기면 모델과 기록은 따라가지 않습니다. 설치형은 **설정 → 앱 → 설치된 앱**에서 제거할 수 있습니다. 앱을 제거해도 모델과 기록은 남습니다.
+### Windows 실행 환경
+
+기존 0.1.0 릴리스는 PC에 설치된 WebView2 Runtime, .NET Framework 4.8, Visual C++ x64 런타임을 사용합니다. 이 저장소에서 새로 빌드한 설치형과 포터블은 Python 3.12, .NET Desktop Runtime, WebView2, Visual C++ 및 OpenMP 실행 파일을 함께 제공합니다. 음성 인식과 번역 모델은 처음 사용할 때 따로 받습니다.
+
+네트워크 공유 폴더에서는 내장 WebView2를 실행할 수 없습니다. 설치 파일이나 ZIP을 로컬 드라이브에 저장하세요. 포터블을 업데이트할 때는 이전 폴더에 덮어쓰지 말고 새 폴더에 압축을 푸세요.
+
+설치형과 포터블은 같은 Windows 계정의 모델과 번역 기록을 공유합니다. 다른 PC로 포터블 폴더만 옮기면 모델과 기록은 따라가지 않습니다. 설치형은 **설정 → 앱 → 설치된 앱**에서 제거할 수 있습니다. 앱을 제거해도 모델과 기록은 남습니다.
+
+### Ubuntu 실행 환경
 
 Ubuntu 데스크톱에 필요한 시스템 패키지가 없으면 다음 명령으로 설치합니다. 일반 사용자로 실행하세요.
 
 ```sh
 sudo apt install python3.12 python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libpulse0 libgomp1 libsndfile1 xdg-utils pavucontrol fonts-noto-cjk
 ```
+
+### 공통 단축키
 
 Windows와 Linux에서는 Ctrl+Enter로 번역을 시작하거나 멈춥니다. Ctrl+1은 시스템 소리, Ctrl+2는 마이크를 전환합니다. 기본 출력 장치를 바꾼 후에는 해당 입력을 다시 켜세요. 출력 모니터를 찾지 못하면 캡처를 멈춥니다. 물리 마이크로 자동 전환하지 않습니다.
 
@@ -68,6 +78,10 @@ git clone https://github.com/ggml-org/llama.cpp.git target/llama-portable
 git -C target/llama-portable checkout 1579b02545274244eb159d204218d8dfab37baf0
 python support/build_portable.py target/llama-portable --output dist/local-test
 ```
+
+Windows는 Visual Studio의 x64 C++ 빌드 도구와 재배포용 CRT·OpenMP 파일이 필요합니다. `support/windows_runtime.py`에서 .NET과 WebView2의 버전과 해시를 고정합니다. 앱에 포함한 런타임은 자동으로 업데이트되지 않으므로 배포 전에 보안 업데이트를 확인하고 버전과 해시를 함께 갱신하세요. pywebview를 바꿀 때는 Windows 폴더 선택 대화상자 호환 코드도 확인하세요.
+
+Windows 빌드에서 `CueThread.exe --check-window`는 모델을 설치하거나 오디오를 캡처하지 않고 실제 창을 연 뒤 화면에서 준비 신호를 받으면 종료합니다. PowerShell에서는 `(Start-Process .\CueThread.exe -ArgumentList '--check-window' -Wait -PassThru).ExitCode`로 결과를 확인합니다. 성공하면 0입니다.
 
 Ubuntu에서는 `python3`을 사용합니다. 빌드 출력 폴더는 새 경로를 지정합니다. 실행 파일에 `--model-report`를 주면 기기와 모델 목록을 로컬에서 검사합니다. 설치 후 `--model-status`, `--check-local-translation`, `--replay-pcm support/sample.pcm`으로 확인할 수 있습니다. `--activate-installed`는 사용자 선택을 변경하므로 테스트할 때는 별도 절대 경로를 `CUETHREAD_MODEL_HOME`으로 지정합니다.
 

@@ -69,6 +69,7 @@ class Bridge:
 
     def __init__(self, send):
         self._send = send
+        self.ready_worker = None
 
     def post(self, payload: object) -> None:
         if not isinstance(payload, dict) or not isinstance(payload.get("type"), str):
@@ -118,6 +119,8 @@ class Bridge:
             request[key] = value
         elif action not in ACTIONS:
             return
+        if action == "ready":
+            self.ready_worker = threading.current_thread()
         self._send(op="ui", data=request)
 
 
@@ -126,9 +129,18 @@ def restrict_navigation(window):
     if window.gui.renderer != ("edgechromium" if WINDOWS else "gtkwebkit2"):
         return
     if WINDOWS:
+        # NavigateToString reports the encoded document during NavigationStarting.
+        # Allow only this exact in-memory document once, never arbitrary data URLs.
+        initial = "data:text/html;charset=utf-8;base64," + base64.b64encode(window.html.encode()).decode(
+            "ascii"
+        )
 
         def starting(sender, event):
-            if str(event.Uri) != "about:blank":
+            nonlocal initial
+            uri = str(event.Uri)
+            if initial is not None and uri == initial:
+                initial = None
+            elif uri != "about:blank":
                 event.Cancel = True
 
         window.native.webview.NavigationStarting += starting
@@ -330,12 +342,16 @@ class Audio:
                 self.send(op="frozen", session=session, source=source, epoch=epoch, end_ms=end)
 
 
-def commands(window, audio, lines):
+def commands(window, audio, lines, bridge):
     try:
         for line in lines:
             message = json.loads(line)
             op = message["op"]
             if op == "quit":
+                # pywebview returns the JS promise on the worker that called post().
+                # The launch check must not dispose WebView2 during that callback.
+                if bridge.ready_worker is not None:
+                    bridge.ready_worker.join(timeout=5)
                 break
             if op == "show":
                 # ASCII JS source also keeps WebKitGTK's byte length correct for Korean.
@@ -374,14 +390,35 @@ def main():
     init = json.loads(lines.readline())
     if init["op"] != "init":
         raise ValueError("Expected init")
+    resources = Path(sys.executable).parent.parent
+    dotnet = resources / "dotnet"
+    if WINDOWS and dotnet.is_dir():
+        from pythonnet import load
+
+        load("coreclr", dotnet_root=str(dotnet), runtime_config=str(dotnet / "ui.runtimeconfig.json"))
+        import clr
+
+        # These desktop types live in separate assemblies on modern .NET.
+        for assembly in (
+            "Microsoft.Win32.SystemEvents",
+            "System.Drawing.Primitives",
+            "System.Drawing.Common",
+            "System.Windows.Forms.Primitives",
+            "System.Windows.Forms",
+        ):
+            clr.AddReference(assembly)
     import webview
+
+    if WINDOWS and (resources / "webview2").is_dir():
+        webview.settings["WEBVIEW2_RUNTIME_PATH"] = str(resources / "webview2")
 
     webview.settings["ALLOW_FILE_URLS"] = False
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
+    bridge = Bridge(send)
     window = webview.create_window(
         "CueThread",
         html=interface(init["html"]),
-        js_api=Bridge(send),
+        js_api=bridge,
         width=860,
         height=740,
         min_size=(520, 560),
@@ -396,7 +433,7 @@ def main():
             print("CueThread requires WebView2 or WebKitGTK", file=sys.stderr)
             window.destroy()
             return
-        threading.Thread(target=commands, args=(window, audio, lines), daemon=True).start()
+        threading.Thread(target=commands, args=(window, audio, lines, bridge), daemon=True).start()
 
     window.events.shown += listen
     webview.start(gui="edgechromium" if WINDOWS else "gtk", private_mode=True)

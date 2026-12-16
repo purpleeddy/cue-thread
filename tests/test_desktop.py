@@ -7,7 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from support import desktop
 
@@ -16,6 +16,30 @@ class DesktopTests(unittest.TestCase):
     def setUp(self):
         self.messages = []
         self.send = lambda **message: self.messages.append(message)
+
+    @patch.object(desktop, "WINDOWS", True)
+    def test_webview2_accepts_only_its_initial_document_once(self):
+        window = MagicMock()
+        window.html = "<!doctype html><title>번역</title>"
+        window.gui.renderer = "edgechromium"
+        navigation = window.native.webview.NavigationStarting
+        desktop.restrict_navigation(window)
+        callback = navigation.__iadd__.call_args.args[0]
+        self.assertFalse(window.native.webview.AllowExternalDrop)
+        encoded = base64.b64encode(window.html.encode()).decode("ascii")
+        initial = "data:text/html;charset=utf-8;base64," + encoded
+        for uri, blocked in [
+            ("about:blank", False),
+            ("https://example.invalid/", True),
+            ("file:///example.html", True),
+            ("data:text/html;base64,QQ==", True),
+            (initial + "AAAA", True),
+            (initial, False),
+            (initial, True),
+        ]:
+            event = Mock(Uri=uri, Cancel=False)
+            callback(None, event)
+            self.assertEqual(event.Cancel, blocked)
 
     def test_allowlist_and_theme(self):
         api = desktop.Bridge(self.send)
@@ -144,10 +168,25 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual([m["start_ms"] for m in pcm], list(range(0, 100 + source * 20, 20)))
                 self.assertTrue(all(base64.b64decode(m["pcm"]) == block for m in pcm))
 
+    def test_launch_check_waits_for_the_ready_callback_before_disposal(self):
+        window = Mock()
+        bridge = desktop.Bridge(self.send)
+        with patch("threading.current_thread") as current:
+            bridge.post({"type": "ready"})
+        worker = current.return_value
+        window.destroy.side_effect = lambda: worker.join.assert_called_once_with(timeout=5)
+        desktop.commands(window, desktop.Audio(self.send), ['{"op":"quit"}'], bridge)
+        window.destroy.assert_called_once()
+
     def test_snapshot_data_and_eof(self):
         window = Mock()
         data = {"text": "한글'); window.close(); // \n🙂"}
-        desktop.commands(window, desktop.Audio(self.send), [json.dumps({"op": "show", "data": data})])
+        desktop.commands(
+            window,
+            desktop.Audio(self.send),
+            [json.dumps({"op": "show", "data": data})],
+            desktop.Bridge(self.send),
+        )
         script = window.run_js.call_args.args[0]
         self.assertTrue(script.isascii())
         self.assertEqual(json.loads(json.loads(script[len("window.cueReceive(JSON.parse(") : -2])), data)

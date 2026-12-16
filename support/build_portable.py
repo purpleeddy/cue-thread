@@ -97,15 +97,20 @@ def main():
         shutil.copy2(ROOT / "target/release" / ("cue-thread" + ext), base / ("CueThread" + ext))
         runtime = res / "runtime"
         if windows:
+            from windows_runtime import adapt_folder_dialog, bundle
+
             py = Path(tmp) / "python"
             run("uv", "python", "install", "--no-registry", "--no-bin", "-i", py, "3.12.13")
             shutil.copytree(next(py.glob("cpython-3.12.*-windows-*")), runtime)
+            bundle(base)
         configure(res, source, windows)
         interpreter = runtime / ("python.exe" if windows else "bin/python3")
         packages = runtime / ("Lib" if windows else "lib/python3.12") / "site-packages"
         pip = ["uv", "pip", "install", "--python", interpreter, "--target", packages]
         run(*pip, "-r", SUPPORT / "requirements-portable.txt")
         run(*pip, "--no-deps", QWEN)
+        if windows:
+            adapt_folder_dialog(res)
         run(
             interpreter,
             "-I",
