@@ -20,6 +20,8 @@ $portable = Join-Path $env:RUNNER_TEMP 'CueThread 포터블'
 7z x CueThread-windows-x64-Portable.zip "-o$portable" -bso0
 if ($LASTEXITCODE) { throw 'Portable extraction failed' }
 $folder = Join-Path $portable 'CueThread'
+if (Test-Path "$folder/resources/webview2") { throw 'Unexpected full browser runtime' }
+if (!(Test-Path "$folder/resources/MicrosoftEdgeWebview2Setup.exe")) { throw 'Missing WebView2 bootstrapper' }
 foreach ($file in 'pythonnet/runtime/Python.Runtime.dll', 'webview/lib/Microsoft.Web.WebView2.Core.dll') {
     Set-Content -LiteralPath "$folder/resources/runtime/Lib/site-packages/$file" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
 }

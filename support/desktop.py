@@ -409,9 +409,6 @@ def main():
             clr.AddReference(assembly)
     import webview
 
-    if WINDOWS and (resources / "webview2").is_dir():
-        webview.settings["WEBVIEW2_RUNTIME_PATH"] = str(resources / "webview2")
-
     webview.settings["ALLOW_FILE_URLS"] = False
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
     bridge = Bridge(send)

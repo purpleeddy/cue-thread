@@ -363,7 +363,7 @@ fn main() {
         Some("--check-window") => {
             let (events, _inbox) = mpsc::channel();
             if let Err(reason) =
-                platform::check_bundle().and_then(|_| platform::run_window(events, true))
+                platform::check_bundle(false).and_then(|_| platform::run_window(events, true))
             {
                 eprintln!("{reason}");
                 std::process::exit(1);
@@ -432,7 +432,7 @@ fn main() {
         _ => {}
     }
     #[cfg(all(windows, not(debug_assertions)))]
-    if let Err(reason) = platform::check_bundle() {
+    if let Err(reason) = platform::check_bundle(true) {
         platform::launch_error(reason);
     }
     let (events, inbox) = mpsc::channel();

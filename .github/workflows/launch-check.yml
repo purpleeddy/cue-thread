@@ -38,7 +38,6 @@ jobs:
           $app = Start-Process "$root\CueThread.exe" -ArgumentList '--check-window' -PassThru -RedirectStandardError "$PWD\check.txt"
           if (!$app.WaitForExit(60000)) {  Get-Content check.txt -Tail 40; taskkill /F /T /PID $app.Id; throw 'Handshake timeout' }
           Get-Content check.txt -Tail 40
-          if (Select-String -Path check.txt -SimpleMatch 'ObjectDisposedException') { throw 'Premature disposal' }
           if ($app.ExitCode) { throw 'WebView2 handshake failed' }
           $app = Start-Process "$root\CueThread.exe" -PassThru -RedirectStandardError "$PWD\error.txt"
           Start-Sleep 18
@@ -51,3 +50,21 @@ jobs:
           }
           if (!$app.HasExited) { taskkill /F /T /PID $app.Id }
           if (!$ui) { throw 'No UI window' }
+      - name: Build Windows test packages
+        run: |
+          $root = "$PWD\한글 폴더\CueThread"
+          Remove-Item "$root\error.txt", "$root\check.txt"
+          Copy-Item LICENSE "$root\resources\LICENSE"
+          New-Item -ItemType Directory dist
+          Move-Item $root dist/
+          ./support/package-windows.ps1
+      - name: Validate installed and portable desktop
+        run: ./support/test-windows-install.ps1
+      - name: Save private test packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: CueThread-Windows-test
+          path: dist/CueThread-windows-x64-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5

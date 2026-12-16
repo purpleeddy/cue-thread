@@ -6,7 +6,14 @@ Copy-Item "$PSScriptRoot/CueThread.ico" CueThread
 $zip = 'CueThread-windows-x64-Portable.zip'
 $setup = 'CueThread-windows-x64-Setup.exe'
 if (Test-Path $zip) { throw 'Expected a clean output directory' }
-7z a -tzip -mx=3 $zip CueThread -bso0
+# The Evergreen bootstrapper is updated in place. Verify its publisher before packaging.
+$bootstrap = Join-Path $PWD 'CueThread/resources/MicrosoftEdgeWebview2Setup.exe'
+Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $bootstrap
+$signature = Get-AuthenticodeSignature -FilePath $bootstrap
+if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Corporation') {
+    throw 'Invalid Microsoft WebView2 bootstrapper signature'
+}
+7z a -tzip -mx=7 $zip CueThread -bso0
 if ($LASTEXITCODE) { throw 'Portable archive failed' }
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$version" "$PSScriptRoot/windows.iss"
 if ($LASTEXITCODE) { throw 'Installer compilation failed' }

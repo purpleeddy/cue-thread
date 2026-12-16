@@ -15,7 +15,7 @@ SetupIconFile=CueThread.ico
 UninstallDisplayIcon={app}\CueThread.ico
 OutputDir=..\dist
 OutputBaseFilename=CueThread-windows-x64-Setup
-Compression=lzma2/fast
+Compression=lzma2/normal
 SolidCompression=yes
 ShowLanguageDialog=no
 
