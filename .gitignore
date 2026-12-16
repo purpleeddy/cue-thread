@@ -36,6 +36,10 @@ __pycache__/
 /docs/*
 !/docs/guide.md
 !/docs/platform.md
+!/docs/build.md
+!/docs/guide/
+/docs/guide/*
+!/docs/guide/*.png
 !/docs/third-party-notices.md
 !/docs/pipeline.html
 !/docs/design/

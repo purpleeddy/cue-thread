@@ -3,6 +3,17 @@ name: Desktop builds
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - '.gitignore'
+      - '.github/release-notes/**'
+      - '.github/packaging/release.md'
+      - '.github/workflows/build.yml'
+      - '.github/workflows/sign.yml'
+      - 'support/prepare_release.py'
+      - 'support/notarize-dmg.sh'
+      - 'tests/test_prepare_release.py'
   workflow_dispatch:
 
 permissions:

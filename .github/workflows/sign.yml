@@ -37,6 +37,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: build
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,16 +46,20 @@ jobs:
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
             python3 -m support.prepare_release check "$TAG"
-            BUILD_RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=success" \
+            BUILD_RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?branch=main&status=success" \
               --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id // empty')
             echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           fi
           [[ "$BUILD_RUN" =~ ^[0-9]+$ ]] || { echo 'Run Desktop builds on main first.'; exit 1; }
           endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN"
-          gh api "$endpoint" | jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+          gh api "$endpoint" > "$RUNNER_TEMP/build.json"
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
             .head_repository.full_name == $repo and .head_branch == "main" and
-            .path == ".github/workflows/build.yml" and .head_sha == $sha and
-            .conclusion == "success" and (.event == "push" or .event == "workflow_dispatch")'
+            .path == ".github/workflows/build.yml" and
+            .conclusion == "success" and (.event == "push" or .event == "workflow_dispatch")' "$RUNNER_TEMP/build.json"
+          source_sha=$(jq -r .head_sha "$RUNNER_TEMP/build.json")
+          python3 -m support.prepare_release verify-build "$source_sha"
+          echo "Build commit: $source_sha · Release commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           gh api "$endpoint/artifacts" | jq -e '
             [.artifacts[] | select(.expired == false) | .name] as $names |
             (["CueThread-linux-x64","CueThread-macos-arm64","CueThread-windows-x64"] - $names) == []'
@@ -64,7 +69,7 @@ jobs:
     needs: source
     environment: macos-signing
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,7 +96,7 @@ jobs:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
         run: bash support/sign-ci-macos.sh incoming/CueThread.app incoming/CueThread-macos-arm64.dmg
-      - name: Smoke test and checksum
+      - name: Smoke test
         env:
           CUETHREAD_MODEL_HOME: ${{ github.workspace }}/target/ci-models
         run: |
@@ -101,7 +106,16 @@ jobs:
           "$app/Contents/Resources/runtime/bin/speaker-python3" -I -c 'import sherpa_onnx'
           "$app/Contents/Resources/llama-server" --version
           "$app/Contents/MacOS/CueThread" --model-report > "$RUNNER_TEMP/model-report.json"
-          shasum -a 256 CueThread-macos-arm64.dmg > CueThread-macos-arm64.dmg.sha256
+      - name: Notarize and verify the release image
+        if: github.event_name == 'workflow_run'
+        env:
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: bash support/notarize-dmg.sh incoming/CueThread-macos-arm64.dmg
+      - name: Compute final checksum
+        working-directory: incoming
+        run: shasum -a 256 CueThread-macos-arm64.dmg > CueThread-macos-arm64.dmg.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: CueThread-macos-arm64-signed

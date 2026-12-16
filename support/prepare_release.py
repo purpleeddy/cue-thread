@@ -14,6 +14,41 @@ import tomllib
 from support.sync_release_links import BASE, BINARIES, REPO, SUMS, TAG, api, sync, update_body
 
 
+def build_recipe(ref):
+    data = subprocess.check_output(["git", "show", f"{ref}:.github/workflows/build.yml"])
+    return re.sub(rb"(?m)^    paths-ignore:\n(?:      - [^\n]+\n)+", b"", data, count=1)
+
+
+def verify_build(source, target):
+    """Allow only documentation, release tooling and build trigger changes."""
+    if not all(re.fullmatch("[a-f0-9]{40}", ref) for ref in (source, target)):
+        raise ValueError("Invalid build or release commit")
+    subprocess.run(["git", "merge-base", "--is-ancestor", source, target], check=True)
+    changes = (
+        subprocess.check_output(
+            ["git", "diff", "--name-only", "--no-renames", "-z", source, target, "--"]
+        )
+        .decode()
+        .split("\0")
+    )
+    for path in filter(None, changes):
+        if path.startswith(("docs/", ".github/release-notes/")) or path in {
+            "README.md",
+            ".gitignore",
+            ".github/packaging/release.md",
+            ".github/workflows/sign.yml",
+            "support/prepare_release.py",
+            "support/notarize-dmg.sh",
+            "tests/test_prepare_release.py",
+        }:
+            continue
+        if path == ".github/workflows/build.yml":
+            # A trigger filter may change without changing the package recipe.
+            if build_recipe(source) == build_recipe(target):
+                continue
+        raise ValueError(f"Build input changed: {path}. Run Desktop builds on main.")
+
+
 def check_source(tag, sha):
     if not re.fullmatch(TAG, tag) or not re.fullmatch("[a-f0-9]{40}", sha):
         raise ValueError("Invalid release tag or commit")
@@ -26,13 +61,40 @@ def check_source(tag, sha):
             raise ValueError("Release requires the current main commit and its matching tag")
 
 
-def ensure_unpublished(tag):
+def pending_draft(tag):
     releases = json.loads(api("releases?per_page=100", "--paginate", "--slurp"))
-    if any(item["tag_name"] == tag for page in releases for item in page):
-        raise ValueError("Release or draft already exists for this tag")
+    matches = [item for page in releases for item in page if item["tag_name"] == tag]
+    if not matches:
+        return None
+    item = matches[0]
+    if (
+        len(matches) != 1
+        or item.get("draft") is not True
+        or item.get("prerelease") is not False
+        or item.get("assets") != []
+        or item.get("name") != f"CueThread {tag[1:]}"
+        or item.get("target_commitish") != "main"
+        or item.get("body") != release_body(tag, tag)
+    ):
+        raise ValueError("Existing release or modified draft requires manual review")
+    return item
+
+
+def release_body(tag, sha):
+    if not re.fullmatch(TAG, tag):
+        raise ValueError("Invalid release tag")
+    path = Path(".github/release-notes") / f"{tag}.md"
+    notes = path.read_text(encoding="utf-8").strip()
+    if not notes or "## 다운로드" in notes.splitlines():
+        raise ValueError(f"Expected version changes without a download section in {path}")
+    template = Path(".github/packaging/release.md").read_text(encoding="utf-8")
+    return template.format(
+        notes=notes, assets=f"{BASE}/releases/download/{tag}", docs=f"{BASE}/blob/{sha}/docs"
+    )
 
 
 def prepare(directory, tag, sha):
+    body = release_body(tag, sha)
     digests = {}
     for name in BINARIES:
         path = directory / name
@@ -50,35 +112,41 @@ def prepare(directory, tag, sha):
     digests[SUMS] = hashlib.sha256(manifest).hexdigest()
     assets = f"{BASE}/releases/download/{tag}"
     links = {name: f"{assets}/{name}?v={value[:12]}" for name, value in digests.items()}
-    template = Path(".github/packaging/release.md").read_text(encoding="utf-8")
-    body = template.format(assets=assets, docs=f"{BASE}/blob/{sha}/docs")
     return update_body(body, links, tag, sha), digests
 
 
 def publish(tag, sha):
-    ensure_unpublished(tag)
+    existing = pending_draft(tag)
     directory = Path("packages")
     body, digests = prepare(directory, tag, sha)
-    # Create a new draft only. Never replace files on a published release.
-    draft = json.loads(
-        api(
-            "releases",
-            "-X",
-            "POST",
-            "--input",
-            "-",
-            data=json.dumps(
-                dict(
-                    tag_name=tag,
-                    target_commitish=sha,
-                    name=f"CueThread {tag[1:]}",
-                    body=body,
-                    draft=True,
-                )
-            ).encode(),
+    if existing:
+        endpoint = f"releases/{int(existing['id'])}"
+        draft = json.loads(api(endpoint))
+        if any(
+            draft.get(k) != existing[k]
+            for k in ("draft", "prerelease", "assets", "name", "tag_name", "target_commitish", "body")
+        ):
+            raise ValueError("Release draft changed before upload")
+    else:
+        draft = json.loads(
+            api(
+                "releases",
+                "-X",
+                "POST",
+                "--input",
+                "-",
+                data=json.dumps(
+                    dict(
+                        tag_name=tag,
+                        target_commitish=sha,
+                        name=f"CueThread {tag[1:]}",
+                        body=body,
+                        draft=True,
+                    )
+                ).encode(),
+            )
         )
-    )
-    endpoint = f"releases/{int(draft['id'])}"
+        endpoint = f"releases/{int(draft['id'])}"
     subprocess.run(
         ["gh", "release", "upload", tag, "--repo", REPO, *(directory / name for name in digests)],
         check=True,
@@ -89,24 +157,37 @@ def publish(tag, sha):
     if (
         not current["draft"]
         or current["tag_name"] != tag
-        or current["body"] != body
+        or current["body"] != (existing["body"] if existing else body)
+        or current.get("prerelease") is not False
+        or current.get("name") != f"CueThread {tag[1:]}"
         or len(current["assets"]) != len(expected)
         or actual != expected
     ):
         raise ValueError("Draft or uploaded package digests changed")
     check_source(tag, sha)
-    api(endpoint, "-X", "PATCH", "--input", "-", data=b'{"draft":false}')
+    api(
+        endpoint,
+        "-X",
+        "PATCH",
+        "--input",
+        "-",
+        data=json.dumps({"draft": False, "body": body, "target_commitish": sha}).encode(),
+    )
     sync(tag, sha)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["check", "publish"])
-    parser.add_argument("tag")
+    parser.add_argument("action", choices=["check", "publish", "verify-build"])
+    parser.add_argument("ref")
     args = parser.parse_args()
     commit = os.environ["GITHUB_SHA"]
-    check_source(args.tag, commit)
+    if args.action == "verify-build":
+        verify_build(args.ref, commit)
+        raise SystemExit(0)
+    check_source(args.ref, commit)
     if args.action == "check":
-        ensure_unpublished(args.tag)
+        release_body(args.ref, commit)
+        pending_draft(args.ref)
     else:
-        publish(args.tag, commit)
+        publish(args.ref, commit)

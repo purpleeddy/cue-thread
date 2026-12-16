@@ -49,8 +49,23 @@ class ReleaseTests(unittest.TestCase):
             release.prepare(self.directory, self.tag, self.sha)
         self.assertFalse((self.directory / release.SUMS).exists())
 
+    def test_missing_notes_stop_release_before_packaging(self):
+        with self.assertRaises(FileNotFoundError):
+            release.prepare(self.directory, "v999999.0.0", self.sha)
+        self.assertFalse((self.directory / release.SUMS).exists())
+
+    @patch.object(Path, "read_text")
+    def test_invalid_notes(self, read):
+        for notes in ("  ", "## 변경 사항\n\n## 다운로드"):
+            read.return_value = notes
+            with self.assertRaises(ValueError):
+                release.release_body(self.tag, self.sha)
+
     def test_links_and_checksums(self):
         body, hashes = release.prepare(self.directory, self.tag, self.sha)
+        notes = Path(f".github/release-notes/{self.tag}.md").read_text(encoding="utf-8").strip()
+        self.assertTrue(body.startswith(notes + "\n\n## 다운로드"))
+        self.assertEqual(body.count("## 다운로드"), 1)
         self.assertEqual(len(hashes), 5)
         for name, digest in hashes.items():
             self.assertIn(f"/{self.tag}/{name}?v={digest[:12]}", body)
@@ -66,7 +81,14 @@ class ReleaseTests(unittest.TestCase):
             {"name": name, "state": "uploaded", "digest": "sha256:" + digest}
             for name, digest in digests.items()
         ]
-        draft = dict(draft=True, tag_name=self.tag, body=body, assets=assets)
+        draft = dict(
+            draft=True,
+            prerelease=False,
+            name=f"CueThread {self.tag[1:]}",
+            tag_name=self.tag,
+            body=body,
+            assets=assets,
+        )
         with patch.object(release, "prepare", return_value=(body, digests)):
             api.side_effect = ["[]", '{"id":7}', json.dumps({**draft, "assets": assets[:-1]})]
             with self.assertRaises(ValueError):
@@ -79,3 +101,59 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(api.call_args.args[:3], ("releases/8", "-X", "PATCH"))
             sync.assert_called_once_with(self.tag, self.sha)
             self.assertNotIn("--clobber", upload.call_args.args[0])
+
+    @patch.object(release, "sync")
+    @patch.object(release.subprocess, "run")
+    @patch.object(release, "api")
+    def test_exact_empty_draft_can_be_completed_without_overwriting_edits(self, api, upload, sync):
+        draft = dict(
+            id=42,
+            draft=True,
+            prerelease=False,
+            target_commitish="main",
+            tag_name=self.tag,
+            name=f"CueThread {self.tag[1:]}",
+            body=release.release_body(self.tag, self.tag),
+            assets=[],
+        )
+        for change in ({"assets": [{}]}, {"body": "edited"}, {"draft": False}, {"prerelease": True}):
+            api.return_value = json.dumps([[{**draft, **change}]])
+            with self.assertRaises(ValueError):
+                release.publish(self.tag, self.sha)
+        upload.assert_not_called()
+        body, digests = release.prepare(self.directory, self.tag, self.sha)
+        assets = [dict(name=k, digest="sha256:" + v, state="uploaded") for k, v in digests.items()]
+        commit = json.dumps({"sha": self.sha})
+        api.side_effect = [
+            json.dumps([[draft]]),
+            json.dumps(draft),
+            json.dumps({**draft, "assets": assets}),
+            commit,
+            commit,
+            "{}",
+        ]
+        with patch.object(release, "prepare", return_value=(body, digests)):
+            release.publish(self.tag, self.sha)
+        self.assertEqual(api.call_args.args[:3], ("releases/42", "-X", "PATCH"))
+        self.assertEqual(json.loads(api.call_args.kwargs["data"])["body"], body)
+        sync.assert_called_once_with(self.tag, self.sha)
+
+    @patch.object(release.subprocess, "run")
+    @patch.object(release.subprocess, "check_output")
+    def test_reuse_requires_unchanged_build_inputs(self, output, run):
+        old = b"on:\n  push:\n    branches: [main]\njobs: {}\n"
+        new = old.replace(b"jobs:", b"    paths-ignore:\n      - 'docs/**'\njobs:")
+        paths = b"docs/guide.md\0.github/workflows/build.yml\0support/prepare_release.py\0"
+        output.side_effect = [paths, old, new]
+        release.verify_build(self.sha, "b" * 40)
+        run.assert_called_once_with(
+            ["git", "merge-base", "--is-ancestor", self.sha, "b" * 40], check=True
+        )
+        for changes in (
+            [paths, old, new + b"env: {}\n"],
+            [b"docs/build.md\0ui/app.js\0"],
+            [b"Cargo.lock\0"],
+        ):
+            output.side_effect = changes
+            with self.assertRaises(ValueError):
+                release.verify_build(self.sha, "b" * 40)
