@@ -22,12 +22,19 @@ jobs:
       - name: Launch the published executable
         run: |
           $exe = "$PWD\한글 폴더\CueThread\CueThread.exe"
-          $app = Start-Process $exe -PassThru -RedirectStandardError "$PWD\error.txt" -RedirectStandardOutput "$PWD\out.txt"
-          Start-Sleep 12
+          $app = Start-Process $exe -WorkingDirectory (Split-Path $exe) -PassThru
+          Start-Sleep 14
           $app.Refresh()
           Write-Host "Exited $($app.HasExited), code $($app.ExitCode)"
-          Get-Process -Name python,msedgewebview2,CueThread -ErrorAction SilentlyContinue | Select-Object Id,Name,MainWindowTitle
-          Get-Content error.txt -Tail 40
-          Get-Content out.txt -Tail 8
-          if ($app.HasExited) { throw 'App quit' }
-          taskkill /F /T /PID $app.Id
+          $ui = Get-Process -Name python -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'CueThread' }
+          if ($ui) { Write-Host "Window=$($ui.MainWindowTitle), responding=$($ui.Responding)" }
+          if (!$app.HasExited) { taskkill /F /T /PID $app.Id }
+          if (!$ui) { throw 'No UI window' }
+      - name: Simulate a portable EXE without its resources
+        run: |
+          Copy-Item "$PWD\한글 폴더\CueThread\CueThread.exe" "$PWD\CueThread.exe"
+          $app = Start-Process "$PWD\CueThread.exe" -PassThru -RedirectStandardError "$PWD\error.txt"
+          Start-Sleep 6
+          Write-Host "Exited $($app.HasExited), code $($app.ExitCode)"
+          Get-Content error.txt -Tail 8
+          if (!$app.HasExited) { taskkill /F /T /PID $app.Id }
