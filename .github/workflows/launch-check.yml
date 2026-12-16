@@ -1,0 +1,33 @@
+name: Windows launch check
+on:
+  push:
+    branches: [checks/windows-launch]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Verify signed-in download and inspect WebView2 availability
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.1.0 -R $env:GITHUB_REPOSITORY -p '*Portable.zip'
+          $zip = 'CueThread-windows-x64-Portable.zip'
+          if ((Get-FileHash $zip).Hash -ne 'ffe7ab85b6ec2348630a1fa8ce7132cc5a841b40e1734ea569be56d98ff661b7') { throw 'Checksum error' }
+          7z x $zip -o"한글 폴더" -bso0
+          if ($LASTEXITCODE) { throw 'Extraction error' }
+          Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -ErrorAction Continue | Select-Object Name
+      - name: Launch the published executable
+        run: |
+          $exe = "$PWD\한글 폴더\CueThread\CueThread.exe"
+          $app = Start-Process $exe -PassThru -RedirectStandardError "$PWD\error.txt" -RedirectStandardOutput "$PWD\out.txt"
+          Start-Sleep 12
+          $app.Refresh()
+          Write-Host "Exited $($app.HasExited), code $($app.ExitCode)"
+          Get-Process -Name python,msedgewebview2,CueThread -ErrorAction SilentlyContinue | Select-Object Id,Name,MainWindowTitle
+          Get-Content error.txt -Tail 40
+          Get-Content out.txt -Tail 8
+          if ($app.HasExited) { throw 'App quit' }
+          taskkill /F /T /PID $app.Id
