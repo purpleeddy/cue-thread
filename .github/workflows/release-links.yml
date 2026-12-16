@@ -1,0 +1,37 @@
+name: Verify release downloads
+
+on:
+  release:
+    types: [published, edited]
+  # Replacing only the assets may leave the release body untouched.
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (defaults to latest)
+        required: false
+      source:
+        description: Full build commit SHA for a replacement under an existing tag
+        required: false
+
+permissions: {}
+
+jobs:
+  links:
+    if: github.repository == 'purpleeddy/cue-thread' && !github.event.release.prerelease && !github.event.release.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Verify checksums and refresh download links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name || 'latest' }}
+          SOURCE: ${{ inputs.source }}
+        run: python3 -I support/sync_release_links.py "$TAG" --source "$SOURCE" --apply
