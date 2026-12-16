@@ -104,19 +104,6 @@ class OpenFolderDialog:
     module.write_bytes((text[:start] + replacement + text[end:]).encode("utf-8"))
 
 
-def remove_build_files(runtime):
-    """The inference host never compiles Python or PyTorch extensions."""
-    torch = runtime / "Lib/site-packages/torch"
-    for directory in (runtime / "include", runtime / "libs", torch / "include"):
-        if directory.is_dir():
-            shutil.rmtree(directory)
-    for library in (torch / "lib").glob("*.lib"):
-        library.unlink()
-    for cache in runtime.rglob("__pycache__"):
-        if cache.is_dir():
-            shutil.rmtree(cache)
-
-
 def bundle(base):
     resources = base / "resources"
     install_vc_runtime(base)

@@ -23,7 +23,7 @@ hdiutil create -quiet -volname CueThread -srcfolder "$work/volume" -fs HFS+ -for
 hdiutil attach -quiet -nobrowse -mountpoint "$work/mount" "$work/stage.dmg"
 PYTHONPATH="${CUETHREAD_DMG_TOOLS:-target/dmg-tools}" python3 -B .github/packaging/layout.py "$work/mount"
 hdiutil detach -quiet "$work/mount"
-hdiutil convert -quiet "$work/stage.dmg" -format UDZO -o "$image"
+hdiutil convert -quiet "$work/stage.dmg" -format ULMO -o "$image"
 codesign --force --sign "$identity" --timestamp --identifier com.cuethread.mac.dmg "$image"
 codesign --verify --strict "$image"
 codesign -dv --verbose=4 "$image" 2>&1 | grep '^Timestamp=' >/dev/null

@@ -30,5 +30,5 @@ Description: Local live English to Korean captions
 EOF
 chmod -R a+rX,go-w "$stage/opt"
 file=dist/CueThread-linux-x64.deb
-dpkg-deb --root-owner-group -Zzstd -z6 --build "$stage" "$file"
+dpkg-deb --root-owner-group -Zxz -z6 --build "$stage" "$file"
 (cd dist && sha256sum CueThread-linux-x64.deb > CueThread-linux-x64.deb.sha256)

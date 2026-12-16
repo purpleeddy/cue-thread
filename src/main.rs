@@ -359,12 +359,15 @@ fn main() {
             }
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         Some("--check-window") => {
             let (events, _inbox) = mpsc::channel();
-            if let Err(reason) =
-                platform::check_bundle(false).and_then(|_| platform::run_window(events, true))
-            {
+            #[cfg(windows)]
+            if let Err(reason) = platform::check_bundle(false) {
+                eprintln!("{reason}");
+                std::process::exit(1);
+            }
+            if let Err(reason) = platform::run_window(events, true) {
                 eprintln!("{reason}");
                 std::process::exit(1);
             }

@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from support import build_portable
 from support import windows_runtime as runtime
 
 
@@ -46,7 +47,7 @@ class WindowsRuntimeTests(unittest.TestCase):
             for file in keep + drop:
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.touch()
-            runtime.remove_build_files(root)
+            build_portable.remove_build_files(root, torch.parent)
             self.assertTrue(all(file.exists() for file in keep))
             self.assertFalse(any(file.exists() for file in drop))
 

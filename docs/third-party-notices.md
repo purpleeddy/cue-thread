@@ -7,6 +7,10 @@
 
 별도로 내려받는 모델 가중치와 평가 데이터에는 각각의 라이선스가 적용됩니다. 앱 소스 코드 라이선스는 이 자료에 대한 권리를 부여하지 않습니다.
 
+## Windows 및 Ubuntu 음성 인식
+
+[Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR)의 일본어 정렬용 모듈은 해당 기능을 호출할 때만 불러오도록 수정했습니다. CueThread는 이 기능을 사용하지 않으며 일본어 정렬 사전은 포함하지 않습니다.
+
 ## Windows 실행 환경
 
 - Windows 빌드에는 [Microsoft Edge WebView2 Evergreen 설치 도구](https://developer.microsoft.com/microsoft-edge/webview2/), [.NET Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0), [Visual C++ 재배포 파일](https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files)이 포함됩니다. 각 구성 요소에는 해당 배포자의 라이선스가 적용됩니다.

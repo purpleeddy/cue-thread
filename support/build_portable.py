@@ -1,6 +1,7 @@
 """Native Windows x64 / Ubuntu 24.04 release builder. No user models are accessed."""
 
 import argparse
+import hashlib
 import platform
 import shutil
 import subprocess
@@ -47,6 +48,8 @@ def build_server(source, build, dest):
     run("cmake", "--build", build, "--config", "Release", "--target", "llama-server", "-j4")
     (binary,) = (build / "bin").rglob(dest.name)
     shutil.copy2(binary, dest)
+    if sys.platform == "linux":
+        run("strip", "--strip-unneeded", dest)
     version = subprocess.check_output([dest, "--version"], stderr=subprocess.STDOUT)
     if REV[:7].encode() not in version:
         raise SystemExit("Unexpected server build")
@@ -65,6 +68,35 @@ def configure(resources, source, windows):
         (runtime / "pyvenv.cfg").write_text(
             "home = /usr/bin\ninclude-system-site-packages = true\nversion = 3.12\n", encoding="ascii"
         )
+
+
+def remove_build_files(runtime, packages):
+    """The inference host never compiles Python or PyTorch extensions."""
+    torch = packages / "torch"
+    for directory in (runtime / "include", runtime / "libs", torch / "include"):
+        if directory.is_dir():
+            shutil.rmtree(directory)
+    for library in (torch / "lib").glob("*.lib"):
+        library.unlink()
+    for cache in runtime.rglob("__pycache__"):
+        if cache.is_dir():
+            shutil.rmtree(cache)
+
+
+def defer_alignment_import(packages):
+    # Qwen-ASR imports its optional Japanese aligner even for English transcription.
+    # Loading that dictionary fails on non-ASCII Windows paths. We never request alignment.
+    module = packages / "qwen_asr/inference/qwen3_forced_aligner.py"
+    source = module.read_bytes()
+    if hashlib.sha256(source).hexdigest() != (
+        "fb586127507c5980d11c6d848b530e652afad3ae0707cba6eb0c90377b2a2111"
+    ):
+        raise ValueError("Review the optional alignment import before updating Qwen-ASR")
+    source = source.replace(b"import nagisa", b"# CueThread: defer the optional Japanese tokenizer.")
+    source = source.replace(
+        b"        words = nagisa.", b"        import nagisa\n\n        words = nagisa."
+    )
+    module.write_bytes(source)
 
 
 def main():
@@ -95,9 +127,11 @@ def main():
             shutil.copy2(SUPPORT / "model_worker.py", res / "model_worker.py")
         build_server(source, Path(tmp) / "build", res / ("llama-server" + ext))
         shutil.copy2(ROOT / "target/release" / ("cue-thread" + ext), base / ("CueThread" + ext))
+        if not windows:
+            run("strip", "--strip-unneeded", base / "CueThread")
         runtime = res / "runtime"
         if windows:
-            from windows_runtime import adapt_folder_dialog, bundle, remove_build_files
+            from windows_runtime import adapt_folder_dialog, bundle
 
             py = Path(tmp) / "python"
             run("uv", "python", "install", "--no-registry", "--no-bin", "-i", py, "3.12.13")
@@ -111,7 +145,8 @@ def main():
         run(*pip, "--no-deps", QWEN)
         if windows:
             adapt_folder_dialog(res)
-            remove_build_files(runtime)
+        defer_alignment_import(packages)
+        remove_build_files(runtime, packages)
         run(
             interpreter,
             "-I",
