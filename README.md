@@ -26,8 +26,8 @@ CueThread는 시스템 소리와 마이크를 따로 처리합니다. 마이크�
 | 운영체제 | 다운로드 |
 | :--- | :--- |
 | **macOS** 26 이상 · Apple Silicon | [.dmg][mac] |
-| **Windows** 11 x64 · 시험판 | [Installer (.exe)][setup] · [Portable (.zip)][zip] |
-| **Ubuntu** 24.04 x64 · 시험판 | [.deb][deb] |
+| **Windows** 11 x64 | [Installer (.exe)][setup] · [Portable (.zip)][zip] |
+| **Ubuntu** 24.04 x64 | [.deb][deb] |
 
 [설치 방법](docs/platform.md) · [릴리스 노트](https://github.com/purpleeddy/cue-thread/releases/latest) · [SHA-256 체크섬][sha]
 

@@ -5,8 +5,8 @@
 | 운영체제 | 다운로드 |
 | :--- | :--- |
 | macOS 26 이상 · Apple Silicon | [.dmg]({assets}/CueThread-macos-arm64.dmg) |
-| Windows 11 x64 · 시험판 | [Installer (.exe)]({assets}/CueThread-windows-x64-Setup.exe) · [Portable (.zip)]({assets}/CueThread-windows-x64-Portable.zip) |
-| Ubuntu 24.04 x64 · 시험판 | [.deb]({assets}/CueThread-linux-x64.deb) |
+| Windows 11 x64 | [Installer (.exe)]({assets}/CueThread-windows-x64-Setup.exe) · [Portable (.zip)]({assets}/CueThread-windows-x64-Portable.zip) |
+| Ubuntu 24.04 x64 | [.deb]({assets}/CueThread-linux-x64.deb) |
 
 처음 실행할 때 **새 번역**에서 기기에 맞는 추천 모델을 다운로드하세요.
 
