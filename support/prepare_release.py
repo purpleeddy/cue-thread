@@ -38,6 +38,7 @@ def verify_build(source, target):
             ".github/packaging/release.md",
             ".github/workflows/sign.yml",
             "support/prepare_release.py",
+            "support/notarize-dmg.sh",
             "tests/test_prepare_release.py",
         }:
             continue

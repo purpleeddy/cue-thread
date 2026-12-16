@@ -82,7 +82,17 @@ macOS 앱과 DMG에 서명한 뒤 설치 파일 네 개와 `SHA256SUMS.txt`를 �
 
 개발자 인증서와 개인 키를 포함하는 암호화된 PKCS#12의 Base64 값은 `macos-signing` 환경의 `MACOS_CERTIFICATE_P12`, 암호는 `MACOS_CERTIFICATE_PASSWORD` Secret으로 관리합니다. 환경에서는 main 브랜치만 허용합니다. 인증서 갱신 시 두 값을 함께 교체합니다. 서명 단계 종료 시 임시 키체인을 삭제합니다. 저장소가 공개되거나 협업자가 추가되면 환경 승인자와 main 보호 규칙을 재검토하세요.
 
-서명만으로 Apple 공증이 완료되지는 않습니다. 수동 서명은 GitHub Releases에 게시하지 않습니다. 자동 배포와 수동 서명 모두 Apple 공증은 제출하지 않습니다.
+수동 서명은 공증과 릴리스 게시를 생략합니다. 태그로 자동 배포할 때는 서명한 DMG를 Apple에 제출합니다. `macos-signing` 환경에 App Store Connect 팀 API 키 원문(`NOTARY_KEY_P8`), 키 ID(`NOTARY_KEY_ID`), 발급자 ID(`NOTARY_ISSUER_ID`)를 각각 Secret으로 등록하세요. 키 파일을 저장소에 넣지 마세요.
+
+Apple이 승인하면 DMG에 공증 티켓을 첨부하고 Gatekeeper로 DMG와 내부 앱을 확인합니다. 이 검사에 통과한 파일로 SHA-256을 계산합니다. 공증이나 검증에 실패하면 게시하지 않습니다.
+
+로컬에서 기존 서명본을 공증하려면 처음 한 번 `xcrun notarytool store-credentials CueThread`로 인증 정보를 키체인에 저장하세요. 앱 전용 암호는 터미널의 입력 요청에만 입력합니다.
+
+```sh
+bash support/notarize-dmg.sh CueThread-macos-arm64.dmg
+```
+
+이미 티켓을 첨부한 파일은 같은 명령 끝에 `--verify`를 붙여 제출 없이 검증할 수 있습니다. 공증 후에는 DMG의 해시가 달라지므로 체크섬과 다운로드 링크를 함께 갱신하세요.
 
 ## 구현 참고 자료
 
