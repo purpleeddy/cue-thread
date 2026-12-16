@@ -15,7 +15,7 @@
     models: $('models-dialog'), modelsButton: $('models-button'),
     settings: $('settings-dialog'), settingsButton: $('settings-button'), closeSettings: $('close-settings'),
     record: $('record-button'), recordLabel: $('record-label'), recordIcon: $('record-icon'),
-    cancel: $('cancel-to-home'), systemInput: $('system-input'), microphoneInput: $('microphone-input'),
+    systemInput: $('system-input'), microphoneInput: $('microphone-input'),
     systemState: $('system-input-state'), microphoneState: $('microphone-input-state'),
     status: $('status-text'), indicator: $('session-indicator'), phase: $('phase-label'), elapsed: $('elapsed'),
     scroll: $('transcript-scroll'), list: $('caption-list'), empty: $('empty-state'),
@@ -37,7 +37,7 @@
   const finiteMs = (value) => Number.isFinite(value) && value >= 0 ? value : 0;
   const text = (value) => typeof value === 'string' ? value : '';
   const emptyLibrary = { audio: readAudio(), show: false, sessions: [], selected: null, message: '', busy: false, can_save: false };
-  let state = { phase: 'idle', status: '이 Mac에서 음성 인식과 번역을 처리합니다.', action: '', elapsed_ms: 0, models: { profiles: [], tiers: [], hy: false, qwen: false, installing: false, message: '' }, inputs: { system: { enabled: true, state: 'ready' }, microphone: { enabled: false, state: 'off' } }, captions: [], history: { older_count: 0, newer_count: 0, evicted: 0, translation_omitted: 0, preview_skipped: 0 }, library: { ...emptyLibrary, show: true } };
+  let state = { phase: 'idle', status: '', action: '', elapsed_ms: 0, models: { profiles: [], tiers: [], hy: false, qwen: false, installing: false, message: '' }, inputs: { system: { enabled: true, state: 'ready' }, microphone: { enabled: false, state: 'off' } }, captions: [], history: { older_count: 0, newer_count: 0, evicted: 0, translation_omitted: 0, preview_skipped: 0 }, library: { ...emptyLibrary, show: true } };
   let nativeReady = false;
   let elapsedAnchor = performance.now();
   let timer = null;
@@ -595,9 +595,21 @@
     }
     return wave;
   }
-  const welcome = document.querySelector('.welcome-wave');
-  welcome.prepend(modelWave(2));
-  welcome.append(modelWave(2));
+  // Static strands taper toward the mark, independent of the live input meters.
+  const strands = $('wave-strands');
+  for (let i = 0; i <= 10; i++) {
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    const t = i / 10;
+    const x = 55 + 14 * t;
+    const crest = 24 - 16 * t, trough = 8 + 14 * t;
+    line.setAttribute('d', `M0 0 C16 0 23 ${8 - 6 * t} 33 0
+      C43 ${6 * t - 8} ${x - 9} ${-crest} ${x} ${-crest}
+      C${x + 16} ${-crest} ${x + 22} ${trough} ${x + 37} ${trough}
+      C${x + 52} ${trough} 121 ${-6 + 5 * t} 142 0`);
+    line.setAttribute('stroke-width', i === 0 || i === 10 ? '1.6' : '1');
+    line.setAttribute('opacity', i === 0 || i === 10 ? '1' : '.42');
+    strands.append(line);
+  }
 
   function setupPicker(card) {
     const picker = card.querySelector('.model-picker');
@@ -923,24 +935,47 @@
       recommended ? '추천 구성의 번역 모델을 선택했어요.' : '함께 쓸 수 있는 번역 모델을 선택했어요.');
   });
 
+  function renderRemoveButton(button, label) {
+    button.classList.add('installed-remove');
+    button.title = '모델 삭제';
+    button.setAttribute('aria-label', label);
+    if (!button.firstElementChild) {
+      button.replaceChildren($('library-icons').content.lastElementChild.cloneNode(true));
+    }
+  }
+
   function removalPlan(profile) {
     const current = profile.id === state.models.active;
     const impact = (profile.removal_affects || []).map(id => profileById(id)?.name || id);
+    const parts = profile.removal_parts || [];
+    const kept = profile.id === 'speaker' || !parts.length ? [] :
+      [[profile.qwen, profile.asr], [profile.hy, profile.translation]]
+        .filter(([key]) => key && !parts.includes(key)).map(([, label]) => label);
+    const alternative = current && state.models.profiles.some(p =>
+      p.installed && p.id !== profile.id && !(profile.removal_affects || []).includes(p.id));
     const info = [
-      current && '사용 중인 구성입니다. 다시 번역하려면 모델을 선택해야 합니다.',
-      impact.length && '공유 파일을 함께 쓰는 ' + impact.join(', ') + ' 구성도 다시 설치해야 합니다.',
-      profile.removal_bytes > 0 && '확보할 공간 ' + size(profile.removal_bytes)
+      current && (alternative ? '다음 번역을 시작하려면 다른 모델을 선택해 주세요.' :
+        '마지막 번역 모델입니다. 다시 번역하려면 모델을 설치해야 합니다.'),
+      profile.id === 'speaker' && '새 번역에서 화자를 구분하려면 다시 설치해야 합니다.',
+      kept.length && '유지되는 공유 모델 · ' + kept.join(', '),
+      impact.length && '다시 설치해야 하는 구성 · ' + impact.slice(0, 3).join(', ') +
+        (impact.length > 3 ? ' 외 ' + (impact.length - 3) + '개' : '')
     ].filter(Boolean);
-    return { id: profile.id, current, info: info.join(' '), bytes: profile.removal_bytes };
+    return { id: profile.id, current, info: info.join('\n'), bytes: profile.removal_bytes, parts, impact };
   }
-  function confirmRemoval(profile) {
+  function showRemoval(title, plan) {
     const dialog = $('remove-dialog');
-    const plan = removalPlan(profile);
-    setText($('remove-title'), profile.name + ' 모델을 삭제할까요?');
+    setText($('remove-title'), title);
     setText($('remove-impact'), plan.info);
+    $('remove-impact').hidden = !plan.info;
+    setText($('remove-space'), plan.bytes ? '확보할 공간 ' + size(plan.bytes) : '');
     dialog.dataset.plan = JSON.stringify(plan);
     dialog.returnValue = '';
     dialog.showModal();
+  }
+  function confirmRemoval(profile) {
+    if (!profile?.removable || active() || pendingModel || jobBusy() || state.models.scanning) return;
+    showRemoval('‘' + profile.name + '’ 모델을 삭제할까요?', removalPlan(profile));
   }
 
   function profileStatus(p) {
@@ -978,7 +1013,6 @@
     if (metrics.length) add('p', metrics.join(' · '));
     if (!profile.installed) return row;
     if (profile.removal_reason) add('p', profile.removal_reason);
-    else if (profile.legacy) add('p', '이전 버전에서 설치한 모델은 여기서 삭제할 수 없습니다.');
     if (library && profile.suitability === 'possible_lag') {
       const warning = add('p', '자막이 밀릴 수 있어요. 그래도 계속할까요?');
       warning.className = 'setup-message warning';
@@ -994,15 +1028,13 @@
       button.setAttribute('aria-label', profile.name + ' ' + label);
       setText(button, label);
       button.addEventListener('click', () => {
-        if (type === 'remove_profile') confirmRemoval(profile);
-        else requestModel(type, profile.id);
+        requestModel(type, profile.id);
       });
       controls.append(button);
     };
     if (library && (profile.id !== state.models.active || modelsMissing())) action('activate_profile', '이 모델 사용');
     action('benchmark_models', '성능 측정');
     action('verify_models', '설치 확인');
-    if (profile.removable && !profile.legacy) action('remove_profile', '삭제');
     return row;
   }
 
@@ -1061,11 +1093,21 @@
           if (expandedProfile) row.scrollIntoView({ block: 'nearest' });
         });
         row.append(choose);
+        if (profile.removable) {
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          renderRemoveButton(remove, profile.name + ' 삭제');
+          remove.dataset.command = 'remove_profile';
+          remove.addEventListener('click', () => confirmRemoval(profileById(profile.id)));
+          row.append(remove);
+        }
         list.append(row);
       }
     }
     for (const row of list.children) {
       const choose = row.firstChild;
+      const remove = row.querySelector('.installed-remove');
+      if (remove) remove.disabled = locked;
       const id = choose.dataset.id;
       const expanded = expandedProfile === id;
       choose.setAttribute('aria-expanded', String(expanded));
@@ -1149,9 +1191,20 @@
     setText($('manage-help'), active() ? '번역을 중지한 뒤 모델을 관리할 수 있습니다.' :
       '공유 파일은 한 번만 다운로드합니다.');
     const speaker = m.speaker_profile;
-    $('install-speaker').disabled = managing || !speaker?.available || (m.speaker ? speaker.legacy : !enoughSpace(speaker));
-    setText($('install-speaker'), m.speaker ? (speaker?.legacy ? '설치됨' : '삭제') : '설치');
-    setText(dom.speakerNotice, [state.speaker_notice || (m.speaker && !speaker?.legacy ? '설치됨 · 목소리별로 자막을 구분합니다.' : '목소리별로 자막을 구분합니다.'),
+    const speakerButton = $('install-speaker');
+    const canRemoveSpeaker = m.speaker && modelMode === 'installed' && speaker?.removable;
+    speakerButton.hidden = !!m.speaker && !canRemoveSpeaker;
+    $('speaker-installed').hidden = !speakerButton.hidden;
+    speakerButton.disabled = speakerButton.hidden || managing || !speaker?.available || (!m.speaker && !enoughSpace(speaker));
+    if (canRemoveSpeaker) {
+      renderRemoveButton(speakerButton, '화자 구분 모델 삭제');
+    } else {
+      speakerButton.classList.remove('installed-remove');
+      speakerButton.removeAttribute('title');
+      speakerButton.setAttribute('aria-label', '화자 구분 모델 설치');
+      setText(speakerButton, '설치');
+    }
+    setText(dom.speakerNotice, [state.speaker_notice || '목소리별로 자막을 구분합니다.',
       !m.speaker && speaker && (!speaker.available ? speaker.reason : enoughSpace(speaker)
         ? '다운로드 ' + size(speaker.download_bytes) : space(speaker))].filter(Boolean).join(' '));
   }
@@ -1183,6 +1236,18 @@
     meter.timer = setTimeout(() => clearMeter(meter), 260);
   }
   function renderInputs() {
+    const showLidNotice = micCovered && state.inputs.microphone.enabled && dom.notice.hidden &&
+      currentView() === 'translation' && ['idle', 'starting', 'live'].includes(state.phase);
+    const lidNotice = $('mic-lid-notice');
+    if (lidNotice.hidden === showLidNotice) {
+      lidNotice.hidden = !showLidNotice;
+      // Keep the newest caption visible even without another transcript update.
+      if (followLatest && state.phase === 'live') {
+        stopBottom();
+        dom.scroll.scrollTop = dom.scroll.scrollHeight;
+        writtenScrollTop = dom.scroll.scrollTop;
+      }
+    }
     for (const [source, button, label, shortcut] of [['system', dom.systemInput, dom.systemState, '1'], ['microphone', dom.microphoneInput, dom.microphoneState, '2']]) {
       const input = state.inputs[source];
       if (state.phase !== 'live' || input.state !== 'active' || input.signal === 'stalled') clearMeter(meters.get(source));
@@ -1193,6 +1258,7 @@
       button.dataset.state = recovered ? 'off' : input.state;
       button.dataset.signal = input.state === 'active' && input.signal ? input.signal : 'unknown';
       setText(label, input.state === 'active' && input.signal ? signalLabels[input.signal] : inputStateLabels[button.dataset.state]);
+      if (source === 'microphone' && showLidNotice) setText(label, '덮개 닫힘');
       button.title = inputLabels[source] + ' · ' + label.textContent + ' (⌘ ' + shortcut + ')';
     }
   }
@@ -1508,8 +1574,10 @@
     displayedView = view;
   }
   let micAccess = 'unknown';
-  window.cueMicrophoneAccess = value => {
-    if (desktop || micAccess === value || !['authorized','denied','restricted','undetermined','unknown'].includes(value)) return;
+  let micCovered = false;
+  window.cueMicrophoneAccess = (value, covered = false) => {
+    if (desktop || (micAccess === value && micCovered === covered) || !['authorized','denied','restricted','undetermined','unknown'].includes(value)) return;
+    micCovered = covered === true;
     micAccess = value;
     renderAccess(recoveryAction());
     renderInputs();
@@ -1535,6 +1603,7 @@
         ['denied','restricted'].includes(micAccess) ? 'warning' : '');
       setText($('mic-access-help'), micAccess === 'restricted' ? '이 Mac의 사용 제한을 확인하거나 관리자에게 문의하세요.' :
         micAccess === 'denied' ? '시스템 설정에서 CueThread의 마이크 접근을 허용하세요.' :
+        micCovered ? '덮개가 닫혀 있어 내장 마이크를 사용할 수 없어요.' :
         '마이크를 선택한 경우에만 내 목소리를 번역합니다.');
       setText($('system-access-help'), system === 'error' ? '출력 장치와 시스템 오디오 녹음 설정을 확인하세요.' :
         '영상과 회의 소리를 번역합니다. 화면은 녹화하지 않습니다.');
@@ -1632,7 +1701,6 @@
     const inputError = Object.values(state.inputs).some((input) => input.state === 'error');
     const wasRecording = ['live', 'starting', 'finishing'].includes(dom.record.dataset.phase);
     dom.record.dataset.phase = state.phase;
-    dom.cancel.hidden = !recording;
     const finishing = state.phase === 'finishing';
     const scanning = state.models.scanning && prepareModels;
     const manage = !recording && (prepareModels || state.models.installing);
@@ -1677,7 +1745,7 @@
       : noInputs() ? (recording ? '입력을 켜면 이어집니다. 지금까지의 자막은 유지돼요.' : '시스템 소리나 마이크를 켜서 입력을 선택하세요.')
       : needsAttention ? languageRoute + ' · 이 Mac에서 처리'
       : state.phase === 'live' && state.captions.length ? activity
-      : state.status || (recording ? listening : '이 Mac에서 음성 인식과 번역을 처리합니다.'));
+      : state.status || (recording ? listening : ''));
     dom.recovery.hidden = prepareModels || (inputError && !action);
     const recovery = {
       permissions: '시스템 설정 열기',
@@ -1948,7 +2016,6 @@
       savingDraft = false; dom.save.disabled = dom.discardReview.disabled = false;
     }
   }
-  dom.cancel.addEventListener('click', () => { if (active()) requestDiscard('home'); });
   dom.discardReview.addEventListener('click', () => requestDiscard('home'));
   dom.newSession.addEventListener('click', prepareSession);
   dom.firstSession.addEventListener('click', prepareSession);
@@ -2044,23 +2111,18 @@
   });
   $('analyze-device').addEventListener('click', () => modelAction('analyze_device'));
   $('install-speaker').addEventListener('click', () => {
-    if (state.models.speaker) confirmRemoval(state.models.speaker_profile);
-    else modelAction('install_models', 'speaker');
+    if (!state.models.speaker) modelAction('install_models', 'speaker');
+    else if (modelMode === 'installed') confirmRemoval(state.models.speaker_profile);
   });
   $('clear-models').addEventListener('click', () => {
     const models = state.models;
     if (!models.clear_bytes || !models.clear_token || active() || pendingModel || jobBusy()) return;
-    const dialog = $('remove-dialog');
-    const names = (models.clear_profiles || []).map(id => profileById(id)?.name || id);
-    setText($('remove-title'), '다운로드한 모델을 모두 삭제할까요?');
-    setText($('remove-impact'), [
-      names.length && '삭제할 구성 · ' + names.join(', '),
-      models.clear_profiles?.includes(models.active) && '사용 중인 구성도 삭제됩니다.',
-      '확보할 공간 ' + size(models.clear_bytes) + '. 화자 구분과 이전 버전의 원본 파일은 유지됩니다.'
-    ].filter(Boolean).join(' '));
-    dialog.dataset.plan = JSON.stringify({ token: models.clear_token });
-    dialog.returnValue = '';
-    dialog.showModal();
+    showRemoval('다운로드한 모델을 모두 삭제할까요?', {
+      token: models.clear_token,
+      bytes: models.clear_bytes,
+      info: [models.clear_profiles?.includes(models.active) && '사용 중인 구성도 삭제됩니다.',
+        '화자 구분과 이전 버전의 원본 파일은 유지됩니다.'].filter(Boolean).join(' ')
+    });
   });
   $('remove-dialog').addEventListener('close', (event) => {
     if (event.target.returnValue !== 'remove') return;
@@ -2070,8 +2132,7 @@
       return;
     }
     const profile = profileById(plan.id);
-    if (!profile || jobBusy() || active() || state.models.scanning || profile.legacy ||
-        (plan.id !== 'speaker' && !profile.removable)) return;
+    if (!profile?.removable || jobBusy() || active() || state.models.scanning) return;
     if (JSON.stringify(removalPlan(profile)) !== event.target.dataset.plan) return;
     modelAction(plan.current ? 'remove_current_profile' : 'remove_profile', plan.id);
   });

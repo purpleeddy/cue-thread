@@ -37,7 +37,7 @@ let mock = """
     notice_message:mic?'시스템 설정의 ‘개인정보 보호 및 보안 → 마이크’에서 CueThread를 허용하세요.':'출력 장치와 시스템 설정의 ‘화면 및 시스템 오디오 녹음’에서 CueThread의 오디오 접근을 확인하세요.',
     inputs:{system:{enabled:mic,state:mic?'active':'error'},microphone:{enabled:false,state:mic?'error':'off'}}
   });
-  window.showFlow = (phase, library={}, status='이 Mac에서 음성 인식과 번역을 처리합니다.') => cueReceive({
+  window.showFlow = (phase, library={}, status='') => cueReceive({
     phase, library, status, language:{bilingual:false}, models:{active:'balanced',hy:true,qwen:true,profiles:[{id:'balanced',name:'균형 있게',installed:true}]},
     inputs:{system:{enabled:true,signal:'speech'},microphone:{enabled:true,signal:'quiet'}},
     elapsed_ms:phase==='idle'?0:39000, captions:phase==='idle'?[]:captions
@@ -91,12 +91,23 @@ final class FlowTest: NSObject, WKNavigationDelegate {
         "#library-back,#record-button,#system-input,#microphone-input"
       ),
       (
-        "route", "el('language-route').click()",
+        "lid-closed", """
+          cueMicrophoneAccess('authorized',true);
+          if (el('mic-lid-notice').hidden || el('microphone-input').disabled ||
+            el('system-input').disabled || el('record-button').disabled) return 'closed lid controls';
+        """, "#mic-lid-notice,#microphone-input,#record-button"
+      ),
+      (
+        "route", """
+          cueMicrophoneAccess('authorized',false);
+          if (!el('mic-lid-notice').hidden) return 'open lid or external input';
+          el('language-route').click()
+        """,
         "#language-route,#language-menu,[data-mode=en],[data-mode=auto]"
       ),
       (
         "live", "el('language-route').click(); showFlow('live',{},'영어를 듣고 한국어로 번역하고 있어요.')",
-        "#record-button,#system-input,#microphone-input,#cancel-to-home,#transcript-scroll"
+        "#record-button,#system-input,#microphone-input,#transcript-scroll"
       ),
       (
         "grouped",
@@ -164,11 +175,29 @@ final class FlowTest: NSObject, WKNavigationDelegate {
         "#play-audio,#rewind-audio,#forward-audio,#seek-audio,.playing .caption-play,.playing .caption-seek,.playing .caption-text"
       ),
       (
-        "recovery", "showFlow('idle',{show:true,sessions,audio:{supported:true,recovery:true}})",
+        "lid-live", """
+          showFlow('idle');
+          const rows=Array.from({length:20},(_,i)=>({...captions[i%5],id:'test-'+i,at_ms:i*3000}));
+          cueReceive({phase:'live',models:{hy:true,qwen:true},captions:rows,
+            inputs:{system:{enabled:true},microphone:{enabled:true}}});
+          const scroll=el('transcript-scroll');
+          scroll.scrollTop=scroll.scrollHeight;
+          for (const covered of [true,false,true]) {
+            cueMicrophoneAccess('authorized',covered);
+            const edge=el(covered?'mic-lid-notice':'session-controls').getBoundingClientRect().top;
+            if (scroll.scrollHeight<=scroll.clientHeight ||
+                scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight>1 ||
+                el('caption-list').lastElementChild.getBoundingClientRect().bottom>edge+1)
+              return 'last caption clipped';
+          }
+        """, "#mic-lid-notice,#microphone-input,#record-button,#transcript-scroll"
+      ),
+      (
+        "recovery", "cueMicrophoneAccess('authorized',false); showFlow('idle',{show:true,sessions,audio:{supported:true,recovery:true}})",
         "#restore-audio,#discard-audio,#new-session"
       ),
     ]
-    let sizes = [(520, 560), (680, 650), (720, 680), (840, 740), (860, 740), (1180, 900)]
+    let sizes = [(520, 560), (680, 650), (719, 680), (720, 840), (740, 680), (840, 740), (860, 740), (1180, 900)]
     let themes = ["dark", "light"]
     var failures = 0
     for (width, height) in sizes {
@@ -183,9 +212,13 @@ final class FlowTest: NSObject, WKNavigationDelegate {
               """
               (() => {
                 \(update);
+                if ('\(screen)'==='idle' && el('status-text').offsetHeight) return 'idle status';
                 if (innerWidth!==\(width) || innerHeight!==\(height) || document.documentElement.dataset.theme!=='\(theme)') return 'viewport or theme';
                 if (sent.some(m=>!['ready','set_theme'].includes(m.type))) return JSON.stringify(sent);
                 if ('\(screen)'==='search' && document.querySelectorAll('.library-row').length!==2) return 'filtered count';
+                if (['idle','live'].includes('\(screen)') && innerWidth===720 &&
+                    [...document.querySelectorAll('.input-name')].some(label=>!label.offsetWidth))
+                  return 'missing input labels';
                 if (['live','review','archive'].includes('\(screen)') && el('caption-list').children.length!==captions.length)
                   return 'missing captions';
                 if (['playback','preview'].includes('\(screen)') && el('audio-player').offsetHeight>82) return 'player height';
@@ -384,6 +417,23 @@ final class FlowTest: NSObject, WKNavigationDelegate {
       try await view.evaluateJavaScript(
         """
         (() => {
+          showFlow('live');
+          if (el('cancel-to-home') || el('record-label').textContent!=='번역 중지') return 'live controls';
+          el('record-button').click();
+          if (sent.at(-1).type!=='stop' || el('discard-dialog').open) return 'stop';
+          showFlow('finishing');
+          if (!el('record-button').disabled) return 'finishing';
+          cueReceive({phase:'stopped',models:{hy:true,qwen:true},captions:[]});
+          if (el('library-back').hidden || !el('session-review').hidden) return 'empty session';
+          showFlow('live');
+          document.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',metaKey:true}));
+          if (sent.at(-1).type!=='stop') return 'stop shortcut';
+          showFlow('stopped',{can_save:true});
+          const beforeDiscard=sent.length;
+          el('discard-review').click();
+          if (!el('discard-dialog').open || sent.length!==beforeDiscard) return 'discard confirmation';
+          el('confirm-discard').click();
+          if (sent.at(-1).type!=='cancel_to_home') return 'discard';
           permissionError(true);
           cueMicrophoneAccess('denied');
           if (!el('retry-input').hidden || el('recovery-button').hidden) return 'denied';

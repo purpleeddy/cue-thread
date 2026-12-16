@@ -1,7 +1,7 @@
 """Offline inventory and explicit, resumable model installation for CueThread.
 
 The app supplies its embedded catalog on stdin. Only explicit downloads can access HTTPS.
-Legacy releases are read-only. A component becomes visible by directory rename
+Only explicit individual removal can delete verified legacy weights. A component becomes visible by directory rename
 after every file passes length and content checks.
 """
 
@@ -157,6 +157,7 @@ class Store:
         check(len(self.profiles) == len(catalog["profiles"]) and "speaker" not in self.profiles)
         self.profiles["speaker"] = dict(id="speaker", name="화자 구분", asr="", translation="")
         self.legacy = {}
+        self.legacy_weights = {}
         for key, part in self.parts.items():
             name(key)
             for base in ("components", "partial"):
@@ -194,6 +195,15 @@ class Store:
                 and manifest.get(role + "_sha256") == max(files, key=lambda f: f["size"])["sha256"]
             ):
                 self.legacy[key] = folder
+                # Legacy directories also contain executable runtimes and user files.
+                if (
+                    manifest.get("schema") == 1
+                    and re.fullmatch(r"v1-[0-9a-f]{32}", release.name)
+                    and not (root / "active.json").is_symlink()
+                    and not any(path.is_symlink() for path in (root, release.parent))
+                    and (role != "model" or manifest.get("model") == files[0]["path"])
+                ):
+                    self.legacy_weights[key] = folder
 
     def keys(self, ident):
         check(ident in self.profiles, "등록되지 않은 모델입니다.")
@@ -286,7 +296,11 @@ class Store:
             if asr == keys[0] and ident in PRE_RECEIPT_7B:
                 retained.add(asr)
         remove = [
-            k for k in keys if k not in retained and self.location(k) == self.root / "components" / k
+            k
+            for k in keys
+            if k not in retained
+            and (folder := self.location(k)) is not None
+            and folder in (self.root / "components" / k, self.legacy_weights.get(k))
         ]
         affected = [p for p in paths if p != ident and set(self.keys(p)).intersection(remove)]
         return remove, affected
@@ -306,16 +320,16 @@ class Store:
         protected = set(protected) | ({active, previous} - {ident})
         keys, _ = self.removal_plan(ident, paths, protected, self.owned_profiles(paths))
         check(keys, "기존 설치 또는 사용 중인 공유 모델은 삭제할 수 없습니다.")
-        self.verify_removal(keys)
+        folders = self.verify_removal(keys, individual=True)
         # Commit deselection first so even an interruption cannot silently
-        # switch to a fallback profile. Never touch legacy or partial files.
+        # switch to a fallback profile. Leave unrelated files in place.
         if current or previous == ident:
             if current:
                 state["active"] = False
             if previous == ident:
                 del state["previous"]
             atomic_json(self.root / "selection.json", state)
-        self.unlink_components(keys)
+        self.unlink_components(folders)
         self.receipt(ident).unlink(missing_ok=True)
 
     def removal_issue(self, key):
@@ -327,13 +341,21 @@ class Store:
             return "모델 폴더에 다른 파일이 있어 삭제할 수 없습니다."
         return ""
 
-    def verify_removal(self, keys):
+    def verify_removal(self, keys, individual=False):
         progress("verifying", "삭제할 모델 파일 확인 중")
+        folders = {}
         for key in keys:
-            issue = self.removal_issue(key)
-            check(not issue, issue)
+            folder = self.location(key)
+            check(folder, "모델 파일을 다시 확인하세요.")
+            if folder == self.root / "components" / key:
+                issue = self.removal_issue(key)
+                check(not issue, issue)
+            else:
+                check(individual and self.legacy_weights.get(key) == folder)
             for entry in self.parts[key]["files"]:
-                verify_file(self.root / "components" / key / entry["path"], entry)
+                verify_file(folder / entry["path"], entry)
+            folders[key] = folder
+        return folders
 
     def clear_plan(self, paths, selected):
         # A recognizer can remain on disk without any complete profile.
@@ -377,7 +399,7 @@ class Store:
         scan = self.scan()
         stale = "모델 목록이 변경되었습니다. 삭제할 파일을 다시 확인하세요."
         check(token and token == scan["clear_token"], stale)
-        self.verify_removal(scan["clear_keys"])
+        folders = self.verify_removal(scan["clear_keys"])
         check(token == self.scan()["clear_token"], stale)
         state, active, previous = self.removal_context(scan["paths"])
         affected = scan["clear_profiles"]
@@ -387,17 +409,22 @@ class Store:
             if previous in affected:
                 del state["previous"]
             atomic_json(self.root / "selection.json", state)
-        self.unlink_components(scan["clear_keys"])
+        self.unlink_components(folders)
         for ident in affected:
             self.receipt(ident).unlink(missing_ok=True)
 
-    def unlink_components(self, keys):
-        for key in keys:
-            folder = self.root / "components" / key
-            check(not any(path.is_symlink() for path in (self.root, folder.parent, folder)))
+    def unlink_components(self, folders):
+        for key, folder in folders.items():
+            legacy = self.legacy_weights.get(key) == folder
+            check(self.location(key) == folder)
+            check(not any(p.is_symlink() for p in (self.root, folder.parent, folder)))
+            if legacy:
+                release = folder if key == "speaker" else folder.parent
+                check(not release.parent.is_symlink() and not release.parent.parent.is_symlink())
             for entry in self.parts[key]["files"]:
                 (folder / entry["path"]).unlink()
-            folder.rmdir()
+            if not legacy:
+                folder.rmdir()
 
     def scan(self):
         profiles, paths = [], {}
@@ -437,12 +464,13 @@ class Store:
             if status["installed"] and not keys:
                 if selected is None:
                     reason = "모델 선택 정보를 확인할 수 없습니다."
-                elif status["legacy"]:
+                elif status["legacy"] and not any(k in self.legacy_weights for k in self.keys(ident)):
                     reason = "기존 버전에서 설치한 모델은 삭제할 수 없습니다."
                 else:
                     reason = "다른 모델이 모든 파일을 함께 사용하고 있습니다."
             status.update(
                 removable=bool(keys),
+                removal_parts=keys,
                 removal_bytes=sum(f["size"] for k in keys for f in self.parts[k]["files"]),
                 removal_affects=affected,
                 removal_reason=reason,

@@ -1,6 +1,32 @@
 import AVFoundation
 import AppKit
+import CoreAudio
+import IOKit
 import WebKit
+
+// Unknown lid or device state must never trigger a warning for external inputs.
+private func builtInMicrophoneCovered() -> Bool {
+  let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+  guard root != IO_OBJECT_NULL else { return false }
+  defer { IOObjectRelease(root) }
+  guard IORegistryEntryCreateCFProperty(
+    root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0
+  )?.takeRetainedValue() as? Bool == true else { return false }
+
+  var address = AudioObjectPropertyAddress(
+    mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+    mElement: kAudioObjectPropertyElementMain)
+  var input = AudioDeviceID(kAudioObjectUnknown)
+  var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+  guard AudioObjectGetPropertyData(
+    AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &input
+  ) == noErr, input != kAudioObjectUnknown else { return false }
+  address.mSelector = kAudioDevicePropertyTransportType
+  var transport: UInt32 = 0
+  size = UInt32(MemoryLayout<UInt32>.size)
+  return AudioObjectGetPropertyData(input, &address, 0, nil, &size, &transport) == noErr
+    && transport == kAudioDeviceTransportTypeBuiltIn
+}
 
 private typealias CueCallback = @convention(c) (UnsafePointer<CChar>?) -> Void
 private var cueWindowController: CueWindowController?
@@ -118,15 +144,20 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
     view.allowsBackForwardNavigationGestures = false
     view.underPageBackgroundColor = NSColor.windowBackgroundColor
     view.autoresizingMask = [.width, .height]
+    let minimum = NSSize(width: 520, height: 560)
+    let available = NSScreen.main?.visibleFrame.size ?? NSSize(width: 720, height: 840)
+    let initial = NSSize(
+      width: max(minimum.width, min(720, available.width)),
+      height: max(minimum.height, min(840, available.height)))
     let window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 860, height: 740),
+      contentRect: NSRect(origin: .zero, size: initial),
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
       backing: .buffered, defer: false)
     window.title = "CueThread"
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
     window.titlebarSeparatorStyle = .none
-    window.minSize = NSSize(width: 520, height: 560)
+    window.minSize = minimum
     window.isReleasedWhenClosed = false
     window.backgroundColor = NSColor.windowBackgroundColor
     window.delegate = self
@@ -279,7 +310,26 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
 
   // Read-only. The capture lane alone requests access after explicit input selection.
   private var lastMicrophoneState: String?
-  private func updateMicrophoneAccess() {
+  private var microphoneMonitor: Timer?
+  private var lastCovered: Bool?
+
+  private func monitorMicrophone(_ enabled: Bool) {
+    if !enabled {
+      microphoneMonitor?.invalidate()
+      microphoneMonitor = nil
+    } else if microphoneMonitor == nil {
+      // Closing the lid with an external screen can leave the audio route unchanged.
+      microphoneMonitor = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        self?.updateMicrophoneAccess(onlyIfChanged: true)
+      }
+      microphoneMonitor?.tolerance = 0.25
+    }
+  }
+
+  private func updateMicrophoneAccess(onlyIfChanged: Bool = false) {
+    let covered = builtInMicrophoneCovered()
+    if onlyIfChanged && covered == lastCovered { return }
+    lastCovered = covered
     let status: String
     switch AVCaptureDevice.authorizationStatus(for: .audio) {
     case .authorized: status = "authorized"
@@ -289,8 +339,8 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
     @unknown default: status = "unknown"
     }
     webView?.callAsyncJavaScript(
-      "window.cueMicrophoneAccess?.(status);",
-      arguments: ["status": status], in: nil, in: .page, completionHandler: nil)
+      "window.cueMicrophoneAccess?.(status, covered);",
+      arguments: ["status": status, "covered": covered], in: nil, in: .page, completionHandler: nil)
   }
 
   func applicationDidBecomeActive(_ notification: Notification) {
@@ -306,6 +356,7 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
       let mic = inputs["microphone"] as? [String: Any],
       let state = mic["state"] as? String, state != lastMicrophoneState
     {
+      monitorMicrophone(mic["enabled"] as? Bool == true)
       lastMicrophoneState = state
       updateMicrophoneAccess()
     }

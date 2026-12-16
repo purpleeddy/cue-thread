@@ -72,7 +72,7 @@ let mock = """
     el(id).dispatchEvent(new Event('change'));
   };
   window.manage = id => el('installed-profiles').querySelector('button[data-id='+id+']');
-  window.command = type => el('installed-profiles').querySelector('button[data-command='+type+']');
+  window.command = type => el('installed-profiles').querySelector('.installed-grid[aria-expanded=true]')?.parentElement.querySelector('button[data-command='+type+']');
   window.highTiers = () => {
     if (!model.profiles.some(p=>p.id==='advanced')) {
       const large = {qwen:'qwen17', asr:'Qwen3-ASR 1.7B 8-bit', available:true, installed:false, suitability:'estimated_good'};
@@ -231,8 +231,25 @@ func inspectLayout(
       "#installed-heading, #installed-profiles button, .installed-row .profile-actions, #clear-models"
     ),
     (
+      "legacy-installed",
+      """
+          model.active='accurate'; fullCatalog(['qwen17','hy18q8']);
+          model.clear_bytes=0;model.speaker=true;
+          Object.assign(model.speaker_profile,{installed:true,legacy:true,removable:true,name:'화자 구분',removal_bytes:26534404});
+          Object.assign(model.profiles.find(p=>p.id==='accurate'),{legacy:true,removal_bytes:model.unique_bytes,
+            final_ms:552,asr_ratio:0.3125,first_ms:1194});
+          refresh()
+      """, "#installed-heading, #installed-profiles .installed-remove, #install-speaker"
+    ),
+    (
+      "legacy-confirm",
+      "manage('accurate').parentElement.querySelector('.installed-remove').click()",
+      "#remove-title, #remove-space, #remove-help, #confirm-remove"
+    ),
+    (
       "installed-all",
       """
+          el('remove-dialog').close('cancel');model.speaker=false;model.active='balanced';
           fullCatalog(Object.keys(catalog.components)); manage('light').click();
           el('models-dialog').scrollTop=0
       """, "#close-models, #model-modes, #installed-heading"
@@ -279,7 +296,7 @@ func inspectLayout(
       """
           el('settings-dialog').close(); el('model-details').open=false;
           cueReceive({phase:'live', models:model, captions:[{id:'sample', english:'Good morning, everyone.', korean:'여러분, 좋은 아침입니다.', status:'final'}]})
-      """, "#record-button, #system-input, #microphone-input, #cancel-to-home"
+      """, "#record-button, #system-input, #microphone-input"
     ),
   ]
   let initialTheme = try await evaluate(
@@ -290,7 +307,7 @@ func inspectLayout(
     "missing-dark-520", "language-light-520", "language-dark-860", "download-light-680", "models-dark-860", "profiles-light-980",
     "error-dark-520", "manual-dark-520", "manual-download-light-520", "manual-dark-860",
     "installed-dark-520", "installed-light-520", "installed-all-dark-520", "location-light-520",
-    "manual-live-light-520", "turbo-active-dark-520",
+    "manual-live-light-520", "turbo-active-dark-520", "legacy-installed-dark-520", "legacy-confirm-dark-520",
   ]
   for width in [520, 680, 860, 980, 1180, 1560] {
     let height = width == 520 ? 560 : (width < 980 ? 740 : 900)
@@ -795,18 +812,37 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check("""
       model.active='light';model.hy=model.qwen=true;model.job={};
-      Object.assign(model.profiles.find(p=>p.id==='light'),{removable:true,removal_bytes:1250000000,removal_affects:['balanced']});
+      Object.assign(model.profiles.find(p=>p.id==='light'),{legacy:true,removable:true,removal_bytes:1250000000,removal_affects:['balanced']});
       model.clear_bytes=2800000000;model.clear_token='a'.repeat(64);model.clear_profiles=['light','balanced'];refresh();
       if(!el('models-dialog').open) el('models-button').click();
       el('model-installed').click();
       const initial=sent.length;
-      manage('light').click(); command('remove_profile').click();
-      el('remove-dialog').open && el('remove-impact').innerText.includes('1.25 GB') &&
+      model.speaker=true; model.speaker_profile.removable=true; refresh();
+      const speakerAction=el('install-speaker');
+      const speakerStatus=el('speaker-installed');
+      const speakerTabCheck=['presets','custom','installed','presets','installed'].every(mode=>{
+        el('model-'+mode).click();
+        if(mode==='installed') return speakerStatus.hidden && !speakerAction.hidden &&
+          !!speakerAction.querySelector('svg') && speakerAction.title==='모델 삭제';
+        speakerAction.click();
+        return !speakerStatus.hidden && speakerAction.hidden && !speakerAction.title &&
+          !speakerAction.querySelector('svg') && !el('remove-dialog').open;
+      });
+      model.speaker=false;refresh();
+      speakerTabCheck && !speakerAction.hidden && speakerAction.textContent==='설치' &&
+      speakerStatus.hidden && sent.length===initial
+      """)
+    check("""
+      const removeLight=manage('light').parentElement.querySelector('.installed-remove');
+      removeLight.click();
+      removeLight.title==='모델 삭제' && removeLight.querySelector('svg[aria-hidden=true]') &&
+      removeLight.getAttribute('aria-label').includes('삭제') &&
+      el('remove-dialog').open && el('remove-space').innerText.includes('1.25 GB') &&
       el('remove-impact').innerText.includes('균형 있게') && sent.length===initial
       """)
     check("""
       el('remove-dialog').close('cancel');el('clear-models').click();
-      el('remove-impact').innerText.includes('2.8 GB') && sent.length===initial
+      el('remove-space').innerText.includes('2.8 GB') && sent.length===initial
       """)
     check("""
       el('remove-dialog').close('cancel');

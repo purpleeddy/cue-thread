@@ -605,7 +605,56 @@ class OfflineInstaller(unittest.TestCase):
         store.run("remove", "accurate", ["light"])
         self.assertEqual(set(store.scan()["paths"]), {"light"})
 
-    def test_legacy_read_only(self):
+    def legacy_release(self, speaker=False):
+        root = self.root.parent / "SpeakerModels" if speaker else self.root
+        manifest = dict(directory="v1-" + "a" * 32, schema=1)
+        release = root / "releases" / manifest["directory"]
+        entries = [("speaker", "model")] if speaker else [("qwen17", "qwen"), ("hy18q8", "hy")]
+        for key, role in entries:
+            folder = release if speaker else release / role
+            folder.mkdir(parents=True)
+            f = self.parts[key]["files"][0]
+            (folder / f["path"]).write_bytes(self.payload[f["path"]])
+            manifest[role + "_sha256"] = f["sha256"]
+            if speaker:
+                manifest["model"] = f["path"]
+        (release / "runtime").mkdir()
+        (root / "active.json").write_text(json.dumps(manifest))
+        return release
+
+    def test_legacy_removal_preserves_runtime_shared_translation_and_speaker(self):
+        release = self.legacy_release()
+        speaker = self.legacy_release(True)
+        note = release / "qwen/README.md"
+        note.write_text("keep")
+        store = self.store()
+        store.install("turbo_hy18q8")
+        scan = store.scan()
+        current = next(p for p in scan["profiles"] if p["id"] == "accurate")
+        self.assertTrue(current["legacy"] and current["removable"])
+        self.assertEqual(current["removal_parts"], ["qwen17"])
+        self.assertEqual(current["removal_bytes"], len(b"qwen17"))
+        self.assertEqual(scan["clear_bytes"], len(b"turbo"))
+        store.run("remove_current", "accurate", [])
+        self.assertFalse(store.selection()["active"])
+        self.assertTrue(store.status("turbo_hy18q8")["installed"])
+        self.assertEqual(note.read_text(), "keep")
+        self.assertTrue((release / "runtime").is_dir())
+        self.assertTrue(store.scan()["speaker"]["removable"])
+        store.run("remove", "speaker", [])
+        self.assertFalse(store.status("speaker")["installed"])
+        self.assertTrue((speaker / "runtime").is_dir())
+
+    def test_legacy_hash_mismatch_aborts_before_removing_any_file(self):
+        release = self.legacy_release()
+        store = self.store()
+        (release / "hy/hy18q8.bin").write_bytes(b"xxxxxx")
+        with self.assertRaisesRegex(ValueError, "무결성"):
+            store.run("remove_current", "accurate", [])
+        self.assertTrue((release / "qwen/qwen17.bin").is_file())
+        self.assertEqual(store.selection(), {})
+
+    def test_unrecognized_legacy_layout_is_read_only(self):
         release = self.root / "releases/v1"
         manifest = dict(directory="v1")
         for key, role in [("qwen17", "qwen"), ("hy18q8", "hy")]:
