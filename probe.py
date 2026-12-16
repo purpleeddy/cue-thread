@@ -14,11 +14,13 @@ source=source.replace('    window.events.shown += listen','''    def probe():
             time.sleep(3)
             print("EVENTS", window.events.shown.is_set(), window.events.loaded.is_set(), file=sys.stderr)
             if window.events.loaded.is_set():
-                print("DOM", window.evaluate_js("[document.readyState,typeof window.cueReceive,typeof window.pywebview?.api?.post]"), file=sys.stderr)
+                print("DOM", window.evaluate_js("[document.title,document.body.innerHTML.length,document.scripts.length,document.documentElement.dataset.desktop,document.readyState,typeof window.cueReceive,typeof window.pywebview?.api?.post]"), file=sys.stderr)
     threading.Thread(target=probe,daemon=True).start()
     window.events.shown += listen''')
 source=source.replace('        window.events.shown -= listen','        print("SHOWN",file=sys.stderr)\n        window.events.shown -= listen').replace('            if op == "quit":','            print("COMMAND",op,file=sys.stderr)\n            if op == "quit":')
-for mode in ['bundle','system']:
+source=source.replace('            if str(event.Uri)', '            print("NAV",str(event.Uri)[:55],len(str(event.Uri)),file=sys.stderr)\n            if str(event.Uri)')
+html=html.replace("<head>", """<head><script>window.onerror=(m,u,l)=>{document.title=m+' @'+l};</script>""")
+for mode in ['bundle']:
  print('TEST',mode,flush=True)
  code=source if mode=='bundle' else source.replace('if WINDOWS and (resources / "webview2").is_dir():','if False:')
  p=subprocess.Popen([str(root/'resources/runtime/python.exe'),'-I','-X','utf8','-B','-u','-c',code],stdout=subprocess.PIPE,stdin=subprocess.PIPE)
@@ -29,6 +31,6 @@ for mode in ['bundle','system']:
         print("RECEIVED",line[:100],flush=True)
         if b'ready' in line:p.stdin.write(b'{"op":"quit"}\n');p.stdin.flush()
  threading.Thread(target=answer,args=(p,),daemon=True).start()
- try:p.wait(18)
+ try:p.wait(10)
  except subprocess.TimeoutExpired:p.kill();p.wait()
  print('return',p.returncode)
