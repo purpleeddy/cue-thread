@@ -4,9 +4,9 @@
 
 | 사용 환경 | 받을 파일 |
 |---|---|
-| macOS 26 이상 · Apple Silicon | `CueThread-macos-arm64.dmg` | 정식 |
-| Windows 11 x64 | `CueThread-windows-x64-Setup.exe` 또는 `CueThread-windows-x64-Portable.zip` | 시험판 |
-| Ubuntu 24.04 x64 | `CueThread-linux-x64.deb` | 시험판 |
+| macOS 26 이상 · Apple Silicon | `CueThread-macos-arm64.dmg` |
+| Windows 11 x64 | `CueThread-windows-x64-Setup.exe` 또는 `CueThread-windows-x64-Portable.zip` |
+| Ubuntu 24.04 x64 | `CueThread-linux-x64.deb` |
 
 Intel Mac, Windows ARM64, Ubuntu ARM64용 설치 파일은 제공하지 않습니다.
 
