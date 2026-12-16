@@ -64,6 +64,35 @@ def install_vc_runtime(base):
         shutil.copy2(omp / "vcomp140.dll", folder)
 
 
+def adapt_folder_dialog(resources):
+    # pywebview 6.2.1 reflects over private .NET Framework types during import.
+    # Use the public .NET Desktop folder picker in the Windows distribution.
+    module = resources / "runtime/Lib/site-packages/webview/platforms/winforms.py"
+    source = module.read_bytes()
+    if hashlib.sha256(source).hexdigest() != "e3962a59e74532d9266f08d1efb086519877b2d322ea83900036f59794db4b4d":
+        raise ValueError("Review the pywebview Windows adapter before updating")
+    text = source.decode("utf-8")
+    start = text.index("class OpenFolderDialog:")
+    end = text.index("_main_window_created = Event()", start)
+    replacement = """# CueThread: use the .NET Desktop folder picker.
+class OpenFolderDialog:
+    @staticmethod
+    def show(parent=None, initialDirectory=None, allow_multiple=False, title=None):
+        dialog = WinForms.FolderBrowserDialog()
+        try:
+            dialog.InitialDirectory = initialDirectory or ''
+            dialog.Description = title or ''
+            dialog.Multiselect = allow_multiple
+            if dialog.ShowDialog(parent) == WinForms.DialogResult.OK:
+                return tuple(dialog.SelectedPaths)
+        finally:
+            dialog.Dispose()
+
+
+"""
+    module.write_bytes((text[:start] + replacement + text[end:]).encode("utf-8"))
+
+
 def bundle(base):
     resources = base / "resources"
     install_vc_runtime(base)
