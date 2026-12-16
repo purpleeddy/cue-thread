@@ -1,22 +1,20 @@
 name: Desktop builds
 
 on:
-  pull_request:
-    branches: [main]
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: package-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   package:
+    if: github.ref == 'refs/heads/main'
     name: ${{ matrix.platform }}
     strategy:
       fail-fast: false
@@ -110,7 +108,6 @@ jobs:
         if: runner.os == 'Windows'
         run: ./support/test-windows-install.ps1
       - name: Save package and checksum
-        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: CueThread-${{ matrix.platform }}

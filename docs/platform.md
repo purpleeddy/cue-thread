@@ -94,7 +94,22 @@ Ubuntu에서는 `python3`을 사용합니다. 빌드 출력 폴더는 새 경로
 
 ## GitHub Actions 빌드
 
-[Desktop builds](../.github/workflows/build.yml)는 main에 푸시하거나 버전 태그를 만들 때, main 대상 PR과 수동 실행에서 세 운영체제를 각각 검사하고 빌드합니다. PR에서는 패키지를 올리지 않습니다. 다른 실행에서는 Actions 결과의 아티팩트를 내려받아 압축을 풀면 패키지와 SHA-256 파일이 나옵니다. 보관 기간은 5일입니다. 모델 가중치, 개인 녹음과 사용자 설정은 패키지에 넣지 않습니다.
+| 시점 | 실행 내용 |
+|---|---|
+| `develop` 푸시 | 열린 PR이 없으면 실행하지 않습니다. |
+| `main` 대상 PR 생성·수정 | [PR checks](../.github/workflows/checks.yml)에서 Rust 형식, JavaScript 문법, Python 단위 테스트를 검사합니다. |
+| `main` 병합·푸시 | [Desktop builds](../.github/workflows/build.yml)에서 macOS, Windows, Ubuntu 앱을 빌드하고 검사합니다. |
+| 소유자가 `vX.Y.Z` 태그를 푸시 | [Release tag](../.github/workflows/tag.yml)가 서명과 정식 릴리스를 요청합니다. 기존 빌드 파일을 사용합니다. |
+
+### 정식 릴리스
+
+1. `Cargo.toml`과 `support/Info.plist`의 버전을 맞추고 PR을 병합합니다. 병합 커밋 메시지에 `[skip ci]`를 넣으면 빌드가 생략됩니다.
+2. 최신 `main` 커밋의 세 빌드가 모두 성공했는지 확인합니다. 아티팩트 보관 기간은 5일입니다. 만료됐으면 **Desktop builds → Run workflow**에서 `main`을 다시 빌드합니다.
+3. 같은 커밋에 버전 태그를 만들어 푸시합니다. 예를 들어 버전이 0.1.1이면 태그는 `v0.1.1`입니다. 태그를 올리면 자동으로 배포되므로 설치 파일 검토를 먼저 마칩니다.
+
+기본 브랜치의 서명 작업이 태그, 버전, 빌드 커밋을 대조합니다. macOS 앱과 DMG에 서명한 뒤 설치 파일 네 개와 `SHA256SUMS.txt`를 초안에 올립니다. GitHub의 파일 해시와 로컬 계산값을 대조하고 태그와 `main`이 그대로인지 확인한 뒤 공개합니다. [릴리스 본문](../.github/packaging/release.md)의 다운로드 링크에는 파일 해시 일부가 들어갑니다.
+
+빌드가 끝나기 전에 태그를 올렸다면 같은 커밋의 빌드 성공 후 **Release tag**를 다시 실행합니다. 같은 태그의 초안이나 공개 릴리스가 있으면 작업을 중단합니다. 업로드가 실패하면 초안과 로그를 확인하고, 실패한 초안만 정리한 뒤 다시 실행하세요. 공개된 버전은 새 태그로 갱신합니다.
 
 | 아티팩트 | 용도 |
 |---|---|
@@ -107,8 +122,8 @@ Ubuntu에서는 `python3`을 사용합니다. 빌드 출력 폴더는 새 경로
 
 ### macOS 서명
 
-저장소 소유자가 Actions에서 **Sign macOS → Run workflow**를 열고 main을 선택합니다. 입력란에 main의 Desktop builds 실행 ID를 넣습니다. 실행 주소의 `/actions/runs/` 뒤에 표시되는 숫자입니다. [서명 작업](../.github/workflows/sign.yml)은 해당 실행의 macOS 작업이 성공했고 앱 소스가 현재 main과 동일한지 확인한 후 별도 러너에서 앱과 DMG를 차례로 서명합니다. DMG를 읽기 전용으로 열어 앱 서명과 응용 프로그램 폴더 링크를 검사합니다.
+저장소 소유자가 Actions에서 **Sign macOS → Run workflow**를 열고 main을 선택합니다. 입력란에 main의 Desktop builds 실행 ID를 넣습니다. 실행 주소의 `/actions/runs/` 뒤에 표시되는 숫자입니다. [서명 작업](../.github/workflows/sign.yml)은 해당 실행의 세 플랫폼 빌드가 모두 성공했고 커밋이 현재 main과 동일한지 확인한 후 별도 러너에서 앱과 DMG를 차례로 서명합니다. DMG를 읽기 전용으로 열어 앱 서명과 응용 프로그램 폴더 링크를 검사합니다.
 
 개발자 인증서와 개인 키를 포함하는 암호화된 PKCS#12의 Base64 값은 `macos-signing` 환경의 `MACOS_CERTIFICATE_P12`, 암호는 `MACOS_CERTIFICATE_PASSWORD` Secret으로 관리합니다. 환경에서는 main 브랜치만 허용합니다. 인증서 갱신 시 두 값을 함께 교체합니다. 서명 단계 종료 시 임시 키체인을 삭제합니다. 저장소가 공개되거나 협업자가 추가되면 환경 승인자와 main 보호 규칙을 재검토하세요.
 
-서명만으로 Apple 공증이 완료되지는 않습니다. 이 워크플로는 공증 제출과 GitHub Releases 게시를 수행하지 않습니다.
+서명만으로 Apple 공증이 완료되지는 않습니다. 수동 서명은 GitHub Releases에 게시하지 않습니다. 자동 배포와 수동 서명 모두 Apple 공증은 제출하지 않습니다.

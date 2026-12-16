@@ -1,6 +1,9 @@
 name: Sign macOS
 
 on:
+  workflow_run:
+    workflows: [Release tag]
+    types: [completed]
   workflow_dispatch:
     inputs:
       build_run:
@@ -13,11 +16,52 @@ permissions:
   actions: read
 
 jobs:
-  sign:
+  source:
     if: >-
+      github.repository == 'purpleeddy/cue-thread' &&
       github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner &&
-      github.triggering_actor == github.repository_owner
+      github.triggering_actor == github.repository_owner &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.path == '.github/workflows/tag.yml' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         github.event.workflow_run.head_sha == github.sha))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.build.outputs.run }}
+      tag: ${{ steps.build.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.build_run }}
+          TAG: ${{ github.event.workflow_run.display_title }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            python3 -m support.prepare_release check "$TAG"
+            BUILD_RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=success" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id // empty')
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          fi
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]] || { echo 'Run Desktop builds on main first.'; exit 1; }
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN"
+          gh api "$endpoint" | jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+            .head_repository.full_name == $repo and .head_branch == "main" and
+            .path == ".github/workflows/build.yml" and .head_sha == $sha and
+            .conclusion == "success" and (.event == "push" or .event == "workflow_dispatch")'
+          gh api "$endpoint/artifacts" | jq -e '
+            [.artifacts[] | select(.expired == false) | .name] as $names |
+            (["CueThread-linux-x64","CueThread-macos-arm64","CueThread-windows-x64"] - $names) == []'
+          echo "run=$BUILD_RUN" >> "$GITHUB_OUTPUT"
+
+  sign:
+    needs: source
     environment: macos-signing
     runs-on: macos-26
     timeout-minutes: 20
@@ -25,31 +69,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - name: Require a trusted main build and a successful macOS job
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD_RUN: ${{ inputs.build_run }}
-        run: |
-          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN"
-          gh api "$endpoint" > "$RUNNER_TEMP/run.json"
-          jq -e --arg repo "$GITHUB_REPOSITORY" '
-            .head_repository.full_name == $repo and .head_branch == "main" and
-            .path == ".github/workflows/build.yml" and
-            (.event == "push" or .event == "workflow_dispatch")
-          ' "$RUNNER_TEMP/run.json"
-          sha=$(jq -r .head_sha "$RUNNER_TEMP/run.json")
-          git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
-          git diff --quiet "$sha" "$GITHUB_SHA" -- Cargo.toml Cargo.lock build.rs src native ui support ':!support/sign*.sh'
-          gh api "$endpoint/jobs" | jq -e 'any(.jobs[]; .name == "macos-arm64" and .conclusion == "success")'
-          echo "Source commit: $sha" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: CueThread-macos-arm64
           path: incoming
-          run-id: ${{ inputs.build_run }}
+          run-id: ${{ needs.source.outputs.run }}
           github-token: ${{ github.token }}
       - name: Verify package
         run: |
@@ -85,3 +109,33 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 5
+
+  publish:
+    needs: [source, sign]
+    if: github.event_name == 'workflow_run' && needs.source.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    concurrency: release-${{ needs.source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: 'CueThread-{windows,linux}-x64'
+          merge-multiple: true
+          run-id: ${{ needs.source.outputs.run }}
+          github-token: ${{ github.token }}
+          path: packages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: CueThread-macos-arm64-signed
+          path: packages
+      - name: Verify packages and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.source.outputs.tag }}
+        run: python3 -m support.prepare_release publish "$TAG"
