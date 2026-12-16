@@ -244,9 +244,19 @@ pub fn run_window(events: Sender<Event>, check: bool) -> Result<(), &'static str
             }
         }
     });
+    let output = runtime_process::line_channel(child.stdout.take().expect("piped desktop output"));
     let mut ready = false;
-    for line in runtime_process::line_channel(child.stdout.take().expect("piped desktop output")) {
-        let Ok(line) = line else { break };
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    loop {
+        let line = if ready || !cfg!(windows) {
+            output.recv().ok()
+        } else {
+            // A failed browser initialization can leave the host alive without a usable window.
+            output
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .ok()
+        };
+        let Some(Ok(line)) = line else { break };
         if let Ok(message) = serde_json::from_slice(&line) {
             if matches!(
                 &message,

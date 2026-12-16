@@ -126,9 +126,18 @@ def restrict_navigation(window):
     if window.gui.renderer != ("edgechromium" if WINDOWS else "gtkwebkit2"):
         return
     if WINDOWS:
+        # NavigateToString reports the encoded document during NavigationStarting.
+        # Allow only this exact in-memory document once, never arbitrary data URLs.
+        initial = "data:text/html;charset=utf-8;base64," + base64.b64encode(window.html.encode()).decode(
+            "ascii"
+        )
 
         def starting(sender, event):
-            if str(event.Uri) != "about:blank":
+            nonlocal initial
+            uri = str(event.Uri)
+            if initial is not None and uri == initial:
+                initial = None
+            elif uri != "about:blank":
                 event.Cancel = True
 
         window.native.webview.NavigationStarting += starting

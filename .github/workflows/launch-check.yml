@@ -27,4 +27,44 @@ jobs:
           $root = "$PWD\한글 폴더\CueThread"
           python -c "from support.windows_runtime import bundle,Path,adapt_folder_dialog; bundle(Path(r'$root')); adapt_folder_dialog(Path(r'$root') / 'resources')"
           if ($LASTEXITCODE) { throw 'Runtime packaging error' }
-          python probe.py "$root"
+          cargo build --release --locked
+          if ($LASTEXITCODE) { throw 'Compilation error' }
+          Copy-Item -Force target/release/cue-thread.exe "$root\CueThread.exe"
+          Get-ChildItem "$root\resources\runtime\Lib\site-packages" -Recurse -File -Filter *.dll | ForEach-Object {
+            Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          }
+          Set-Location $root
+          $env:Path = "$env:windir\System32;$env:windir"
+          $app = Start-Process "$root\CueThread.exe" -ArgumentList '--check-window' -PassThru -RedirectStandardError "$PWD\check.txt"
+          if (!$app.WaitForExit(60000)) {  Get-Content check.txt -Tail 40; taskkill /F /T /PID $app.Id; throw 'Handshake timeout' }
+          Get-Content check.txt -Tail 40
+          if ($app.ExitCode) { throw 'WebView2 handshake failed' }
+          $app = Start-Process "$root\CueThread.exe" -PassThru -RedirectStandardError "$PWD\error.txt"
+          Start-Sleep 18
+          Write-Host "Exited $($app.HasExited), code $($app.ExitCode)"
+          Get-Content error.txt -Tail 30
+          $ui = Get-Process -Name python -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'CueThread' }
+          if ($ui) {
+            Write-Host "Window=$($ui.MainWindowTitle), responding=$($ui.Responding)"
+            $ui.Modules | Where-Object { $_.ModuleName -match 'clr|msvcp|vcruntime|webview' } | Select-Object -ExpandProperty FileName
+          }
+          if (!$app.HasExited) { taskkill /F /T /PID $app.Id }
+          if (!$ui) { throw 'No UI window' }
+      - name: Build Windows test packages
+        run: |
+          $root = "$PWD\한글 폴더\CueThread"
+          Remove-Item "$root\error.txt", "$root\check.txt"
+          Copy-Item LICENSE "$root\resources\LICENSE"
+          New-Item -ItemType Directory dist
+          Move-Item $root dist/
+          ./support/package-windows.ps1
+      - name: Validate installed and portable desktop
+        run: ./support/test-windows-install.ps1
+      - name: Save private test packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: CueThread-Windows-test
+          path: dist/CueThread-windows-x64-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
