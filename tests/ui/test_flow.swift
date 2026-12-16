@@ -423,7 +423,9 @@ final class FlowTest: NSObject, WKNavigationDelegate {
     exit(failures == 0 ? 0 : 1)
   }
 }
-DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+// Hosted macOS runners can throttle background WebKit processes during the layout matrix.
+let timeout: TimeInterval = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ? 180 : 60
+DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
   print("WebKit timeout")
   exit(1)
 }
