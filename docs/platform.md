@@ -2,8 +2,8 @@
 
 [최신 릴리스](https://github.com/purpleeddy/cue-thread/releases/latest)에서 운영체제에 맞는 파일 **하나**를 받으세요. 모델은 설치 파일에 포함되지 않습니다. 앱에서 처음 번역을 시작할 때 별도로 받습니다.
 
-| 사용 환경 | 받을 파일 | 지원 단계 |
-|---|---|---|
+| 사용 환경 | 받을 파일 |
+|---|---|
 | macOS 26 이상 · Apple Silicon | `CueThread-macos-arm64.dmg` | 정식 |
 | Windows 11 x64 | `CueThread-windows-x64-Setup.exe` 또는 `CueThread-windows-x64-Portable.zip` | 시험판 |
 | Ubuntu 24.04 x64 | `CueThread-linux-x64.deb` | 시험판 |
