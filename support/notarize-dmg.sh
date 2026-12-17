@@ -20,10 +20,11 @@ hdiutil verify -quiet "$image"
 case "$mode" in
     --submit)
         if [[ ${GITHUB_ACTIONS:-} == true ]]; then
-            : "${NOTARY_KEY_P8:?Missing App Store Connect key}"
-            printf '%s' "$NOTARY_KEY_P8" > "$work/auth.p8"
-            unset NOTARY_KEY_P8
-            auth=(--key "$work/auth.p8" --key-id "${NOTARY_KEY_ID:?Missing key ID}" --issuer "${NOTARY_ISSUER_ID:?Missing issuer ID}")
+            : "${APPLE_API_KEY_P8:?Missing App Store Connect key}"
+            printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$work/auth.p8"
+            unset APPLE_API_KEY_P8
+            openssl pkey -in "$work/auth.p8" -passin pass: -noout
+            auth=(--key "$work/auth.p8" --key-id "${APPLE_API_KEY:?Missing key ID}" --issuer "${APPLE_API_ISSUER:?Missing issuer ID}")
         else
             auth=(--keychain-profile "${CUETHREAD_NOTARY_PROFILE:-CueThread}")
         fi

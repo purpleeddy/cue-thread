@@ -109,9 +109,9 @@ jobs:
       - name: Notarize and verify the release image
         if: github.event_name == 'workflow_run'
         env:
-          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
-          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
-          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: bash support/notarize-dmg.sh incoming/CueThread-macos-arm64.dmg
       - name: Compute final checksum
         working-directory: incoming
