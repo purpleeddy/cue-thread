@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="42 41 181 174"><defs>
+      <linearGradient id="cue-loop" x1=".55" y1="0" x2=".28" y2="1">
+        <stop stop-color="#00acf9"/><stop offset=".55" stop-color="#2257f6"/><stop offset="1" stop-color="#4934db"/>
+      </linearGradient>
+      <linearGradient id="cue-tail" x1="0" y1=".8" x2="1" y2=".2">
+        <stop stop-color="#4425c3"/><stop offset="1" stop-color="#aa50fb"/>
+      </linearGradient>
+      <linearGradient id="cue-dot" x2="0" y2="1">
+        <stop stop-color="#b452fa"/><stop offset="1" stop-color="#6328db"/>
+      </linearGradient>
+      <linearGradient id="cue-tile" x1=".2" y1="0" x2=".75" y2="1">
+        <stop stop-color="#fff"/><stop offset=".5" stop-color="#f4f6ff"/><stop offset="1" stop-color="#d9dfef"/>
+      </linearGradient>
+      <g id="cue-mark">
+        <path fill="url(#cue-tail)" d="M67 132C68 176 94 205 130 205Q171 205 193 170C208 144 173 122 156 146Q133 179 103 144Z"/>
+        <path fill="url(#cue-loop)" d="M130 205C86 205 52 171 52 128C52 83 87 51 130 51Q148 51 160 57C187 71 169 108 143 97C116 86 93 106 96 134Q99 179 130 205Z"/>
+        <circle cx="193" cy="103" r="20" fill="url(#cue-dot)"/>
+      </g>
+    </defs><use href="#cue-mark"/></svg>
