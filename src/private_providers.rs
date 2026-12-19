@@ -33,7 +33,6 @@ pub(crate) struct Inventory {
     pub installed: Vec<Provider>,
     pub invalid: Vec<Provider>,
     pub failed: Vec<Provider>,
-    pub detected_clis: Vec<&'static str>,
 }
 
 #[cfg(target_os = "macos")]
@@ -76,11 +75,6 @@ pub(crate) fn supports_effort(efforts: &[String], effort: &str) -> bool {
     }
     valid_effort(effort) && efforts.iter().any(|level| level == effort)
 }
-
-#[cfg(target_os = "macos")]
-mod installed;
-#[cfg(target_os = "macos")]
-pub(crate) use installed::other_installs;
 
 #[cfg(target_os = "macos")]
 mod macos;

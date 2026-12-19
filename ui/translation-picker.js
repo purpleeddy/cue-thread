@@ -37,12 +37,6 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
   const services = Object.keys(labels).filter(id => id !== 'local');
   // Installation hints are display-only. They must never become selectable
   // providers or authorize a connection via the desktop bridge.
-  const otherTools = {
-    cursor: 'Cursor CLI', grok: 'Grok CLI',
-    copilot: 'GitHub Copilot CLI', opencode: 'OpenCode', amp: 'Amp', aider: 'Aider',
-    goose: 'Goose', kiro: 'Kiro CLI', qwen: 'Qwen Code', kimi: 'Kimi CLI',
-    vibe: 'Mistral Vibe', droid: 'Droid', ollama: 'Ollama', lmstudio: 'LM Studio CLI'
-  };
   const effortNames = { none: '사용 안 함', minimal: '최소', low: '낮음', medium: '보통', high: '높음',
     xhigh: '매우 높음', max: '최대', ultra: '울트라' };
   const effortLabel = level => Object.hasOwn(effortNames, level) ? effortNames[level] : level || '모델 기본값';
@@ -314,9 +308,17 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       : backup ? '기기 번역으로 전환' : item.detail;
     button.setAttribute('aria-label', [title(item), detail, risk].filter(Boolean).join(' · '));
     button.title = [title(item), item.warning].filter(Boolean).join(' · ');
-    const name = make('span', 'choice-name', label(item));
-    if (risk && !item.blocked && !selected) name.append(make('small', 'choice-risk', ' · ' + risk));
-    button.append(name);
+    const copy = make('span', 'choice-copy');
+    copy.append(make('span', 'choice-name', label(item)));
+    const caution = risk && !item.blocked && !selected;
+    // A model outside the presets is its own configuration. Do not repeat its name.
+    const preset = item.preset === item.name ? '' : item.preset;
+    if (preset || caution) {
+      const note = make('small', 'choice-preset', preset);
+      if (caution) note.append(make('span', 'choice-risk', (preset ? ' · ' : '') + risk));
+      copy.append(note);
+    }
+    button.append(copy);
     if (detail) button.append(make('small', 'choice-detail', detail));
     line.append(button);
     if (!choices.has(item.id)) return line;
@@ -416,7 +418,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const busy = checking || !!(sending || data.connecting || reviewing);
     let missing = false;
     let help = '';
-    for (const [id, { button, count, status, error }] of providerRows) {
+    for (const [id, { entry, button, count, ready, status, error }] of providerRows) {
       const linked = counts[id] > 0;
       const found = includes(data.providers, id);
       const issue = data.provider_issues?.[id];
@@ -442,7 +444,11 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       else if (linked || button.hidden) button.removeAttribute('aria-describedby');
       else button.setAttribute('aria-describedby', 'labs-help');
       count.hidden = !linked || !!issue || failed;
-      setText(count, count.hidden ? '' : '모델 ' + counts[id] + '개');
+      setText(count, count.hidden ? '' : '연결됨 · 모델 ' + counts[id] + '개');
+      // A verified CLI that is not linked yet says so beside its connect action.
+      ready.hidden = linked || !status.hidden;
+      entry.dataset.state = failed ? 'failed' : pending ? 'pending' : !status.hidden ? (checking ? 'checking' : 'issue')
+        : linked ? 'linked' : 'ready';
       const action = pending ? (linked ? '해제 중…' : '연결 중…')
         : linked ? '연결 해제' : failed ? '다시 연결' : '연결';
       setText(button, action);
@@ -465,21 +471,12 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const paths = $('provider-paths');
     paths.hidden = checking || !missing || !canScan();
     if (paths.hidden) paths.open = false;
-
-    const names = Object.entries(otherTools).filter(([id]) => includes(data.detected_clis, id));
-    $('detected-tools').hidden = !names.length || !canScan();
-    const hints = $('detected-names');
-    hints.replaceChildren();
-    for (const [, name] of names) {
-      if (hints.childElementCount) hints.append(' · ');
-      hints.append(make('span', '', name));
-    }
   }
 
   function renderSources(counts, connected, showLabs) {
     const outside = external(current);
     const key = JSON.stringify([inLabs, managing, provider, counts, part, components.size, data.providers, data.connecting,
-      data.provider_scan, data.provider_issues, data.connection_error, data.detected_clis, !!reviewing,
+      data.provider_scan, data.provider_issues, data.connection_error, !!reviewing,
       connectionAttempt?.id, connectionAttempt?.error,
       data.selected, current.name, data.automatic, data.effort]);
     if (sourcesKey === key) return;
@@ -690,13 +687,27 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     setText($('return-local'), stop);
     setText($('stop-review'), stop);
     if (!strip.hidden) {
-      const scope = direct() ? labels[current.provider] + ' 자동 번역' : title(current);
-      const message = unavailable(current) ? labels[current.provider] + ' · CLI를 확인할 수 없습니다.'
-        : outside ? [scope, '추론 ' + effortLabel(data.effort),
-        !direct() && (reviewing ? '재번역 중…' : '선택한 문장만 재번역'),
-        data.skipped && '기기 번역 ' + data.skipped + '문장', notice]
-        .filter(Boolean).join(' · ') : notice;
-      setText($('translation-strip-label'), message);
+      // The header already names the service, so the byline repeats it only
+      // when the model name does not carry it.
+      const service = outside ? labels[current.provider] : '';
+      const lost = unavailable(current);
+      const named = outside && !lost && !direct();
+      const name = named ? label(current) : service;
+      const mode = lost || !outside ? '' : direct() ? '자동 번역' : reviewing ? '재번역 중…' : '재번역';
+      const meta = lost ? ['CLI를 확인할 수 없습니다.'] : !outside ? []
+        : [named && !name.includes(service.split(' ')[0]) && service, '추론 ' + effortLabel(data.effort),
+          !direct() && '선택한 문장만', data.skipped && '기기 번역 ' + data.skipped + '문장'].filter(Boolean);
+      const warning = lost ? '' : notice;
+      strip.dataset.mode = lost ? 'issue' : !outside ? 'notice' : direct() ? 'auto' : 'manual';
+      strip.toggleAttribute('data-busy', named && !!reviewing);
+      $('strip-main').hidden = !outside;
+      setText($('strip-name'), name);
+      setText($('strip-mode'), mode);
+      setText($('strip-meta'), meta.join(' · '));
+      setText($('strip-meta-gap'), meta.length ? ' · ' : '');
+      $('strip-notice').hidden = !warning;
+      setText($('strip-notice-gap'), outside && warning ? ' · ' : '');
+      setText($('strip-notice-text'), warning);
     }
     if (!menu.open) return;
     const stale = configuring && (locked() || confirmationVersion !== data.consent_version
@@ -733,6 +744,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     if (changed) {
       node.reviewButton?.remove();
       const button = make('button', 'review-translation text-button');
+      button.innerHTML = '<span class="review-mark" aria-hidden="true"><svg class="mark-refresh" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a6 6 0 1 1-1.8-4.3"/><path d="M16.2 3.2v3.6h-3.6"/></svg><svg class="mark-check" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg><i class="spinner"></i></span><span class="review-action"></span>';
       button.dataset.key = key;
       button.addEventListener('click', event => {
         event.stopPropagation();
@@ -745,10 +757,14 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const button = node.reviewButton;
     const pending = reviewing === caption.id;
     const done = caption.reviewed_by === model.id;
-    const action = pending ? '다시 번역하는 중…' : done ? '재번역 완료' : '다시 번역';
+    const action = pending ? '재번역 중…' : done ? '재번역 완료' : '다시 번역';
     button.disabled = done || !!reviewing || !!data.connecting || !!getState().library.busy;
-    setText(button, label(model) + ' · ' + action);
-    button.title = done || pending ? button.textContent : title(model) + '에 이 문장의 영어 원문을 보내 다시 번역';
+    button.dataset.state = pending ? 'pending' : done ? 'done' : 'ready';
+    // The byline names the model, so the visible action stays short.
+    setText(button.lastElementChild, action);
+    const name = label(model) + ' · ' + action;
+    button.setAttribute('aria-label', name);
+    button.title = done || pending ? name : title(model) + '에 이 문장의 영어 원문을 보내 다시 번역';
     return changed;
   }
 
@@ -775,6 +791,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const row = make('div', 'provider-row');
     row.dataset.id = id;
     const count = make('small', 'connection-count');
+    const ready = make('small', 'connection-ready', '설치됨');
     const status = make('small', 'connection-status');
     status.id = id + '-connection-status';
     const button = make('button', 'connect-provider');
@@ -782,9 +799,14 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const error = make('p', 'connection-error');
     error.id = id + '-connection-error';
     error.setAttribute('role', 'status');
-    row.append(make('span', '', id === 'antigravity' ? 'Antigravity CLI' : name), count, status, button);
+    const icon = make('span', 'provider-icon');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = '<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="15" height="12" rx="2.5"/><path d="m6 8 2.3 2L6 12m4.5 0H14"/></svg>';
+    const copy = make('span', 'provider-copy');
+    copy.append(make('span', 'provider-name', id === 'antigravity' ? 'Antigravity CLI' : name), count, ready, status);
+    row.append(icon, copy, button);
     entry.append(row, error);
-    providerRows.set(id, { button, count, status, error });
+    providerRows.set(id, { entry, button, count, ready, status, error });
     button.addEventListener('click', () => {
       if (!menu.open || providers.hidden || button.hidden || button.disabled || configuring) return;
       const enabled = ![...choices.values()].some(item => item.provider === id);

@@ -82,17 +82,19 @@ CUETHREAD_APP_OUTPUT=.local/private/CueThread.app CUETHREAD_SIGN_IDENTITY=- \
 
 상단 모델 메뉴에서 **실험실**을 여세요. 연결 화면에는 설치 여부와 관계없이 세 서비스가 같은 순서로 표시됩니다.
 
-| 서비스 | 실행 파일 | 지원 버전 | 모델과 추론 수준 |
-|---|---|---|---|
-| [Codex](https://developers.openai.com/codex/config-reference/) | `codex` | 0.178.0 | CLI가 알려 준 모델과 수준을 표시합니다. 장기 실행용 `persistent`는 선택할 수 없습니다. |
-| [Claude Code](https://code.claude.com/docs/en/model-config) | `claude` | 2.1.348 | Sonnet·Opus·Haiku 5.5 별칭에 낮음부터 최대까지 다섯 수준을 표시합니다. 실제 사용 범위는 계정에 따라 다릅니다. |
-| [Antigravity CLI](https://antigravity.google/docs/cli/headless/) | `agy` | 1.6.0 | 독립 실행형 CLI의 `agy models`에서 모델과 추론 수준을 가져옵니다. |
+| 서비스 | 실행 파일 | 모델과 추론 수준 |
+|---|---|---|
+| [Codex](https://developers.openai.com/codex/config-reference/) | `codex` | CLI가 알려 준 모델과 수준을 표시합니다. 장기 실행용 `persistent`는 선택할 수 없습니다. |
+| [Claude Code](https://code.claude.com/docs/en/model-config) | `claude` | Sonnet·Opus·Haiku 별칭(설치된 CLI가 가리키는 최신 모델)에 낮음부터 최대까지 다섯 수준을 표시합니다. 실제 사용 범위는 계정에 따라 다릅니다. |
+| [Antigravity CLI](https://antigravity.google/docs/cli/headless/) | `agy` | 독립 실행형 CLI의 `agy models`에서 모델과 추론 수준을 가져옵니다. |
 
-앱을 열거나 **다시 찾기**를 누르면 `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`에서 세 실행 파일을 찾아 서명을 확인합니다. 이때 CLI를 실행하거나 로그인 정보를 읽지 않습니다. **기타 CLI · 연결 미지원**에는 정해진 경로에서 찾은 다른 CLI의 이름만 표시합니다. Grok Bot 같은 데스크톱 앱은 제외합니다.
+설치된 CLI를 버전과 관계없이 그대로 사용합니다. CLI가 자동으로 업데이트돼도 다시 연결할 필요가 없습니다. 앱과 CLI의 실행 옵션이 맞지 않으면 둘 다 업데이트하라는 안내가 표시됩니다. Claude Code는 설치본이 바뀐 뒤 처음 연결할 때 네트워크를 막은 채로 한 번 실행해, 번역용 설정에서 도구와 MCP 서버가 하나도 켜지지 않는지 확인합니다.
+
+앱을 열거나 **다시 찾기**를 누르면 `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`에서 세 실행 파일을 찾아 서명을 확인합니다. 이때 CLI를 실행하거나 로그인 정보를 읽지 않습니다.
 
 <img src="guide/private-discovery.png" width="410" alt="실험실에서 지원하는 세 CLI의 설치 상태와 연결 버튼을 확인하는 화면.">
 
-서명이 확인된 CLI 옆에 **연결**이 표시됩니다. 누르면 서명을 다시 검사하고 버전, 로그인 상태와 모델 목록을 확인합니다. 이때 자막은 보내지 않습니다. 다른 서비스를 추가하거나 연결을 끊으려면 **연결 관리**를 여세요. 로그인 오류가 나면 공식 CLI에서 다시 로그인하세요. CueThread에 키나 토큰을 입력할 필요가 없습니다.
+서명이 확인된 CLI 옆에 **연결**이 표시됩니다. 누르면 서명을 다시 검사하고 로그인 상태와 모델 목록을 확인합니다. 이때 자막은 보내지 않습니다. 다른 서비스를 추가하거나 연결을 끊으려면 **연결 관리**를 여세요. 로그인 오류가 나면 공식 CLI에서 다시 로그인하세요. CueThread에 키나 토큰을 입력할 필요가 없습니다.
 
 **연결 중…**이 끝나면 모델 목록이 열리거나 해당 서비스 아래에 오류와 **다시 연결**이 표시됩니다. Antigravity는 로그인한 뒤에도 Google에서 별도 확인을 요청할 수 있습니다.
 

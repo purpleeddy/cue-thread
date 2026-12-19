@@ -3,9 +3,12 @@
 mod antigravity;
 #[path = "protocol.rs"]
 mod protocol;
-use super::{Inventory, ModelChoice, Provider, other_installs, supports_effort, valid_effort};
+use super::{Inventory, ModelChoice, Provider, supports_effort, valid_effort};
 use crate::runtime_process::{Process, local_command};
-use protocol::{catalog, claude_result, codex_result, diagnosis, signed_in, valid_id};
+use protocol::{
+    catalog, claude_has_init, claude_isolated, claude_result, codex_features, codex_result,
+    diagnosis, signed_in, valid_id,
+};
 use std::{
     env, fs,
     io::{ErrorKind, Read, Write},
@@ -13,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
+        Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -32,14 +36,12 @@ const INVALID: &str = "CLI 응답 형식이 올바르지 않습니다.";
 const ACCOUNT: &str = "공식 CLI에서 개인 구독 계정으로 로그인해 주세요.";
 const MODEL: &str = "선택한 CLI 모델을 확인할 수 없습니다.";
 const CANCELLED: &str = "개인 CLI 요청이 취소되었습니다.";
-// Claude Code 2.1.348, first-party only. Recheck alias versions and effort
-// support together on upgrades: https://code.claude.com/docs/en/model-config
+// First-party aliases and effort levels, checked with Claude Code 2.1.353.
+// Each alias follows the newest model of its family in the installed CLI:
+// https://code.claude.com/docs/en/model-config
 const CLAUDE_5_5_ALIASES: [(&str, &str); 3] =
     [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")];
 const CLAUDE_5_5_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-// Codex 0.178 reports our intentional tool-host shutdown as a pre-turn
-// error item. Never enable the host to silence it or accept other errors.
-const DISABLED_HOST: &str = "Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.";
 
 // sandbox-exec gets paths as parameters, never interpolated profile code.
 // Reporting other files as absent keeps the CLI from loading local config.
@@ -62,6 +64,16 @@ const KEYCHAIN: &str = r#"(allow process-exec file-read-data (literal "/usr/bin/
 (allow file-read-data (literal (param "KEYCHAIN"))
 (subpath "/private/var/db/timezone") (subpath "/System/Volumes/Preboot/Cryptexes")
 (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/libexec"))"#;
+// Claude Code renews an expired access token by saving it to the login
+// Keychain under its own refresh locks. The security helper also writes the
+// Keychain's journal, metadata and lock files beside it. Other keychains,
+// such as the data protection keychain, and other Claude files stay denied.
+const CLAUDE_REFRESH: &str = r#"
+(allow file-read-data (literal (param "KEYCHAINS")))
+(allow file-read-data file-write* (prefix (param "KEYCHAIN")) (literal (param "KEYCHAIN_META"))
+(regex #"/Library/Keychains/\.fl[0-9A-Fa-f]+$")
+(prefix (param "REFRESH_LOCK")) (prefix (param "STORAGE_LOCK")))"#;
+const OFFLINE: &str = "\n(deny network*)";
 
 impl Provider {
     fn executable(self) -> &'static str {
@@ -82,14 +94,6 @@ impl Provider {
             Self::Antigravity => {
                 r#"anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV" and identifier "cli""#
             }
-        }
-    }
-
-    fn version(self) -> &'static str {
-        match self {
-            Self::Codex => "codex-cli 0.178.0",
-            Self::Claude => "2.1.348 (Claude Code)",
-            Self::Antigravity => "1.6.0",
         }
     }
 }
@@ -113,7 +117,7 @@ fn bin_dirs(home: &Path) -> [PathBuf; 3] {
 }
 
 // Run only the system verifier, offline and without inherited credentials.
-// No user CLI is invoked, even for its version, until an explicit connection.
+// No user CLI is invoked until an explicit connection.
 fn verify(
     provider: Provider,
     binary: &Path,
@@ -146,7 +150,7 @@ fn verify(
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Executable {
     path: PathBuf,
     device: u64,
@@ -166,7 +170,7 @@ impl Executable {
         }
     }
 
-    // A CLI updater can replace an installation between version, catalog
+    // A CLI updater can replace an installation between login, catalog
     // and translation. Do not reuse those checks for the replacement.
     fn checked_path(&self) -> Result<&Path, &'static str> {
         let metadata = self.path.symlink_metadata().map_err(|_| FAILED)?;
@@ -259,14 +263,12 @@ fn scan_in(
 }
 
 pub(crate) fn scan() -> Inventory {
-    let mut inventory = match home_dir() {
+    match home_dir() {
         Ok(home) => scan_in(&bin_dirs(&home), |provider, path, deadline| {
             verify(provider, path, deadline, &|| false)
         }),
         Err(_) => Inventory::scan_failed(),
-    };
-    inventory.detected_clis = other_installs();
-    inventory
+    }
 }
 
 struct Session {
@@ -274,6 +276,9 @@ struct Session {
     home: PathBuf,
     binary: Executable,
     temp: PathBuf,
+    // Codex feature names of the installed release. None keeps every
+    // isolation flag, so an unreadable list can only fail closed.
+    features: Option<Vec<String>>,
 }
 
 impl Drop for Session {
@@ -305,22 +310,16 @@ impl Session {
             }
         };
         let temp = temp_dir()?;
-        let session = Self {
+        let mut session = Self {
             provider,
             home,
             binary,
             temp,
+            features: None,
         };
         fs::create_dir(session.work()).map_err(|_| FAILED)?;
-        let version = run(
-            &mut session.version_command()?,
-            "",
-            Stage::Version,
-            STATUS_BYTES,
-            deadline,
-            cancelled,
-        )?;
-        session.check_version(&version)?;
+        // Use the installed release as is. The sandbox, the signature and
+        // the options below do not depend on a particular CLI version.
         if provider == Provider::Codex {
             // Let the signed CLI resolve its own login. Never open, copy
             // or change the credential file in the user's installation.
@@ -350,53 +349,108 @@ impl Session {
         if !signed_in(provider, &status) {
             return Err(ACCOUNT.into());
         }
+        match provider {
+            Provider::Claude => session.check_isolation(cancelled)?,
+            Provider::Codex => session.features = session.codex_features(deadline, cancelled),
+            Provider::Antigravity => {}
+        }
         Ok(session)
     }
 
-    fn check_version(&self, output: &str) -> Result<(), String> {
-        if output.trim() == self.provider.version() {
-            Ok(())
-        } else if self.provider == Provider::Antigravity {
-            Err(format!(
-                "Antigravity CLI {} 버전이 필요합니다.",
-                self.provider.version()
-            ))
-        } else {
-            Err("검증된 CLI 버전이 아닙니다.".into())
+    // Codex exits on a feature name it does not know. A name missing from
+    // the installed release names no feature to turn off, so drop only those.
+    fn codex_features(
+        &self,
+        deadline: Instant,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Vec<String>> {
+        static KNOWN: Mutex<Vec<(Executable, Vec<String>)>> = Mutex::new(Vec::new());
+        if let Some((_, names)) = KNOWN
+            .lock()
+            .ok()?
+            .iter()
+            .find(|(binary, _)| *binary == self.binary)
+        {
+            return Some(names.clone());
         }
+        let mut list = self.command().ok()?;
+        list.args(["features", "list"]);
+        let output = run(
+            &mut list,
+            "",
+            Stage::Catalog(Provider::Codex),
+            CATALOG_BYTES,
+            deadline,
+            cancelled,
+        )
+        .ok()?;
+        let names = codex_features(&output)?;
+        self.binary.checked_path().ok()?;
+        if let Ok(mut known) = KNOWN.lock() {
+            known.retain(|(binary, _)| *binary != self.binary);
+            known.push((self.binary.clone(), names.clone()));
+        }
+        Some(names)
+    }
+
+    fn knows_feature(&self, name: &str) -> bool {
+        self.features
+            .as_ref()
+            .is_none_or(|names| names.iter().any(|known| known == name))
+    }
+
+    // An update may change what an isolation option means. Before the first
+    // request to each installed release, start it offline with the exact
+    // translation options and require that it loads no tool or MCP server.
+    fn check_isolation(&self, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+        static CHECKED: Mutex<Vec<Executable>> = Mutex::new(Vec::new());
+        let known = |binary: &Executable| {
+            CHECKED
+                .lock()
+                .map(|checked| checked.contains(binary))
+                .unwrap_or(false)
+        };
+        if known(&self.binary) {
+            return Ok(());
+        }
+        let mut probe = self.sandboxed(true)?;
+        claude_print(&mut probe, "haiku", "", true);
+        // A run that never reaches the first event fails in run() with its
+        // own diagnosis, such as an option this release does not know.
+        let output = run(
+            &mut probe,
+            "Reply with OK.",
+            Stage::Isolation,
+            CATALOG_BYTES,
+            Instant::now() + CHECK_TIMEOUT,
+            cancelled,
+        )?;
+        if !claude_isolated(&output) {
+            return Err(
+                "[격리 확인] 설치된 Claude Code가 번역 전용 설정에서도 도구나 MCP 서버를 켜서 연결하지 않았습니다."
+                    .into(),
+            );
+        }
+        self.binary.checked_path()?;
+        if let Ok(mut checked) = CHECKED.lock()
+            && !checked.contains(&self.binary)
+        {
+            checked.push(self.binary.clone());
+        }
+        Ok(())
     }
 
     fn work(&self) -> PathBuf {
         self.temp.join("work")
     }
 
-    // A signed but untested release only needs a version probe. Keep it
-    // offline, with no inherited login, helper or user profile.
-    fn version_command(&self) -> Result<Command, &'static str> {
-        let binary = self.binary.checked_path()?;
-        let mut command = Command::new("/usr/bin/sandbox-exec");
-        command
-            .env_clear()
-            .env("HOME", &self.temp)
-            .env("PATH", "/usr/bin:/bin")
-            .env("TMPDIR", &self.temp)
-            .env("LANG", "en_US.UTF-8")
-            .current_dir(self.work())
-            .arg("-D")
-            .arg(format!("BIN={}", binary.display()))
-            .arg("-D")
-            .arg(format!("TEMP={}", self.temp.display()))
-            .arg("-D")
-            .arg(format!("AUTH={}/unused", self.temp.display()))
-            .arg("-p")
-            .arg(format!("{POLICY}(deny network*)"))
-            .arg(binary)
-            .arg("--version");
-        Ok(command)
+    fn command(&self) -> Result<Command, &'static str> {
+        self.sandboxed(false)
     }
 
-    fn command(&self) -> Result<Command, &'static str> {
+    fn sandboxed(&self, offline: bool) -> Result<Command, &'static str> {
         let binary = self.binary.checked_path()?;
+        let network = if offline { OFFLINE } else { "" };
         let mut command = Command::new("/usr/bin/sandbox-exec");
         // A shell-launched official Claude Code may already use its own
         // setup-token login. Leave that variable inherited only by its
@@ -427,10 +481,14 @@ impl Session {
                     .env("CODEX_HOME", self.temp.join("codex"))
                     .arg("-D")
                     .arg(format!("AUTH={}/.codex/auth.json", self.home.display()))
-                    .args(["-p", POLICY])
+                    .arg("-p")
+                    .arg(format!("{POLICY}{network}"))
                     .arg(binary);
             }
             Provider::Claude => {
+                // The sandbox matches resolved paths, so follow a linked folder.
+                let claude_dir = fs::canonicalize(self.home.join(".claude"))
+                    .unwrap_or_else(|_| self.home.join(".claude"));
                 if let Some(user) = self.home.file_name() {
                     command.env("USER", user).env("LOGNAME", user);
                 }
@@ -447,7 +505,11 @@ impl Session {
                     .env("CLAUDE_CODE_MAX_RETRIES", "0")
                     .arg("-D").arg(format!("AUTH={}/.claude.json", self.home.display()))
                     .arg("-D").arg(format!("KEYCHAIN={}/Library/Keychains/login.keychain-db", self.home.display()))
-                    .arg("-p").arg(format!("{POLICY}{KEYCHAIN}")).arg(binary)
+                    .arg("-D").arg(format!("KEYCHAIN_META={}/Library/Keychains/metadata.keychain-db", self.home.display()))
+                    .arg("-D").arg(format!("KEYCHAINS={}/Library/Keychains", self.home.display()))
+                    .arg("-D").arg(format!("REFRESH_LOCK={}", claude_dir.join(".oauth_refresh.lock").display()))
+                    .arg("-D").arg(format!("STORAGE_LOCK={}", claude_dir.join(".storage-write.lock").display()))
+                    .arg("-p").arg(format!("{POLICY}{KEYCHAIN}{CLAUDE_REFRESH}{network}")).arg(binary)
                     .args(["--safe-mode", "--restricted", "--setting-sources", "",
                         "--strict-mcp-config", "--settings",
                         r#"{"disableAllHooks":true,"forceLoginMethod":"claudeai","autoMemoryEnabled":false,"switchModelsOnFlag":false,"fastMode":false}"#]);
@@ -470,7 +532,7 @@ impl Session {
                         self.home.display()
                     ))
                     .arg("-p")
-                    .arg(format!("{POLICY}{KEYCHAIN}"))
+                    .arg(format!("{POLICY}{KEYCHAIN}{network}"))
                     .arg(binary)
                     .args(["--no-server", "--settings"])
                     .arg(antigravity::settings())
@@ -500,7 +562,7 @@ impl Session {
                 .into_iter()
                 .map(|(alias, name)| ModelChoice {
                     id: alias.into(),
-                    name: format!("Claude {name} 5.5 (별칭)"),
+                    name: format!("Claude {name} (별칭)"),
                     efforts: CLAUDE_5_5_EFFORTS.into_iter().map(String::from).collect(),
                     default_effort: Some("medium".into()),
                     has_persistent: false,
@@ -563,8 +625,6 @@ impl Session {
                         "suppress_unstable_features_warning=true",
                         "-c",
                         "skills.include_instructions=false",
-                        "--enable",
-                        "skip_host_skill_discovery",
                     ])
                     .arg("-c")
                     .arg(format!(
@@ -604,39 +664,16 @@ impl Session {
                     "system_proxy_fallback",
                     "unbounded_connection_retries",
                 ] {
-                    command.args(["--disable", feature]);
+                    if self.knows_feature(feature) {
+                        command.args(["--disable", feature]);
+                    }
+                }
+                if self.knows_feature("skip_host_skill_discovery") {
+                    command.args(["--enable", "skip_host_skill_discovery"]);
                 }
                 command.arg("-");
             }
-            Provider::Claude => {
-                command.args([
-                    "--print",
-                    "--output-format",
-                    "json",
-                    "--model",
-                    model,
-                    "--tools",
-                    "",
-                    "--disable-slash-commands",
-                    "--no-chrome",
-                    "--permission-mode",
-                    "dontAsk",
-                    "--permission-prompts",
-                    "none",
-                    "--no-session-persistence",
-                    "--system-prompt-snapshot",
-                    "off",
-                    "--max-turns",
-                    "1",
-                    "--prompt-suggestions",
-                    "false",
-                    "--system-prompt",
-                    SYSTEM,
-                ]);
-                if !effort.is_empty() {
-                    command.args(["--effort", effort]);
-                }
-            }
+            Provider::Claude => claude_print(&mut command, model, effort, false),
             Provider::Antigravity => {
                 // Pass exactly the verified slug. A separate effort override
                 // could resolve to a different model than the selected variant.
@@ -654,6 +691,41 @@ impl Session {
             }
         }
         Ok(command)
+    }
+}
+
+// The isolation check uses the same options and only asks for the stream,
+// whose first event lists the tools and MCP servers the session loaded.
+fn claude_print(command: &mut Command, model: &str, effort: &str, stream: bool) {
+    command.args(["--print", "--output-format"]);
+    if stream {
+        command.args(["stream-json", "--verbose"]);
+    } else {
+        command.arg("json");
+    }
+    command.args([
+        "--model",
+        model,
+        "--tools",
+        "",
+        "--disable-slash-commands",
+        "--no-chrome",
+        "--permission-mode",
+        "dontAsk",
+        "--permission-prompts",
+        "none",
+        "--no-session-persistence",
+        "--system-prompt-snapshot",
+        "off",
+        "--max-turns",
+        "1",
+        "--prompt-suggestions",
+        "false",
+        "--system-prompt",
+        SYSTEM,
+    ]);
+    if !effort.is_empty() {
+        command.args(["--effort", effort]);
     }
 }
 
@@ -741,7 +813,7 @@ pub(crate) fn complete(
 #[derive(Clone, Copy)]
 enum Stage {
     Signature,
-    Version,
+    Isolation,
     Login(Provider),
     Catalog(Provider),
     Translate(Provider),
@@ -812,7 +884,10 @@ fn run(
     loop {
         check()?;
         if let Some(status) = child.try_wait().map_err(|_| FAILED)? {
-            if !status.success() {
+            // The offline isolation check cannot reach the service, so its
+            // exit status is expected to fail once the first event arrived.
+            let expected = matches!(stage, Stage::Isolation) && claude_has_init(&stdout);
+            if !status.success() && !expected {
                 return Err(diagnosis(stage, &stdout, &stderr, FAILED));
             }
             if matches!(

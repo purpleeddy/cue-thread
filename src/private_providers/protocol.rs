@@ -1,6 +1,6 @@
 //! Treat CLI output as untrusted. Return validated model names or text and
 //! fixed, user-facing diagnostics. Do not forward raw provider errors.
-use super::{ACCOUNT, DISABLED_HOST, INVALID, MODEL, ModelChoice, Provider, Stage, valid_effort};
+use super::{ACCOUNT, INVALID, MODEL, ModelChoice, Provider, Stage, valid_effort};
 use serde_json::Value;
 
 pub(super) fn signed_in(provider: Provider, status: &str) -> bool {
@@ -102,7 +102,7 @@ pub(super) fn codex_result(output: &str) -> Result<String, String> {
     let mut text = None;
     let mut completed = false;
     let mut started = false;
-    let mut host_warning = false;
+    let mut notices = 0;
     for line in output.lines() {
         let event: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
         if flagged(&event) || matches!(event["type"].as_str(), Some("error" | "turn.failed")) {
@@ -116,23 +116,37 @@ pub(super) fn codex_result(output: &str) -> Result<String, String> {
         if completed {
             return Err(INVALID.into());
         }
+        let item = &event["item"];
         match event["type"].as_str() {
-            Some("thread.started") if !started => {}
-            Some("item.completed")
-                if !started
-                    && !host_warning
-                    && event["item"]["type"] == "error"
-                    && event["item"]["message"] == DISABLED_HOST
-                    && !flagged(&event["item"]) =>
-            {
-                host_warning = true
+            Some("thread.started" | "turn.started") if started => return Err(INVALID.into()),
+            Some("thread.started") => {}
+            // Releases report disabled features or configuration notices
+            // before the turn, such as the code-mode host this app turns off.
+            // A notice never becomes part of the caption. One about billing
+            // or a different model means the request did not run as asked.
+            Some("item.completed") if !started && item["type"] == "error" && !flagged(item) => {
+                let message = item["message"].as_str().unwrap_or("").to_ascii_lowercase();
+                notices += 1;
+                if notices > 8
+                    || LIMIT_NEEDLES
+                        .iter()
+                        .chain(MODEL_NEEDLES)
+                        .chain(&["falling back", "fallback model"])
+                        .any(|needle| message.contains(needle))
+                {
+                    return Err(diagnosis(
+                        Stage::Translate(Provider::Codex),
+                        line,
+                        "",
+                        INVALID,
+                    ));
+                }
             }
-            Some("turn.started") if !started => started = true,
-            Some("item.started" | "item.completed") if started => {
-                let item = &event["item"];
+            Some("turn.started") => started = true,
+            Some("item.started" | "item.updated" | "item.completed") if started => {
                 match item["type"].as_str() {
                     Some("reasoning") => {}
-                    Some("agent_message") if event["type"] == "item.started" => {}
+                    Some("agent_message") if event["type"] != "item.completed" => {}
                     Some("agent_message") if text.is_none() => {
                         text = Some(item["text"].as_str().ok_or(INVALID)?.to_owned());
                     }
@@ -141,7 +155,18 @@ pub(super) fn codex_result(output: &str) -> Result<String, String> {
                     _ => return Err(INVALID.into()),
                 }
             }
-            Some("turn.completed") => completed = true,
+            Some("turn.completed") if started => completed = true,
+            // Unknown turn, thread or item events may change the outcome.
+            Some(kind)
+                if ["turn.", "thread.", "item."]
+                    .iter()
+                    .any(|prefix| kind.starts_with(prefix)) =>
+            {
+                return Err(INVALID.into());
+            }
+            // Newer releases add progress events. One without an item cannot
+            // carry a command, a tool call or text, so it is skipped.
+            Some(_) if item.is_null() => {}
             _ => return Err(INVALID.into()),
         }
     }
@@ -157,6 +182,59 @@ pub(super) fn flagged(event: &Value) -> bool {
         || !event["usage_limit"].is_null()
         || event["usage"]["is_using_overage"] == true
         || event["usage"]["extra_usage"] == true
+}
+
+// The first stream event lists what the session loaded. With the translator
+// options, every release must report no tool, MCP server or slash command.
+fn claude_inits(output: &str) -> impl Iterator<Item = Value> + '_ {
+    output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["type"] == "system" && event["subtype"] == "init")
+}
+
+pub(super) fn claude_has_init(output: &str) -> bool {
+    claude_inits(output).next().is_some()
+}
+
+pub(super) fn claude_isolated(output: &str) -> bool {
+    let empty = |value: &Value| value.as_array().is_some_and(Vec::is_empty);
+    let none = |value: &Value| value.is_null() || empty(value);
+    let mut inits = claude_inits(output).peekable();
+    inits.peek().is_some()
+        && inits.all(|init| {
+            empty(&init["tools"])
+                && empty(&init["mcp_servers"])
+                && none(&init["slash_commands"])
+                && none(&init["skills"])
+                && (init["permissionMode"].is_null() || init["permissionMode"] == "dontAsk")
+                // Plugins bundled with the CLI only; with no tools they add nothing.
+                && (init["plugins"].is_null()
+                    || init["plugins"]
+                        .as_array()
+                        .is_some_and(|plugins| plugins.iter().all(|p| p["path"] == "builtin")))
+        })
+}
+
+// `codex features list` prints one feature per line: name, stage, state.
+// Names may be namespaced with dots, as in `guardianv2.thread_context`.
+// Anything else leaves the list unknown, which keeps every isolation flag.
+pub(super) fn codex_features(output: &str) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for line in output.lines().filter(|line| !line.trim().is_empty()) {
+        let mut words = line.split_whitespace();
+        let name = words.next()?;
+        let state = words.last()?;
+        if !matches!(state, "true" | "false")
+            || !name.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_.-".contains(&byte)
+            })
+        {
+            return None;
+        }
+        names.push(name.to_owned());
+    }
+    (names.len() >= 20).then_some(names)
 }
 
 pub(super) fn claude_result(output: &str, model: &str) -> Result<String, String> {
@@ -219,6 +297,30 @@ pub(super) fn antigravity_account_error(stdout: &str, stderr: &str) -> Option<&'
 
 // Match known diagnostics in memory. The CLI can echo a prompt, account
 // details or paths on either stream. Do not return any part of those bytes.
+const LIMIT_NEEDLES: &[&str] = &[
+    "quota",
+    "credits",
+    "usage limit",
+    "rate limit",
+    "rate_limit",
+    "overage",
+    "insufficient balance",
+    "payment required",
+    "extra usage",
+    "pay-as-you-go",
+    "status\":429",
+];
+const MODEL_NEEDLES: &[&str] = &[
+    "unknown model",
+    "model not found",
+    "model is not",
+    "model unavailable",
+    "unsupported model",
+    "invalid model",
+    "reasoning effort",
+    "not supported for this model",
+];
+
 pub(super) fn diagnosis(stage: Stage, stdout: &str, stderr: &str, fallback: &str) -> String {
     if matches!(
         stage,
@@ -237,19 +339,7 @@ pub(super) fn diagnosis(stage: Stage, stdout: &str, stderr: &str, fallback: &str
         .join("\n")
         .to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|needle| detail.contains(needle));
-    let reason = if has(&[
-        "quota",
-        "credits",
-        "usage limit",
-        "rate limit",
-        "rate_limit",
-        "overage",
-        "insufficient balance",
-        "payment required",
-        "extra usage",
-        "pay-as-you-go",
-        "status\":429",
-    ]) {
+    let reason = if has(LIMIT_NEEDLES) {
         "구독 사용량 또는 요청 한도를 확인해 주세요."
     } else if has(&[
         "unknown option",
@@ -258,19 +348,25 @@ pub(super) fn diagnosis(stage: Stage, stdout: &str, stderr: &str, fallback: &str
         "cannot be used with",
         "invalid value",
         "unrecognized option",
+        "unknown feature flag",
+        "unknown configuration field",
+        "flags provided but not defined",
     ]) {
-        "CLI 옵션이 호환되지 않습니다."
-    } else if has(&[
-        "unknown model",
-        "model not found",
-        "model is not",
-        "model unavailable",
-        "unsupported model",
-        "invalid model",
-        "reasoning effort",
-        "not supported for this model",
-    ]) {
+        // An auto-updated CLI is usually newer than the app, not older.
+        "앱과 CLI의 실행 옵션이 맞지 않습니다. CLI와 CueThread를 모두 최신 버전으로 업데이트해 주세요."
+    } else if has(MODEL_NEEDLES) {
         MODEL
+    } else if matches!(stage, Stage::Translate(Provider::Claude))
+        && has(&[
+            "could not refresh your login",
+            "could not be refreshed",
+            "failed to refresh oauth token",
+            "can't save to the keychain",
+            "not logged in",
+        ])
+    {
+        // The login check passed, so the CLI could not renew its token.
+        "Claude Code 로그인을 갱신하지 못했습니다. 터미널에서 claude를 한 번 실행한 뒤 다시 시도해 주세요."
     } else if has(&[
         "unauthorized",
         "api key",
@@ -316,7 +412,7 @@ pub(super) fn diagnosis(stage: Stage, stdout: &str, stderr: &str, fallback: &str
     };
     let label = match stage {
         Stage::Signature => "서명 확인",
-        Stage::Version => "버전 확인",
+        Stage::Isolation => "격리 확인",
         Stage::Login(_) => "로그인 확인",
         Stage::Catalog(_) => "모델 조회",
         Stage::Translate(_) => "번역",

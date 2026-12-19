@@ -36,8 +36,8 @@ button:disabled {
 button:focus-visible,
 summary:focus-visible,
 [tabindex]:focus-visible {
-  outline: 3px solid var(--focus-ring);
-  outline-offset: 3px;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 [hidden] {
@@ -68,7 +68,7 @@ h3 {
   gap: var(--space-3);
   flex-shrink: 0;
   height: var(--titlebar-height);
-  padding: 0 var(--space-4) 4px var(--titlebar-leading);
+  padding: 0 var(--space-3) 4px var(--titlebar-leading);
   border-bottom: 1px solid var(--border-subtle);
   -webkit-user-select: none;
   user-select: none;
@@ -81,22 +81,24 @@ html[data-desktop] .app-header {
 }
 html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR", sans-serif; }
 
-.brand svg, #settings-title svg { width: 22px; height: 22px; }
+.brand svg { width: 20px; height: 20px; }
+#settings-title svg { width: 22px; height: 22px; }
 #settings-title { display: flex; gap: var(--space-2); align-items: center; }
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-size: 16px;
+  gap: 6px;
+  font-size: 15px;
   font-weight: 650;
   line-height: 1.2;
-  letter-spacing: -0.4px;
+  letter-spacing: -0.3px;
   white-space: nowrap;
 }
 
 .app-header .icon-button {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-small);
 }
 
 .app-header .icon-button svg { width: 17px; height: 17px; }
@@ -105,34 +107,40 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1);
   margin-left: auto;
 }
 
+/* The one outlined control in the header names the model in use. */
 #models-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 30px;
-  padding: 0 9px;
-  border-radius: var(--radius-small);
-  background: transparent;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-button);
+  background: var(--surface-panel);
   color: var(--text-secondary);
   font-size: var(--text-small);
   font-weight: var(--weight-medium);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  transition: border-color var(--duration-fast), background var(--duration-fast);
 }
 #models-button:not([data-status="ready"]) {
+  border-color: var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);
 }
 #models-button[data-status="error"] {
+  border-color: color-mix(in srgb, var(--status-warning) 36%, var(--border-subtle));
   background: var(--status-warning-soft);
   color: var(--status-warning);
 }
-#models-button:hover { background: var(--surface-hover); }
+#models-button:hover { border-color: var(--border-strong); }
+#models-button[aria-expanded="true"] { border-color: var(--accent-border); background: var(--accent-soft); }
 #models-button:is([data-status="progress"], [data-status="busy"]) svg { display: none; }
 #models-button:is([data-status="progress"], [data-status="busy"])::before {
   content: "";
@@ -155,15 +163,17 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 .needs-model .record-icon { display: none; }
 .dialog-heading h2:focus { outline: none; }
 @media (max-width: 600px) {
-  #header-actions { gap: 3px; }
-  #models-button { padding-inline: 6px; font-size: var(--text-caption); }
+  .app-header { gap: var(--space-2); }
+  #header-actions { gap: 2px; }
+  #models-button { padding-inline: 7px; font-size: var(--text-caption); }
   #models-button:not([data-status="ready"]) svg { display: none; }
 }
 .language-route {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 8px;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 8px;
   border-radius: var(--radius-small);
   background: transparent;
   color: var(--text-secondary);
@@ -173,7 +183,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 
 .language-route:is(:enabled:hover, [aria-expanded="true"]) { background: var(--surface-hover); }
 .language-route:disabled svg { display: none; }
-.route-arrow { color: var(--brand); }
+.route-arrow { color: var(--accent); }
 
 #language-menu {
   position: absolute;
@@ -184,7 +194,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   padding: 6px;
   background: var(--surface-panel);
   border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-overlay);
   line-height: 1.5;
 }
@@ -224,9 +234,9 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-control);
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-button);
   color: var(--text-secondary);
   background: transparent;
   transition: background var(--duration-fast), color var(--duration-fast);
@@ -246,7 +256,10 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   align-items: center;
   flex-shrink: 0;
   gap: var(--space-2);
-  padding: var(--space-2) max(var(--space-8), calc((100% - var(--content-width)) / 2 - 8px));
+  min-height: 44px;
+  padding: 6px max(var(--gutter), calc((100% - var(--content-width)) / 2)) 2px;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
 }
 
 .input-toggle {
@@ -256,11 +269,12 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   gap: 7px;
   position: relative;
   height: var(--control-height);
-  padding: 0 10px;
+  padding: 0 12px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-control);
   color: var(--text-secondary);
-  background: var(--surface-inset);
+  background: var(--surface-canvas);
+  transition: border-color var(--duration-fast), background var(--duration-fast);
 }
 
 .input-toggle[aria-pressed="true"],
@@ -270,10 +284,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   background: var(--accent-soft);
 }
 
-.input-toggle:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-hover);
-}
+.input-toggle:hover { border-color: var(--border-strong); }
 
 .input-toggle[aria-pressed="true"]:hover {
   background: color-mix(in srgb, var(--accent) 12%, var(--accent-soft));
@@ -285,7 +296,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 
 .input-toggle:is([data-signal="speech"], [data-signal="stalled"], [data-state="error"], [data-state="starting"])::after {
   position: absolute;
-  inset: 6px 6px auto auto;
+  inset: 5px 5px auto auto;
   width: 5px;
   height: 5px;
   border-radius: 50%;
@@ -303,13 +314,14 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   justify-items: center;
   align-items: center;
   gap: 1px;
-  min-width: 66px;
+  min-width: 64px;
   white-space: nowrap;
 }
 .input-name, #mic-key {
-  font: var(--weight-semibold) var(--text-small)/16px var(--font-ui);
+  font: var(--weight-medium) var(--text-small)/16px var(--font-ui);
 }
-#mic-feedback { font-size: var(--text-caption); line-height: 18px; }
+/* Hold-to-talk: the key is the label and the hint under it stays quiet. */
+#mic-feedback { font-size: var(--text-micro); line-height: 14px; opacity: .78; }
 .input-toggle:not([data-mode="hold"]) :is(#mic-key, #mic-feedback),
 .input-toggle[data-mode="hold"] .input-name,
 .input-meter { display: none; }
@@ -319,7 +331,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   align-items: center;
   justify-content: center;
   gap: 3px;
-  height: 18px;
+  height: 14px;
 }
 @media (max-width: 839px) {
   .primary-control .shortcut { display: none; }
@@ -365,8 +377,8 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   justify-content: space-between;
   flex-shrink: 0;
   gap: var(--space-3);
-  min-height: 42px;
-  padding: var(--space-1) var(--space-10);
+  min-height: 40px;
+  padding: var(--space-1) var(--gutter);
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -397,10 +409,10 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 
 .transcript-scroll {
-  --speaker-column: 56px;
+  --speaker-column: var(--rail);
   flex: 1;
   min-height: 0;
-  padding: var(--space-8) var(--space-10);
+  padding: var(--caption-gap) var(--gutter);
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
@@ -425,10 +437,10 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 .empty-copy { width: min(78vw, 552px); max-width: 100%; word-break: keep-all; text-wrap: balance; }
 
 .empty-state h1 {
-  font-size: 22px;
-  font-weight: var(--weight-semibold);
-  line-height: 1.5;
-  letter-spacing: -0.7px;
+  font-size: var(--text-display);
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -.03em;
 }
 
 .empty-state p {
@@ -436,9 +448,9 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   margin-inline: auto;
   margin-top: var(--space-2);
   color: var(--text-secondary);
-  font-size: var(--text-body);
-  line-height: 1.7;
-  letter-spacing: -0.2px;
+  font-size: 15px;
+  line-height: 1.6;
+  letter-spacing: -0.1px;
 }
 
 .caption-list {
@@ -447,20 +459,22 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   margin: 0 auto;
 }
 
+/* A time rail on the left and one text measure on the right. A speaker turn
+   starts with a 28px heading row; continued lines drop it. */
 .caption {
-  --caption-heading: 32px;
-  --caption-leading: 1.55;
+  --caption-heading: 28px;
+  --caption-leading: var(--leading-read);
   --first-line: calc(var(--text-translation) * var(--caption-leading));
   display: grid;
   position: relative;
   grid-template-columns: var(--speaker-column) minmax(0, 1fr);
   column-gap: var(--space-3);
-  padding-block: var(--space-5);
+  padding-block: var(--caption-gap);
 }
 
 .caption:first-child { padding-top: 0; }
 .caption:last-child, .caption:has(+ .continued) { padding-bottom: 0; }
-.caption.continued { --caption-heading: 0px; padding-top: var(--space-4); }
+.caption.continued { --caption-heading: 0px; padding-top: var(--space-3); }
 .caption.continued .caption-labels { display: none; }
 .caption[data-source-only="true"][data-reserve-translation="false"] { --first-line: 24px; }
 
@@ -469,14 +483,15 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   position: absolute;
   inset: 0 0 auto calc(var(--speaker-column) + var(--space-3));
   height: 1px;
-  background: color-mix(in srgb, var(--border-subtle) 76%, transparent);
+  background: color-mix(in srgb, var(--border-subtle) 80%, transparent);
 }
 
 .caption-meta {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: var(--caption-heading) var(--first-line);
-  place-items: center;
+  align-items: center;
+  justify-items: start;
   align-self: start;
   color: var(--text-time);
   font-size: var(--text-caption);
@@ -497,7 +512,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 .caption-labels {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-height: var(--caption-heading);
   font-size: var(--text-caption);
   color: var(--text-tertiary);
@@ -513,43 +528,52 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 .speaker-avatar {
   grid-row: 1;
-  width: 32px;
-  height: 32px;
-  margin-bottom: var(--space-1);
-  border-radius: var(--radius-control);
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-button);
   overflow: hidden;
 }
 .caption:is(.continued, [data-speaker-id=""]) .speaker-avatar { display: none; }
-.caption-state { color: var(--accent); white-space: nowrap; }
+.caption-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
 .caption-source {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   white-space: nowrap;
 }
-.caption-source svg { width: 15px; height: 15px; }
-.speaker-name:not([hidden]) + .caption-source::before {
+.caption-source svg { width: 14px; height: 14px; }
+.speaker-name:not([hidden]) + .caption-source::before,
+.caption-state::before {
   content: '';
-  margin-right: 4px;
   width: 3px;
   height: 3px;
+  flex-shrink: 0;
   border-radius: 50%;
   background: var(--border-strong);
 }
+.speaker-name:not([hidden]) + .caption-source::before { margin-right: 3px; }
 
 .tracking .caption:last-child { isolation: isolate; }
 .tracking .caption:last-child::after {
   content: '';
   position: absolute;
   z-index: -1;
-  inset: 8px -14px -12px;
+  inset: 10px -12px -12px;
   pointer-events: none;
-  border-radius: var(--radius-control);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--signal-blue) 10%, transparent), color-mix(in srgb, var(--signal-purple) 5%, transparent));
+  border-radius: var(--radius-card);
+  /* A reading-ruler wash under the newest caption, not a box around it. */
+  background: color-mix(in srgb, var(--surface-hover) 85%, transparent);
 }
 .tracking .caption:only-child::after { top: -12px; }
 .tracking .caption:last-child .caption-time { color: var(--text-secondary); }
-.tracking .caption:last-child .caption-text { font-weight: var(--weight-medium); }
+.tracking .caption:last-child .caption-text:not(.pending) { font-weight: var(--weight-medium); }
 @media (prefers-reduced-motion: no-preference) {
   .tracking .caption:last-child::after, #language-menu:not([hidden]) { animation: appear 140ms ease-out; }
   @keyframes appear { from { opacity: 0; } to { opacity: 1; } }
@@ -560,28 +584,34 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   font-size: var(--text-translation);
   font-weight: var(--weight-normal);
   line-height: var(--caption-leading);
-  letter-spacing: -0.55px;
+  letter-spacing: -.02em;
   white-space: pre-wrap;
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
 .caption-text.pending {
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   font-size: 17px;
+  line-height: var(--first-line);
+  letter-spacing: -.01em;
 }
 
 .caption[data-reserve-translation="true"] .caption-text {
-  min-height: 1.55em;
+  min-height: calc(1em * var(--caption-leading));
   visibility: hidden;
 }
 
+/* A revised word is marked twice, by color and by a dotted underline. */
 .caption-piece {
-  transition: color 180ms ease-out;
+  text-decoration: underline dotted 1px transparent;
+  text-underline-offset: 5px;
+  transition: color 180ms ease-out, text-decoration-color 180ms ease-out;
 }
 
 .caption-change {
-  color: var(--brand);
+  color: var(--accent);
+  text-decoration-color: currentColor;
 }
 
 .caption-review {
@@ -593,7 +623,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   align-items: center;
   gap: var(--space-2);
   min-height: 28px;
-  border-radius: 3px;
+  border-radius: var(--radius-tiny);
   color: var(--text-secondary);
   font-size: var(--text-small);
   line-height: 1.6;
@@ -620,12 +650,21 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 
 .original-text {
-  margin-top: var(--space-1);
+  margin-top: 6px;
   color: var(--text-secondary);
   font-size: var(--text-body);
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* English source is a second voice in the system serif. A Korean source line
+   keeps the interface face, where a serif fallback would not match. */
+.original-text:lang(en) {
+  font-family: var(--font-source);
+  font-size: 15px;
+  line-height: var(--leading-source);
+  letter-spacing: .005em;
+  word-break: normal;
 }
 
 .caption[data-source-only="true"] .original-text {
@@ -703,12 +742,12 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 
 .jump-latest {
   position: absolute;
-  right: var(--space-10);
+  right: var(--gutter);
   bottom: var(--space-4);
-  min-height: 36px;
-  padding: var(--space-2) var(--space-4);
+  min-height: 34px;
+  padding: 0 14px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill);
   color: var(--text-primary);
   background: var(--surface-panel);
   box-shadow: var(--shadow-float);
@@ -726,7 +765,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 
 .history-note {
   flex-shrink: 0;
-  padding: var(--space-2) var(--space-10);
+  padding: var(--space-2) var(--gutter);
   overflow: hidden;
   color: var(--text-secondary);
   font-size: var(--text-caption);
@@ -745,10 +784,10 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   align-items: center;
   gap: var(--space-5);
   flex-shrink: 0;
-  margin: var(--space-6) var(--space-10) 0;
-  padding: var(--space-4);
+  margin: var(--space-4) var(--gutter) 0;
+  padding: 14px var(--space-4);
   border: 1px solid color-mix(in srgb, var(--status-warning) 20%, transparent);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-card);
   color: var(--status-warning);
   background: var(--status-warning-soft);
 }
@@ -785,11 +824,11 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 
 .small-button {
-  min-height: 36px;
+  min-height: 32px;
   flex-shrink: 0;
-  padding: var(--space-2) var(--space-3);
+  padding: 0 var(--space-3);
   border: 1px solid currentColor;
-  border-radius: var(--radius-small);
+  border-radius: var(--radius-button);
   color: inherit;
   background: transparent;
   font-size: var(--text-small);
@@ -824,9 +863,9 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   justify-content: space-between;
   gap: var(--space-4);
   flex-shrink: 0;
-  min-height: 82px;
-  padding: var(--space-4) var(--space-10);
-  padding-inline: max(var(--space-10), calc((100% - var(--content-width)) / 2));
+  min-height: 76px;
+  padding: 14px var(--gutter);
+  padding-inline: max(var(--gutter), calc((100% - var(--content-width)) / 2));
   border-top: 1px solid var(--border-subtle);
   background: var(--surface-panel);
 }
@@ -841,13 +880,14 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   gap: var(--space-2);
   color: var(--text-primary);
   font-size: var(--text-body);
-  font-weight: var(--weight-medium);
-  line-height: 1.5;
+  font-weight: var(--weight-semibold);
+  line-height: 20px;
+  white-space: nowrap;
 }
 
 .state-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   flex-shrink: 0;
   border-radius: 50%;
   background: var(--text-tertiary);
@@ -855,7 +895,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 
 .session-indicator[data-phase="live"] .state-dot {
   background: var(--status-live);
-  box-shadow: 0 0 0 2px var(--status-live-soft);
+  box-shadow: 0 0 0 3px var(--status-live-soft);
 }
 
 .session-indicator[data-phase="starting"] .state-dot {
@@ -868,27 +908,28 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 
 #elapsed {
-  margin-left: var(--space-1);
+  margin-left: 2px;
   color: var(--text-secondary);
-  font-size: var(--text-small);
   font-weight: var(--weight-normal);
   font-variant-numeric: tabular-nums;
 }
 
+/* The status line hangs under the phase label, clear of the state dot. */
 .status-text:empty { display: none; }
 .status-text {
   max-width: 480px;
-  margin-top: var(--space-1);
-  color: var(--text-secondary);
+  margin-top: 2px;
+  padding-left: 15px;
+  color: var(--text-tertiary);
   font-size: var(--text-small);
-  line-height: 1.6;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
 
 .primary-control {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   flex-shrink: 0;
 }
 
@@ -896,7 +937,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
 
 .access-state {
@@ -932,16 +973,17 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  min-width: 145px;
+  min-width: 132px;
   min-height: var(--control-height);
-  padding: var(--space-3) var(--space-5);
+  padding: 0 var(--space-4);
   border-radius: var(--radius-control);
   color: var(--action-text);
   background: var(--action-fill);
   font-size: var(--text-body);
   font-weight: var(--weight-semibold);
   letter-spacing: -0.2px;
-  transition: transform var(--duration-fast);
+  white-space: nowrap;
+  transition: transform var(--duration-fast), background var(--duration-fast);
 }
 
 .record-button:hover {
@@ -996,7 +1038,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 
 .settings-dialog {
-  width: min(480px, calc(100vw - 48px));
+  width: min(480px, calc(100vw - 32px));
   max-height: calc(100vh - 40px);
   padding: var(--space-6);
   overflow: auto;
@@ -1024,31 +1066,32 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 
 .dialog-heading h2 {
   font-size: var(--text-title);
-  font-weight: var(--weight-semibold);
-  letter-spacing: -0.6px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -.02em;
 }
 
 .app-version {
-  font-size: var(--text-small);
-  color: var(--text-primary);
-  font-weight: var(--weight-medium);
+  align-self: center;
+  margin-left: 2px;
+  padding-top: 4px;
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+  font-weight: var(--weight-normal);
   font-variant-numeric: tabular-nums;
   letter-spacing: normal;
   user-select: text;
-  padding-left: 12px;
-  margin-left: 4px;
-  border-left: 1px solid var(--border-subtle);
 }
 
 .dialog-heading .icon-button {
-  margin: -6px -6px -6px 0;
+  margin: -4px -6px -4px 0;
 }
 
 #settings-intro {
   word-break: keep-all;
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   font-size: var(--text-small);
-  line-height: 1.6;
+  line-height: 1.5;
 }
 
 .settings-note {
@@ -1070,6 +1113,43 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   font-weight: var(--weight-semibold);
   line-height: 1.5;
 }
+
+/* Settings reads as two short lists. Group names are quiet eyebrows and
+   every row sits on a hairline instead of floating in space. */
+.settings-group,
+#settings-dialog #permissions-title {
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  letter-spacing: .01em;
+  line-height: 1.5;
+}
+.settings-group {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  margin-top: var(--space-3);
+}
+#settings-dialog .settings-section { margin-top: 0; }
+#settings-dialog .permissions-section { margin-top: var(--space-3); }
+#settings-dialog .setting-row {
+  position: relative;
+  min-height: 52px;
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--border-subtle);
+}
+#settings-dialog .setting-row > div:first-child { min-width: 0; }
+#settings-dialog .setting-row :is(label, h3) {
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+  line-height: 20px;
+}
+#settings-dialog .setting-row p {
+  margin-top: 1px;
+  color: var(--text-tertiary);
+  line-height: 18px;
+}
+#settings-dialog .microphone-permission { margin-top: 0; }
 
 .section-caption {
   color: var(--text-tertiary);
@@ -1142,17 +1222,28 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   overflow-wrap: anywhere;
 }
 
+/* The privacy note stays in view while the rows scroll under it. */
 #settings-dialog .dialog-footer {
+  position: sticky;
+  bottom: 0;
   justify-content: flex-start;
-  gap: var(--space-3);
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: 0;
+  padding-block: var(--space-3) 14px;
+  background: var(--surface-panel);
 }
+#settings-dialog .dialog-footer::before {
+  content: '';
+  position: absolute;
+  inset: -17px 0 auto;
+  height: 16px;
+  pointer-events: none;
+  background: linear-gradient(transparent, var(--surface-panel));
+}
+#settings-dialog .dialog-footer svg { flex-shrink: 0; margin-top: 1px; }
 #settings-dialog .setting-row p { word-break: keep-all; }
-#settings-dialog .permissions-section .section-heading { margin-bottom: 6px; }
-#settings-dialog #permissions-title { color: var(--text-secondary); font-size: var(--text-small); }
-.permissions-section {
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
-}
+#settings-dialog .permissions-section .section-heading { min-height: 28px; }
 .permissions-section .setting-row > div { min-width: 0; }
 .permissions-section .text-button { flex: none; }
 #settings-unavailable {
@@ -1164,30 +1255,38 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   overflow-wrap: anywhere;
 }
 
+/* A text button keeps its label on the layout edge. The hover wash is drawn
+   with shadows, so it reaches 8px past the label without widening the layout. */
 .text-button {
-  min-height: 36px;
-  padding: var(--space-2) 0;
-  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: var(--radius-small);
   color: var(--accent);
   background: transparent;
   font-size: var(--text-small);
   font-weight: var(--weight-medium);
   white-space: nowrap;
+  transition: background var(--duration-fast), box-shadow var(--duration-fast), color var(--duration-fast);
 }
 
-.text-button:hover {
+.text-button:enabled:hover {
   color: var(--accent-hover);
-  text-decoration: underline;
-  text-underline-offset: 3px;
+  background: var(--accent-soft);
+  box-shadow: -8px 0 0 var(--accent-soft), 8px 0 0 var(--accent-soft);
 }
+.text-button:focus-visible { outline-offset: 4px; }
 
 .dialog-footer {
   margin-top: var(--space-5);
   padding-top: var(--space-3);
   border-top: 1px solid var(--border-subtle);
   color: var(--text-tertiary);
-  font-size: var(--text-caption);
-  line-height: 1.6;
+  font-size: var(--text-small);
+  line-height: 1.5;
 }
 
 .session-library {
@@ -1197,12 +1296,12 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 
 .library-content {
-  width: min(100%, calc(var(--content-width) + 80px));
+  width: min(100%, calc(var(--content-width) + 2 * var(--gutter)));
   min-height: 100%;
   display: flex;
   flex-direction: column;
   margin: 0 auto;
-  padding: clamp(24px, 4.5vw, 40px);
+  padding: 28px var(--gutter) var(--space-8);
 }
 
 .library-heading,
@@ -1213,15 +1312,16 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   gap: var(--space-4);
 }
 
-.library-heading { gap: var(--space-3); margin-bottom: var(--space-8); }
+.library-heading { gap: var(--space-3); margin-bottom: var(--space-2); }
 .library-heading h1 { white-space: nowrap; }
 .library-heading:has(#new-session[hidden]) .library-search { display: none; }
 .library-heading h1,
 .archived-heading h1 {
   color: var(--text-primary);
-  font-size: clamp(23px, 3.2vw, 28px);
-  line-height: 1.3;
-  letter-spacing: -0.8px;
+  font-size: var(--text-display);
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -.03em;
   overflow-wrap: anywhere;
 }
 
@@ -1231,10 +1331,11 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-2);
-  min-height: var(--control-height);
-  padding: 0 var(--space-4);
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
   border-radius: var(--radius-control);
+  font-size: var(--text-small);
   font-weight: var(--weight-semibold);
   white-space: nowrap;
 }
@@ -1251,16 +1352,22 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   background: var(--surface-hover);
 }
 
-#first-session { min-width: 156px; }
-#new-session { gap: 6px; }
-.library-primary, .library-secondary { transition: transform var(--duration-fast); }
+#first-session { min-width: 156px; min-height: var(--control-height); font-size: var(--text-body); }
+#new-session { min-height: 34px; }
+.library-primary, .library-secondary { transition: transform var(--duration-fast), background var(--duration-fast); }
 .library-primary:active, .library-secondary:active { transform: translateY(1px); }
 
 .library-secondary {
-  border: 1px solid var(--border-subtle);
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-button);
   color: var(--text-primary);
   background: var(--surface-panel);
+  box-shadow: var(--shadow-control);
+  font-weight: var(--weight-medium);
 }
+.library-secondary:active { background: var(--surface-pressed); }
 
 .library-secondary:hover,
 .library-back:hover { background: var(--surface-hover); }
@@ -1288,15 +1395,17 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 .wave-glow { opacity: var(--wave-glow); filter: blur(2.4px); }
 .library-empty h2 {
-  font-size: 22px;
-  font-weight: var(--weight-semibold);
-  letter-spacing: -.7px;
+  font-size: var(--text-display);
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -.03em;
 }
 
 .library-empty p {
   margin: var(--space-2) 0 var(--space-6);
   color: var(--text-secondary);
-  line-height: 1.7;
+  font-size: 15px;
+  line-height: 1.6;
   word-break: keep-all;
 }
 
@@ -1315,12 +1424,11 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   font-variant-numeric: tabular-nums;
 }
 
+/* The count is a quiet figure beside the title, not a badge. */
 #library-count {
-  padding: 3px 8px;
-  border-radius: 20px;
   margin: 0;
-  color: var(--accent);
-  background: var(--accent-soft);
+  padding-top: 6px;
+  color: var(--text-tertiary);
   white-space: nowrap;
 }
 #library-count:empty { display: none; }
@@ -1328,15 +1436,17 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  width: min(34%, 240px);
+  gap: 6px;
+  width: 180px;
   min-width: 0;
-  min-height: var(--control-height);
-  padding: 0 var(--space-3);
+  min-height: 34px;
+  padding: 0 10px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-control);
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   background: var(--surface-panel);
+  font-size: var(--text-small);
+  transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
 }
 
 .library-search svg { flex-shrink: 0; }
@@ -1355,73 +1465,86 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   background: transparent;
 }
 
-.library-search:focus-within,
+.library-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
 .review-fields input:focus-visible {
-  outline: 3px solid var(--focus-ring);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
 .library-search input::placeholder,
 .review-fields input::placeholder { color: var(--text-tertiary); }
 
-.library-day + .library-day { margin-top: var(--space-6); }
+/* An index, not a stack of cards: a dated rule, then plain rows. */
 .library-day h3 {
-  margin: 0 0 var(--space-2) var(--space-1);
-  color: var(--text-secondary);
-  font-size: var(--text-small);
-  font-weight: var(--weight-medium);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-6) 0 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .01em;
+  white-space: nowrap;
+}
+.library-day h3::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
 }
 
 .library-day ul {
-  overflow: hidden;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-dialog);
-  background: var(--surface-panel);
   list-style: none;
 }
 
-.library-day li + li { border-top: 1px solid var(--border-subtle); }
-.library-day li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
+.library-day li { position: relative; }
+.library-day li + li::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: color-mix(in srgb, var(--border-subtle) 60%, transparent);
 }
+/* The row reaches 8px past the text on both sides, so its hover wash
+   lines up with nothing and its text lines up with the page. */
 .library-row {
+  --row-length: 60px;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) var(--row-length);
   align-items: center;
-  gap: var(--space-4);
-  width: 100%;
-  min-height: 72px;
-  padding: var(--space-3) var(--space-4);
+  column-gap: var(--space-3);
+  width: calc(100% + 16px);
+  margin: 0 -8px;
+  padding: var(--space-3) var(--space-2);
+  border-radius: var(--radius-control);
   color: var(--text-primary);
   background: transparent;
   text-align: left;
-}
-
-.library-day li:has(.library-row:hover) { background: var(--surface-hover); }
-.library-row-icon {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-control);
-  color: var(--accent);
-  background: linear-gradient(135deg, var(--accent-soft), var(--brand-soft));
   transition: background var(--duration-fast);
 }
-.library-row:is(:hover, :focus-visible) .library-row-icon { background: var(--brand-soft); }
-.library-row:focus-visible { outline-offset: -3px; }
+
+.library-row:enabled:hover,
+.library-day li:has(.library-trash:hover) .library-row { background: var(--surface-hover); }
+/* The session icon is kept for its click target only. */
+.library-row-icon { display: none; }
+.library-row:focus-visible { outline-offset: -2px; }
+/* Leave room for the delete action, which sits before the length. */
+.library-row > span:not([class]) { min-width: 0; padding-right: 36px; }
 .library-row strong {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  font-size: 15px;
+  font-size: var(--text-lead);
   font-weight: var(--weight-semibold);
-  line-height: 1.4;
+  line-height: 22px;
+  letter-spacing: -.015em;
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
@@ -1435,8 +1558,17 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   line-height: 1.6;
 }
 
-.library-row small { display: block; margin-top: var(--space-1); }
-.library-row-length { font-variant-numeric: tabular-nums; }
+.library-row small {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.library-row-length { font-variant-numeric: tabular-nums; text-align: right; }
 
 .session-trash-button {
   min-height: 32px;
@@ -1448,7 +1580,24 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   white-space: nowrap;
 }
 .session-trash-button:hover { color: var(--status-error); background: var(--status-error-soft); }
-.library-trash { display: grid; place-items: center; width: 36px; height: 36px; margin-right: var(--space-2); color: var(--text-tertiary); }
+.library-trash {
+  position: absolute;
+  top: calc(50% - 16px);
+  right: calc(var(--row-length, 60px) + var(--space-2));
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  color: var(--text-secondary);
+  transition: opacity var(--duration-fast), background var(--duration-fast), color var(--duration-fast);
+}
+/* With a pointer the delete action waits for the row. Touch keeps it visible. */
+@media (hover: hover) and (pointer: fine) {
+  .library-trash { opacity: 0; }
+  .library-day li:is(:hover, :focus-within) .library-trash { opacity: 1; }
+}
 .library-no-results { padding: clamp(72px, 18vh, 180px) 0; text-align: center; }
 .library-no-results h3 { font-size: 17px; color: var(--text-primary); letter-spacing: -.4px; }
 #clear-library-search { margin-top: var(--space-2); }
@@ -1461,41 +1610,42 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 #microphone-control { display: contents; }
 #microphone-input { grid-column: 3; }
 
+/* The back link hangs 8px into the gutter so its label sits on the rail. */
 .library-back {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  margin-right: var(--space-2);
+  gap: 4px;
+  min-height: 32px;
+  margin: 0 var(--space-2) 0 -8px;
   padding: 0 var(--space-2);
   border-radius: var(--radius-small);
   color: var(--text-secondary);
   background: transparent;
   font-size: var(--text-small);
   white-space: nowrap;
+  transition: background var(--duration-fast), color var(--duration-fast);
 }
-
+.library-back:hover { color: var(--text-primary); }
 
 .archive-actions { display: flex; align-items: center; gap: var(--space-2); margin-left: auto; }
-#reveal-session { min-height: 36px; font-size: var(--text-small); }
 .archived-heading {
-  width: min(100%, calc(var(--content-width) + 80px));
+  width: min(100%, calc(var(--content-width) + 2 * var(--gutter)));
   margin: 0 auto;
-  padding: var(--space-2) var(--space-10) var(--space-4);
+  padding: var(--space-2) var(--gutter) var(--space-4);
   border-bottom: 1px solid var(--border-subtle);
 }
 
 .archived-heading h1 {
-  font-size: clamp(21px, 3vw, 26px);
+  font-size: clamp(22px, 3vw, 26px);
   max-height: 3.9em;
   overflow-y: auto;
   word-break: keep-all;
 }
-.archived-heading p { margin-top: var(--space-1); }
+.archived-heading p { margin-top: var(--space-1); color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 .library-message {
   flex-shrink: 0;
   margin: 0;
-  padding: var(--space-3) clamp(24px, 5vw, 56px);
+  padding: var(--space-3) max(var(--gutter), calc((100% - var(--content-width)) / 2));
   border-top: 1px solid var(--border-subtle);
   color: var(--text-primary);
   background: var(--surface-panel);
@@ -1505,7 +1655,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 
 .session-review {
   flex-shrink: 0;
-  padding: var(--space-4) clamp(24px, 5vw, 56px);
+  padding: var(--space-4) max(var(--gutter), calc((100% - var(--content-width)) / 2));
   border-top: 1px solid var(--border-subtle);
   background: var(--surface-panel);
 }
@@ -1539,10 +1689,13 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 
 .review-discard:hover { color: var(--text-primary); text-decoration: underline; }
-.discard-dialog h2 { font-size: var(--text-title); }
+.discard-dialog h2 { font-size: var(--text-title); font-weight: 650; letter-spacing: -.02em; }
 .discard-dialog p { margin-top: var(--space-2); color: var(--text-secondary); line-height: 1.6; }
 .discard-dialog .trash-target { color: var(--text-primary); overflow-wrap: anywhere; font-weight: var(--weight-medium); }
 .discard-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-6); }
+/* Paired actions share one height and corner. */
+.discard-actions :is(.library-secondary, .discard-confirm) { min-height: 34px; padding: 0 14px; border-radius: var(--radius-button); }
+#save-session { min-height: var(--control-height); padding: 0 var(--space-4); }
 .discard-confirm {
   color: var(--status-stop-text);
   background: var(--status-stop);
@@ -1550,70 +1703,44 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 .discard-confirm:hover { background: var(--status-stop-hover); }
 
+/* Page gutters come from --gutter. Below 740px the footer stacks the state
+   line over the controls, except where one row still fits. */
 @media (max-width: 739px) {
-  .app-header {
-    padding-right: var(--space-3);
-  }
-
-  .language-route {
-    gap: var(--space-2);
-    font-size: var(--text-caption);
-  }
-
-  .transcript-scroll {
-    padding: var(--space-6) var(--space-8);
-  }
-
-  .input-toolbar {
-    padding-right: var(--space-8);
-    padding-left: var(--space-8);
-  }
-
-  .history-controls,
-  .history-note {
-    padding-right: var(--space-8);
-    padding-left: var(--space-8);
-  }
-
   .control-area {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--space-2);
-    padding-right: var(--space-8);
-    padding-left: var(--space-8);
+    min-height: 0;
+    padding-block: 10px var(--space-3);
   }
 
   .session-controls { flex-wrap: wrap; justify-content: flex-end; row-gap: var(--space-1); }
 
-  .session-copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
-  .status-text { margin-top: 0; }
+  .session-copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--space-3); }
+  .status-text { margin-top: 0; padding-left: 0; }
 
   .shortcut {
     display: none;
   }
-
-  .notice {
-    margin-right: var(--space-8);
-    margin-left: var(--space-8);
-  }
-
-  .jump-latest {
-    right: var(--space-8);
-  }
 }
 
 @media (min-width: 701px) and (max-width: 739px) {
-  .control-area { display: flex; gap: var(--space-4); }
+  .control-area { display: flex; gap: var(--space-4); min-height: 76px; padding-block: 14px; }
   .control-area .session-copy { display: block; }
-  .control-area .status-text { margin-top: var(--space-1); }
+  .control-area .status-text { margin-top: 2px; padding-left: 15px; }
+}
+
+@media (max-width: 600px) {
+  .language-route { gap: var(--space-1); font-size: var(--text-caption); }
+  .caption { --caption-heading: 26px; }
+  .input-toolbar { min-height: 40px; }
+  .library-content { padding-top: var(--space-5); }
+  .library-search { width: 140px; }
+  .library-day h3 { margin-top: var(--space-5); }
+  .library-row { padding-block: 10px; }
 }
 
 @media (max-height: 600px) {
-  .control-area {
-    padding-top: var(--space-4);
-    padding-bottom: var(--space-4);
-  }
-
   .empty-state {
     padding-bottom: var(--space-4);
   }
@@ -1633,15 +1760,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 
 @media (max-width: 560px) {
   .review-fields { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
-  .library-heading { gap: var(--space-2); margin-bottom: var(--space-6); }
-  .library-row { gap: var(--space-3); padding-inline: var(--space-3); }
-  .archived-heading, .session-review { padding-inline: var(--space-5); }
-  .input-toolbar { padding-inline: var(--space-3); }
-  .library-content { padding: var(--space-6); }
-
-  .transcript-scroll {
-    padding-inline: var(--space-5);
-  }
+  .library-heading { gap: var(--space-2); }
 
   .audio-source {
     display: none;
@@ -1652,7 +1771,6 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   }
   .primary-control { margin-inline-start: auto; }
 
-  .control-area { padding-inline: var(--space-5); }
   .record-button { min-width: 122px; padding-inline: var(--space-3); }
 
   .notice {
@@ -2203,17 +2321,34 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 .profile-option:last-child { border: none; }
 .profile-option p { line-height: 1.55; margin-top: var(--space-1); overflow-wrap: anywhere; }
 .profile-option .model-state { margin-left: var(--space-2); }
-.text-button:disabled { color: var(--text-tertiary); text-decoration: none; }
+.text-button:disabled { color: var(--text-tertiary); }
 #theme, #speech-language {
-  font: inherit;
-  padding: var(--space-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-small);
+  appearance: none;
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 30px 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-button);
   color: var(--text-primary);
-  background: var(--surface-inset);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-control);
+  font: inherit;
+  font-size: var(--text-small);
+  cursor: pointer;
 }
-#speech-language { flex-shrink: 0; }
-#theme:focus-visible, #speech-language:focus-visible { outline: 3px solid var(--focus-ring); }
+#settings-dialog .setting-row:has(> select)::after {
+  content: '';
+  position: absolute;
+  top: calc(50% - 5px);
+  right: 12px;
+  width: 6px;
+  height: 6px;
+  border: solid var(--text-secondary);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+#theme:focus-visible, #speech-language:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 :is(#settings-dialog, #models-dialog) { width: min(536px, calc(100vw - 48px)); }
 /* Center the initial chooser once. Keep tabs and arrows still when
    another preset adds a download button or a list expands below them. */
@@ -2232,10 +2367,10 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   background: var(--surface-panel);
 }
 :is(#settings-dialog, #models-dialog) { scroll-padding-top: 68px; }
+/* Settings pins its own heading and note, so the scroller has no block padding. */
+#settings-dialog { padding-block: 0; scroll-padding-block: 60px 64px; }
+#settings-dialog .dialog-heading { top: 0; margin-block: 0; padding-block: 18px 6px; }
 #device-info { color: var(--text-primary); }
-@media (max-height: 600px) {
-  #settings-dialog .dialog-heading { top: -20px; }
-}
 @media (max-height: 710px) {
   #models-dialog { padding-block: 16px 12px; }
   #models-dialog .dialog-heading { top: -16px; padding-block: 16px 8px; margin-block: -16px -4px; }
@@ -2263,14 +2398,36 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   .model-option { padding-block: 6px; }
 }
 
-#vocabulary { border-bottom: 1px solid var(--border-subtle); padding: 15px 0; }
-#vocabulary summary { font-weight: 600; cursor: pointer; }
-#term-count { font-weight: 400; margin-left: 5px; }
-#vocabulary p { font-size: 13px; line-height: 1.55; color: var(--text-secondary); margin: 7px 0 0; word-break: keep-all; }
+#vocabulary { border-top: 1px solid var(--border-subtle); padding: var(--space-2) 0; }
+#vocabulary summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  border-radius: var(--radius-tiny);
+  font-weight: var(--weight-medium);
+  line-height: 20px;
+  list-style: none;
+  cursor: pointer;
+}
+#vocabulary summary::-webkit-details-marker { display: none; }
+#vocabulary summary::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  margin: 0 5px 3px auto;
+  border: solid var(--text-tertiary);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  transition: transform var(--duration-fast);
+}
+#vocabulary[open] summary::after { margin-bottom: -3px; transform: rotate(-135deg); }
+#term-count { color: var(--text-tertiary); font-size: var(--text-small); font-weight: 400; }
+#vocabulary p { font-size: 13px; line-height: 1.55; color: var(--text-tertiary); margin: 2px 0 0; word-break: keep-all; }
 #term-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 #term-rows { display: grid; gap: 8px; margin: 12px 0 6px; }
 #term-rows > div { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap: 8px; }
-#term-rows input { font: inherit; min-width: 0; padding: 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-panel); color: var(--text-primary); }
+#term-rows input { font: inherit; min-width: 0; padding: 7px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-button); background: var(--surface-panel); color: var(--text-primary); }
 #term-rows input::placeholder { font-size: 12px; color: var(--text-tertiary); }
 #term-asr { margin-top: 12px; }
 #term-asr label, .term-actions { display: flex; align-items: center; gap: 8px; }
@@ -2291,25 +2448,36 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 .audio-row label { color: var(--text-primary); white-space: nowrap; cursor: pointer; }
 .audio-row input { margin: 0; accent-color: var(--accent); }
-#audio-capture { margin-left: auto; min-height: 36px; }
-#audio-detail { font-size: var(--text-caption); word-break: keep-all; }
-#audio-progress, #stop-audio { white-space: nowrap; color: var(--status-error); }
+#audio-capture { margin-left: auto; min-height: 32px; }
+/* While translating the back link is gone, so the row reads state on the
+   left and its one action on the right. */
+#session-toolbar:has(#library-back[hidden]) #audio-capture { flex: 1; min-width: 0; margin-left: 0; }
+#session-toolbar:has(#library-back[hidden]) #stop-audio { margin-left: auto; margin-right: calc(-1 * var(--space-2)); }
+#audio-detail { color: var(--text-tertiary); font-size: var(--text-caption); word-break: keep-all; }
+#audio-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--status-error);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
 #audio-progress::before {
   content: "";
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 6px;
+  width: 7px;
+  height: 7px;
+  margin: 0 3px;
   border-radius: 50%;
-  background: var(--status-stop);
+  background: currentColor;
+  box-shadow: 0 0 0 3px var(--status-error-soft);
 }
-#audio-elapsed { margin-left: var(--space-1); }
+#audio-elapsed { color: var(--text-secondary); font-weight: var(--weight-normal); }
 #audio-review { padding-block: var(--space-1); }
 #recover-audio { padding-bottom: var(--space-4); }
 #recover-audio strong { margin-right: auto; color: var(--text-primary); }
 #audio-player {
   flex: none;
-  padding: 7px clamp(20px, 5vw, 56px);
+  padding: 7px max(var(--gutter), calc((100% - var(--content-width)) / 2));
   background: var(--surface-panel);
   border-top: 1px solid var(--border-subtle);
 }
@@ -2407,25 +2575,28 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 #recording-default {
   appearance: none;
   flex: none;
-  width: 36px;
-  height: 22px;
+  width: 40px;
+  height: 24px;
+  margin: 0;
   padding: 3px;
-  border-radius: 11px;
+  border-radius: var(--radius-pill);
   background: var(--switch-track);
   cursor: pointer;
+  transition: background var(--duration-fast);
 }
 #recording-default::before {
   content: "";
   display: block;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--switch-thumb);
-  box-shadow: var(--shadow-thumb);
+  box-shadow: var(--shadow-control);
+  transition: transform var(--duration-fast);
 }
 #recording-default:checked { background: var(--accent); }
-#recording-default:checked::before { transform: translateX(14px); }
-#recording-default:focus-visible { outline: 3px solid var(--focus-ring); }
+#recording-default:checked::before { transform: translateX(16px); }
+#recording-default:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .caption.playable :is(.caption-text, .original-text) { cursor: pointer; }
 .caption.playable [role="button"]:focus-visible { border-radius: var(--radius-small); outline-width: 2px; }
 .caption.playable .caption-bubble { position: relative; isolation: isolate; }
@@ -2439,7 +2610,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   border-radius: var(--radius-control);
   background: var(--caption-fill, var(--surface-hover));
 }
-.caption.playing { --caption-fill: linear-gradient(100deg, var(--accent-soft), var(--brand-soft)); }
+.caption.playing { --caption-fill: var(--accent-soft); }
 
 /* Compact controls share the same anchored dialog on every desktop host. */
 .control-menu {
@@ -2452,7 +2623,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   color: var(--text-primary);
   background: var(--surface-panel);
   border: 1px solid var(--border-subtle);
-  border-radius: 14px;
+  border-radius: var(--radius-dialog);
   box-shadow: var(--shadow-overlay);
   line-height: 1.45;
   font-size: var(--text-small);
@@ -2469,7 +2640,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   gap: var(--space-2);
 }
 .menu-heading { padding-left: 6px; margin-bottom: var(--space-2); }
-.menu-heading h2 { font-size: 15px; letter-spacing: -.3px; }
+.menu-heading h2 { font-size: 15px; font-weight: 650; letter-spacing: -.3px; }
 .menu-close {
   color: var(--text-secondary);
   font-size: 19px;
@@ -2481,7 +2652,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 .menu-close:hover { background: var(--surface-hover); }
 .menu-note, .choice-heading {
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   font-size: var(--text-caption);
   line-height: 1.55;
   margin: 6px;
@@ -2489,19 +2660,19 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 .menu-note:empty { display: none; }
 .control-menu :focus-visible { outline-width: 2px; outline-offset: -2px; }
 .control-menu .library-primary:focus-visible { outline-color: var(--action-text); outline-offset: -4px; }
-.control-menu .text-button { font-size: var(--text-caption); min-height: 28px; padding: 4px; }
+.control-menu .text-button { font-size: var(--text-caption); }
 
 /* The toggle keeps its original hit area. The arrow always controls mode. */
 #microphone-control:has(#microphone-options:not([hidden])) .input-toggle { border-radius: var(--radius-control) 0 0 var(--radius-control); }
 #microphone-options {
   display: grid;
   place-items: center;
-  background: var(--surface-inset);
+  background: var(--surface-canvas);
   color: var(--text-secondary);
   border: 1px solid var(--border-subtle);
   border-left: 0;
   border-radius: 0 var(--radius-control) var(--radius-control) 0;
-  width: 30px;
+  width: 28px;
 }
 #microphone-options:is(:hover, [aria-expanded="true"]) {
   box-shadow: inset 0 0 0 var(--control-height) color-mix(in srgb, currentColor 9%, transparent);
@@ -2543,7 +2714,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 .mic-modes, #review-modes {
   display: grid;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--surface-track);
 }
 .mic-modes { grid-template-columns: .65fr 1fr 1.45fr; }
@@ -2571,9 +2742,10 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   padding: 6px 10px;
   max-width: 150px;
   color: var(--text-primary);
-  background: var(--surface-inset);
-  border-radius: 7px;
+  background: var(--surface-panel);
+  border-radius: var(--radius-button);
   border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-control);
   font: inherit;
 }
 #capture-key[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
@@ -2591,15 +2763,12 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   min-width: 0;
   max-width: min(252px, 100vw - 400px);
 }
-#models-button.has-model {
-  background: var(--surface-hover);
-}
 #models-button.has-model svg, #models-button .preset-wave { display: none; }
 @media (min-width: 651px) {
-  #models-button.has-preset .preset-wave { display: block; color: var(--brand); }
+  #models-button.has-preset .preset-wave { display: block; color: var(--accent); }
 }
 #models-role { flex-shrink: 0; font-size: var(--text-caption); }
-#models-role::after { content: "·"; margin-left: 6px; }
+#models-role::after { content: "·"; margin-left: 6px; color: var(--border-strong); font-weight: var(--weight-normal); }
 #models-button.has-model:not(.has-preset) #models-label, #models-button.has-preset #models-role {
   font-size: inherit;
   font-weight: var(--weight-semibold);
@@ -2607,7 +2776,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 #models-button.has-model { color: var(--text-primary); }
 #models-button.has-model:not(.has-preset) #models-role,
 #models-button.has-preset #models-label { color: var(--text-secondary); font-size: var(--text-caption); }
-#models-button.has-model:is(:hover, [aria-expanded="true"]) { background: var(--surface-pressed); }
+#models-button.has-model::after { color: var(--text-tertiary); }
 #models-button.has-model::after, .model-destinations button::after, #view-asr::after, #view-mt::after {
   content: "";
   flex: 0 0 5px;
@@ -2629,7 +2798,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 /* One native scroll surface, including the space over the search and actions.
    Sticky controls stay within reach even with a full provider catalog. */
 #translation-menu {
-  width: min(378px, 100vw - 24px);
+  width: min(384px, 100vw - 24px);
   max-height: min(720px, var(--menu-room, calc(100vh - 24px)));
   padding-block: 0;
   overflow-x: hidden;
@@ -2647,29 +2816,32 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   padding: 0;
   border-bottom: 1px solid var(--border-subtle);
 }
-#translation-tabs { display: flex; gap: 14px; }
+#translation-tabs { display: flex; gap: var(--space-1); }
 #translation-tabs button {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 7px 10px;
-  border-radius: 5px 5px 0 0;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: var(--radius-small) var(--radius-small) 0 0;
   color: var(--text-secondary);
   background: transparent;
-  font-weight: var(--weight-medium);
+  font-weight: var(--weight-normal);
 }
 #translation-tabs button:hover { background: var(--surface-hover); }
+/* The selected tab is ink with an accent rule and icon, not accent text. */
 #translation-tabs button[aria-selected="true"] {
-  color: var(--accent);
+  color: var(--text-primary);
   font-weight: var(--weight-semibold);
-  box-shadow: 0 2px var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
 }
+#translation-tabs button[aria-selected="true"] svg { color: var(--accent); }
 #labs-tab.enabled::after {
   content: "";
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--brand);
+  background: var(--accent);
 }
 #translation-menu.more-above #translation-toolbar::after,
 #translation-menu.more-below #translation-footer::before {
@@ -2694,27 +2866,29 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   display: none;
 }
 #translation-menu:has(#translation-browse[hidden]) #labs-active {
-  color: var(--brand);
+  color: var(--accent);
   padding-bottom: 6px;
   border-bottom: 1px solid var(--border-subtle);
 }
 #translation-confirm { padding-bottom: 12px; }
 .translation-search {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   padding-inline: 10px;
-  border-radius: 8px;
-  background: var(--surface-inset);
+  border-radius: var(--radius-button);
+  background: var(--surface-canvas);
   border: 1px solid var(--border-subtle);
   align-items: center;
   color: var(--text-tertiary);
+  transition: border-color var(--duration-fast), box-shadow var(--duration-fast);
 }
 #translation-toolbar:has(#translation-tabs:not([hidden])) .translation-search { margin-top: 10px; }
-.translation-search:focus-within { border-color: var(--focus-ring); }
+.translation-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.translation-search input::placeholder { color: var(--text-tertiary); }
 .translation-search input {
   appearance: none;
   width: 100%;
-  height: 33px;
+  height: 32px;
   font: inherit;
   background: transparent;
   outline: none;
@@ -2727,7 +2901,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   padding: 3px;
   margin-top: 8px;
   background: var(--surface-track);
-  border-radius: 9px;
+  border-radius: var(--radius-control);
 }
 #translation-filters button {
   display: flex;
@@ -2757,8 +2931,8 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   align-items: center;
   gap: 7px;
 }
-.labs-heading h3 { font-size: var(--text-body); font-weight: var(--weight-semibold); }
-.pair-heading { justify-content: space-between; margin: 6px 10px 12px; }
+.labs-heading h3 { font-size: var(--text-lead); font-weight: 650; letter-spacing: -.01em; }
+.pair-heading { justify-content: space-between; margin: 8px 4px 12px; }
 #current-pair {
   display: flex;
   gap: 8px;
@@ -2766,39 +2940,48 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   margin: 2px 0 0;
   font-size: 18px;
   line-height: 1.4;
-  font-weight: var(--weight-semibold);
+  font-weight: 650;
+  letter-spacing: -.02em;
 }
 #pair-wave .model-wave { height: 32px; gap: 2px; }
 #pair-wave .model-wave i { width: 2px; }
-.pair-current { font-size: var(--text-caption); color: var(--text-secondary); font-weight: var(--weight-normal); }
+.pair-current { font-size: var(--text-caption); color: var(--text-tertiary); font-weight: var(--weight-normal); }
 .choice-recommended, .pair-heading .choice-risk, #labs-status {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
   font-size: var(--text-caption);
   font-weight: var(--weight-medium);
-  padding: 1px 7px;
-  border-radius: 10px;
+  letter-spacing: 0;
+  white-space: nowrap;
 }
-.choice-recommended, #labs-status.enabled { color: var(--brand); background: var(--brand-soft); }
+.choice-recommended, #labs-status.enabled { color: var(--accent); background: var(--accent-soft); }
 .pair-heading .choice-risk { color: var(--status-warning); background: var(--status-warning-soft); }
-.choice-row { display: flex; align-items: center; border-radius: 8px; }
+.choice-row { display: flex; align-items: center; gap: 2px; border-radius: var(--radius-button); }
 .choice-row:has(button:enabled):hover, .model-destinations button:hover,
 .pair-components > button:hover { background: var(--surface-hover); }
-.choice-row:has([aria-pressed="true"].translation-choice) { color: var(--accent); background: var(--accent-soft); }
-.choice-row button, .model-destinations button, .pair-components > button, .provider-row {
+.choice-row:has([aria-pressed="true"].translation-choice) { background: var(--accent-soft); }
+.choice-row button, .model-destinations button, .pair-components > button {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-height: 36px;
-  padding: 5px 7px;
+  padding: 5px 8px;
   color: inherit;
-  border-radius: 7px;
+  border-radius: var(--radius-button);
   background: transparent;
   text-align: left;
 }
 .translation-choice { flex: 1; min-width: 0; }
-.translation-choice::before { content: ""; width: 12px; flex-shrink: 0; }
+.translation-choice::before { content: ""; width: 14px; flex-shrink: 0; color: var(--accent); }
 .translation-choice[aria-pressed="true"]::before { content: "✓"; font-weight: 650; }
-.choice-name { flex: 1; font-weight: var(--weight-medium); overflow-wrap: anywhere; }
-.choice-row small, .provider-row small, .connect-provider {
+/* A model row names the model, then the preset it belongs to. */
+.choice-copy { display: grid; flex: 1; min-width: 0; }
+.choice-name { flex: 1; font-weight: var(--weight-medium); line-height: 18px; overflow-wrap: anywhere; }
+.choice-row .choice-preset { color: var(--text-tertiary); line-height: 16px; white-space: normal; overflow-wrap: anywhere; }
+.choice-row small, .connect-provider {
   font-size: var(--text-caption);
   color: var(--text-secondary);
   font-weight: var(--weight-normal);
@@ -2834,23 +3017,29 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
     opacity: 0;
   }
 }
-.translation-choice[aria-pressed="true"] small { color: inherit; font-weight: var(--weight-semibold); }
+.translation-choice[aria-pressed="true"] .choice-detail { color: var(--accent); font-weight: var(--weight-medium); }
 .choice-row .choice-risk, #local-warning.warning { color: var(--status-warning); }
 #local-warning { white-space: pre-line; }
 .model-destinations button, .pair-components > button { width: 100%; }
 .model-destinations button::after { margin-left: auto; transform: rotate(-45deg); }
-.pair-components { background: var(--surface-inset); border-radius: 10px; }
-.pair-components > button { min-height: 44px; padding-inline: 10px; }
+/* The pair is one bordered list. An open part shows its choices on the panel. */
+.pair-components {
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-canvas);
+}
+.pair-components > button { min-height: 44px; padding-inline: 12px; border-radius: 0; }
+.pair-components > * + * { border-top: 1px solid var(--border-subtle); }
 .pair-components > button svg { flex-shrink: 0; color: var(--accent); }
-.pair-components > button[aria-expanded="true"] { color: var(--accent); }
-.pair-components :is(#view-asr, #view-mt)[aria-expanded="true"]::after { transform: translateY(1px) rotate(225deg); }
-.pair-components :is(#view-asr, #view-mt)::after { margin-inline: 6px 4px; color: var(--text-secondary); }
+.pair-components :is(#view-asr, #view-mt)[aria-expanded="true"]::after { transform: translateY(1px) rotate(225deg); color: var(--accent); }
+.pair-components :is(#view-asr, #view-mt)::after { margin-inline: 6px 2px; color: var(--text-tertiary); }
 .pair-components > button .choice-name { text-align: right; }
+.pair-components > button[aria-expanded="true"] .choice-name { color: var(--accent); }
 .pair-label { flex-shrink: 0; color: var(--text-secondary); }
-.pair-components > button[aria-expanded="true"] .pair-label { color: inherit; }
 .pair-components #component-list {
-  padding: 3px 4px 6px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 4px;
+  background: var(--surface-panel);
 }
 .pair-heading .translation-search { width: 44%; min-width: 0; }
 .pair-heading .translation-search input { min-width: 0; height: 30px; }
@@ -2858,63 +3047,112 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 .pair-components .translation-choice { min-height: 38px; }
 .translation-choice:disabled { color: var(--text-tertiary); }
 .pair-components .choice-name { min-width: 0; }
+/* A short window keeps one line per model. */
 @media (max-height: 620px) {
   .pair-components .translation-choice, .pair-components .choice-star { min-height: 33px; }
   .pair-components > button { min-height: 40px; }
+  .pair-components .choice-copy { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
+  .pair-components .choice-copy .choice-name { flex: none; }
 }
-#labs-overview { padding: 7px 6px 0; }
-#labs-description { margin: 4px 0; }
+#labs-overview { padding: 8px 4px 0; }
+#labs-description { margin: 4px 0 8px; }
 #labs-status:not(.enabled) { background: var(--surface-track); color: var(--text-secondary); }
 #manage-connections { margin-left: auto; }
 #labs-active { margin: 2px 0; justify-content: space-between; }
 #labs-model { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #stop-review { flex-shrink: 0; }
-#provider-actions { display: grid; gap: 6px; }
-.provider-row { position: relative; background: var(--surface-inset); padding: 10px; }
-.provider-row:has(.connect-provider:not(.linked):enabled:hover) { background: var(--surface-hover); }
-.provider-row:has(.connect-provider[hidden]) { color: var(--text-secondary); }
-.connection-status, .connect-provider { margin-left: auto; }
-.connection-status.failed { color: var(--status-warning); }
-.connect-provider { padding: 0; background: transparent; color: var(--accent); }
-.connect-provider:disabled { color: var(--text-tertiary); }
-.connect-provider[aria-busy="true"] { color: var(--accent); cursor: progress; }
-.provider-row:has(.connect-provider[aria-busy="true"]) { background: var(--accent-soft); }
-/* Connect from anywhere on the row. Disconnect only from the explicit action. */
-.connect-provider:not(.linked)::after { content: ""; position: absolute; inset: 0; border-radius: 7px; }
+/* Services are one bordered list: icon, name over its state, one action. */
+#provider-actions {
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-canvas);
+}
+.provider-entry { padding: 10px 10px 10px 12px; transition: background var(--duration-fast); }
+.provider-entry + .provider-entry { border-top: 1px solid var(--border-subtle); }
+.provider-entry:has(.connect-provider:not(.linked):enabled:hover) { background: var(--surface-hover); }
+.provider-row { position: relative; display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.provider-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-button);
+  background: var(--surface-track);
+  color: var(--text-secondary);
+}
+.provider-entry[data-state="linked"] .provider-icon { background: var(--status-success-soft); color: var(--status-success); }
+.provider-entry[data-state="failed"] .provider-icon { background: var(--status-error-soft); color: var(--status-error); }
+.provider-entry[data-state="pending"] .provider-icon { background: var(--accent-soft); color: var(--accent); }
+.provider-copy { display: grid; gap: 1px; flex: 1; min-width: 0; }
+.provider-name { font-size: var(--text-body); font-weight: var(--weight-semibold); line-height: 20px; }
+.provider-entry:is([data-state="issue"], [data-state="checking"]) .provider-name { color: var(--text-secondary); }
+.provider-copy small {
+  color: var(--text-tertiary);
+  font-size: var(--text-caption);
+  font-weight: var(--weight-normal);
+  line-height: 16px;
+  white-space: nowrap;
+}
+.provider-copy .connection-count { color: var(--status-success); }
+.provider-copy .connection-count::before { content: "✓ "; font-weight: 650; }
+.connection-status.failed { color: var(--status-error); font-weight: var(--weight-medium); }
+.connect-provider {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-button);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-control);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+}
+.connect-provider:disabled { color: var(--text-tertiary); box-shadow: none; }
+.connect-provider[aria-busy="true"] { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); cursor: progress; }
+.connect-provider[aria-busy="true"]::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  border: 1.6px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+}
+/* Connect from anywhere on the row. Disconnect only from the explicit action.
+   The target reaches the entry's padding but stays under a selectable error. */
+.connect-provider:not(.linked)::after { content: ""; position: absolute; inset: -10px -10px -10px -12px; }
 .connect-provider:not(.linked):focus-visible { outline: none; }
 .connect-provider:not(.linked):focus-visible::after { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
-.connect-provider.linked { align-self: stretch; margin: -10px -10px -10px auto; padding: 10px; border-radius: 7px; }
-.connect-provider.linked:hover { background: var(--surface-hover); }
+.connect-provider.linked {
+  padding: 0 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  box-shadow: none;
+}
+.connect-provider.linked:enabled:hover { background: var(--accent-soft); color: var(--accent-hover); }
 .connection-error {
-  margin: 5px 6px;
+  position: relative;
+  margin: 6px 0 2px 38px;
   -webkit-user-select: text;
   user-select: text;
   font-size: var(--text-caption);
-  line-height: 1.6;
-  color: var(--status-warning);
+  line-height: 1.5;
+  color: var(--status-error);
 }
 .provider-info {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 6px;
-  margin-top: 6px;
+  padding: 0 4px;
+  margin-top: 8px;
 }
 #labs-help { margin: 0; }
-#refresh-providers { flex: none; white-space: nowrap; min-height: 32px; }
-#provider-paths p { margin: 0 6px 6px; color: var(--text-secondary); font-size: var(--text-caption); }
-#detected-tools {
-  margin: 8px 6px 0;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: var(--text-caption);
-  color: var(--text-secondary);
-  line-height: 1.6;
-}
-#detected-title { margin: 0; font-weight: var(--weight-medium); font-size: inherit; }
-#detected-names { margin-top: 3px; text-wrap: pretty; }
-#detected-names span { white-space: nowrap; }
+#refresh-providers { flex: none; white-space: nowrap; }
+#provider-paths p { margin: 0 6px 6px; color: var(--text-secondary); font: var(--text-micro)/1.6 ui-monospace, "SF Mono", Menlo, monospace; }
 #translation-empty { text-align: center; padding-block: 12px; }
 #translation-toolbar .menu-heading:has(#back-to-choices:not([hidden])) { padding: 0; margin: 0; }
 #back-to-choices { display: inline-flex; align-items: center; gap: 3px; }
@@ -2962,22 +3200,142 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 :is(#review-details, #provider-paths) summary:hover { background: var(--surface-hover); }
 #confirm-translation, #confirm-local { width: 100%; margin-top: 5px; }
 #confirm-translation { transition: none; }
+/* External translation byline: who translates, how, and the one way back.
+   It is still one status label and one button. The label shares the card's
+   grid so a notice can run under both the label and the button. */
 #translation-strip {
   flex: none;
-  background: var(--brand-soft);
-  color: var(--brand);
-  padding: 5px 16px;
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: center;
-  gap: 12px;
-  font-size: var(--text-caption);
-  line-height: 1.5;
+  column-gap: var(--space-3);
+  width: calc(100% - 2 * var(--gutter));
+  max-width: var(--content-width);
+  min-height: 48px;
+  margin: var(--space-3) auto 0;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-control);
+  color: var(--text-primary);
+  font-size: var(--text-small);
+  line-height: 20px;
 }
-#translation-strip-label { min-width: 0; overflow-wrap: anywhere; }
-#return-local { flex-shrink: 0; }
-#return-local, .review-translation { min-height: 27px; padding: 4px 0; font-size: var(--text-caption); }
-.review-translation { color: var(--brand); white-space: normal; text-align: left; }
+/* The card follows the header in the document, so it leads the record list.
+   In a session the toolbar is drawn above it and the card tucks in under it. */
+.app-header { order: -2; }
+#session-toolbar { order: -1; }
+.app-shell:has(> #session-toolbar:not([hidden])) > #translation-strip { margin-top: var(--space-1); }
+.strip-mark {
+  display: grid;
+  place-items: center;
+  grid-area: 1 / 1;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.strip-mark > * { display: none; }
+#translation-strip[data-mode="manual"]:not([data-busy]) .mark-refresh,
+#translation-strip[data-mode="auto"] .mark-relay,
+#translation-strip[data-mode="issue"] .mark-alert,
+#translation-strip[data-mode="notice"] .mark-info,
+#translation-strip[data-busy] .strip-mark .spinner { display: block; }
+#translation-strip[data-mode="auto"] .strip-mark { color: var(--on-accent); background: var(--accent); }
+#translation-strip[data-mode="issue"] .strip-mark { color: var(--status-warning); background: var(--status-warning-soft); }
+#translation-strip[data-mode="notice"] .strip-mark { color: var(--text-secondary); background: var(--surface-track); }
+#translation-strip-label {
+  display: grid;
+  grid-template: subgrid / subgrid;
+  grid-area: 1 / 2 / span 2 / -1;
+  align-items: center;
+  min-width: 0;
+}
+.strip-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  grid-area: 1 / 1;
+  gap: 0 10px;
+  min-width: 0;
+}
+.strip-title { max-width: 100%; overflow: hidden; font-size: var(--text-body); text-overflow: ellipsis; white-space: nowrap; }
+#strip-name { font-weight: var(--weight-semibold); }
+#strip-mode { color: var(--accent); font-weight: var(--weight-medium); }
+#strip-meta { min-width: 0; color: var(--text-tertiary); overflow-wrap: anywhere; }
+/* Separators are read out and copied, but the layout spaces the parts. */
+.strip-gap { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: pre; }
+.strip-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  grid-area: 2 / 1 / auto / -1;
+  margin-top: var(--space-1);
+  padding: 6px var(--space-1) 2px 0;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--status-warning);
+  overflow-wrap: anywhere;
+}
+.strip-notice svg { flex-shrink: 0; margin-top: 3px; }
+#translation-strip[data-mode="notice"] .strip-notice {
+  grid-row: 1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--text-secondary);
+}
+#translation-strip[data-mode="notice"] .strip-notice svg { display: none; }
+#return-local {
+  grid-area: 1 / 3;
+  min-height: 30px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-control);
+}
+#return-local:enabled:hover { background: var(--surface-hover); color: var(--text-primary); box-shadow: var(--shadow-control); }
+#return-local:active { background: var(--surface-pressed); }
+#return-local:focus-visible { outline-offset: 2px; }
+@media (max-width: 600px) {
+  #translation-strip { column-gap: 10px; }
+  #strip-meta { flex-basis: 100%; }
+}
+
+.spinner {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border: 1.8px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .spinner, .connect-provider[aria-busy="true"]::before { animation: model-check 900ms linear infinite; }
+}
+
+/* Per-caption retranslation. The byline names the model, so the action is short. */
+.review-translation {
+  gap: 6px;
+  min-height: 26px;
+  margin: 6px 0 0 calc(-1 * var(--space-2));
+  padding: 0 var(--space-2);
+  color: var(--text-secondary);
+}
+.review-mark { display: grid; place-items: center; width: 14px; height: 14px; color: var(--accent); }
+.review-mark > * { display: none; }
+.review-translation[data-state="ready"] .mark-refresh,
+.review-translation[data-state="done"] .mark-check,
+.review-translation[data-state="pending"] .spinner { display: block; }
+.review-translation:enabled:hover { box-shadow: none; }
+.review-translation:disabled { color: var(--text-tertiary); }
+.review-translation[data-state="ready"]:disabled .review-mark { color: inherit; }
+.review-translation[data-state="pending"] { color: var(--accent); }
+.review-translation[data-state="done"] { font-weight: var(--weight-normal); }
+.review-translation[data-state="done"] .review-mark { color: var(--status-success); }
 
 @media (max-width: 650px) {
   #header-actions { min-width: 0; }

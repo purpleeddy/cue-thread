@@ -12,7 +12,7 @@ pub(crate) enum Action {
 }
 
 pub(crate) fn theme(value: &str) -> Option<&str> {
-    matches!(value, "dark" | "light" | "system").then_some(value)
+    matches!(value, "black" | "dark" | "light" | "system").then_some(value)
 }
 
 fn model_id(id: &str) -> bool {

@@ -1,6 +1,10 @@
 use super::*;
 use serde_json::json;
 
+// Codex 0.178 reports the code-mode host this app disables as a pre-turn
+// error item. Other releases may word it differently or add more notices.
+const HOST_NOTICE: &str = "Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`.";
+
 fn mock(provider: Provider) -> Session {
     let session = Session {
         provider,
@@ -10,6 +14,7 @@ fn mock(provider: Provider) -> Session {
             &fs::symlink_metadata("/bin/cat").unwrap(),
         ),
         temp: temp_dir().unwrap(),
+        features: None,
     };
     fs::create_dir(session.work()).unwrap();
     session
@@ -364,8 +369,7 @@ fn only_explicitly_unconfigurable_models_accept_no_effort() {
 }
 
 #[test]
-fn claude_first_party_aliases_match_the_pinned_cli() {
-    assert_eq!(Provider::Claude.version(), "2.1.348 (Claude Code)");
+fn claude_offers_first_party_aliases_without_a_version_gate() {
     let choices = mock(Provider::Claude).models(&|| false).unwrap();
     assert_eq!(choices.len(), 3);
     for (choice, (alias, name)) in
@@ -374,7 +378,7 @@ fn claude_first_party_aliases_match_the_pinned_cli() {
             .zip([("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")])
     {
         assert_eq!(choice.id, alias);
-        assert_eq!(choice.name, format!("Claude {name} 5.5 (별칭)"));
+        assert_eq!(choice.name, format!("Claude {name} (별칭)"));
         assert_eq!(choice.efforts, ["low", "medium", "high", "xhigh", "max"]);
         assert_eq!(choice.default_effort.as_deref(), Some("medium"));
         assert!(!choice.has_persistent);
@@ -407,15 +411,58 @@ fn codex_requires_a_single_completed_text_response() {
 {"type":"turn.completed","usage":{"input_tokens":5}}"#;
     assert_eq!(codex_result(events).unwrap(), "번역");
     let warning = json!({"type":"item.completed","item":{
-        "id":"item_0", "type":"error", "message":DISABLED_HOST}});
+        "id":"item_0", "type":"error", "message":HOST_NOTICE}});
     let before_turn = events.replace(
         r#"{"type":"turn.started"}"#,
         &format!("{warning}\n{{\"type\":\"turn.started\"}}"),
     );
     assert_eq!(codex_result(&before_turn).unwrap(), "번역");
-    for bad in [
-        before_turn.replace(DISABLED_HOST, "other error"),
+    // Version-tolerant: other pre-turn notices, progress events without an
+    // item, and streamed message updates do not change the result.
+    for good in [
+        before_turn.replace(HOST_NOTICE, "another release notice"),
         format!("{warning}\n{before_turn}"),
+        events.replace(
+            r#"{"type":"turn.started"}"#,
+            "{\"type\":\"turn.started\"}\n{\"type\":\"session.heartbeat\",\"step\":1}",
+        ),
+        events.replace(
+            r#"{"type":"item.completed","item":{"type":"agent_message","text":"번역"}}"#,
+            "{\"type\":\"item.updated\",\"item\":{\"type\":\"agent_message\",\"text\":\"번\"}}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"번역\"}}",
+        ),
+    ] {
+        assert_eq!(codex_result(&good).unwrap(), "번역", "{good}");
+    }
+    let notice = |message: &str| {
+        json!({"type":"item.completed","item":{"type":"error","message":message}}).to_string()
+    };
+    for bad in [
+        before_turn.replace(r#""message":"Code"#, r#""usage_limit":1,"message":"Code"#),
+        format!("{}\n{events}", notice("This request is billed to credits (pay-as-you-go).")),
+        format!("{}\n{events}", notice("Model gpt-test is unavailable, falling back to gpt-other.")),
+        format!("{}\n{events}", vec![notice("notice"); 9].join("\n")),
+        format!("{{\"type\":\"turn.completed\"}}\n{events}"),
+        events.replace(
+            r#"{"type":"turn.started"}"#,
+            "{\"type\":\"turn.started\"}\n{\"type\":\"turn.aborted\"}",
+        ),
+        events.replace(
+            r#"{"type":"turn.started"}"#,
+            "{\"type\":\"turn.started\"}\n{\"type\":\"item.cancelled\"}",
+        ),
+        events.replace(
+            r#"{"type":"thread.started"}"#,
+            r#"{"type":"thread.started"}
+{"type":"item.completed","item":{"type":"command_execution","command":"ls"}}"#,
+        ),
+        events.replace(
+            r#"{"type":"turn.completed""#,
+            "{\"type\":\"item.delta\",\"item\":{\"type\":\"command_execution\"}}\n{\"type\":\"turn.completed\"",
+        ),
+        events.replace(
+            r#"{"type":"turn.completed""#,
+            "{\"type\":\"turn.started\"}\n{\"type\":\"turn.completed\"",
+        ),
         events.replace(
             r#"{"type":"turn.started"}"#,
             &format!("{{\"type\":\"turn.started\"}}\n{warning}"),
@@ -540,43 +587,283 @@ fn antigravity_detects_account_gates_even_on_successful_exits_and_error_events()
 }
 
 #[test]
-fn version_probe_runs_offline_without_login_or_home_access() {
+fn offline_commands_only_add_a_network_denial() {
     for provider in Provider::ALL {
         let session = mock(provider);
-        let command = session.version_command().unwrap();
-        let args: Vec<_> = command
-            .get_args()
-            .map(|arg| arg.to_str().unwrap())
-            .collect();
-        assert_eq!(args.last(), Some(&"--version"));
-        assert!(args.iter().any(|arg| arg.contains("(deny network*)")));
-        for blocked in [
-            "KEYCHAIN=",
-            "/usr/bin/security",
-            session.home.to_str().unwrap(),
-        ] {
-            assert!(!args.iter().any(|arg| arg.contains(blocked)));
-        }
-        assert!(
+        let args = |command: Command| {
             command
-                .get_envs()
-                .any(|(key, value)| key == "HOME" && value == Some(session.temp.as_os_str()))
+                .get_args()
+                .map(|arg| arg.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let online = args(session.command().unwrap());
+        let offline = args(session.sandboxed(true).unwrap());
+        assert!(!online.iter().any(|arg| arg.contains("(deny network*)")));
+        assert_eq!(online.len(), offline.len());
+        for (online, offline) in online.iter().zip(&offline) {
+            if online != offline {
+                assert_eq!(format!("{online}\n(deny network*)"), *offline);
+            }
+        }
+    }
+}
+
+#[test]
+fn claude_isolation_check_uses_the_translation_options_offline() {
+    let session = mock(Provider::Claude);
+    let mut probe = session.sandboxed(true).unwrap();
+    claude_print(&mut probe, "haiku", "", true);
+    let probe: Vec<_> = probe
+        .get_args()
+        .map(|a| a.to_str().unwrap().to_owned())
+        .collect();
+    let translation: Vec<_> = session
+        .translation("haiku", "")
+        .unwrap()
+        .get_args()
+        .map(|a| a.to_str().unwrap().to_owned())
+        .collect();
+    assert!(probe.iter().any(|arg| arg.ends_with("(deny network*)")));
+    assert!(
+        probe
+            .windows(2)
+            .any(|pair| pair == ["--output-format", "stream-json"])
+    );
+    assert!(probe.contains(&"--verbose".to_owned()));
+    // Apart from the stream format and the network denial, the options match.
+    let strip = |args: &[String]| {
+        args.iter()
+            .filter(|arg| !["json", "stream-json", "--verbose"].contains(&arg.as_str()))
+            .map(|arg| arg.trim_end_matches("\n(deny network*)").to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(strip(&probe), strip(&translation));
+}
+
+#[test]
+fn claude_isolation_requires_no_tools_mcp_servers_or_commands() {
+    let init = json!({"type":"system","subtype":"init","tools":[],"mcp_servers":[],
+        "slash_commands":[],"agents":["claude"],"model":"claude-haiku-5-5"});
+    let stream = |init: &serde_json::Value| {
+        format!(
+            "not json\n{}\n{}\n{}",
+            json!({"type":"system","subtype":"ui_invalidate"}),
+            init,
+            json!({"type":"result","is_error":true,"result":"Not logged in"})
+        )
+    };
+    assert!(claude_isolated(&stream(&init)));
+    let mut without_commands = init.clone();
+    without_commands
+        .as_object_mut()
+        .unwrap()
+        .remove("slash_commands");
+    assert!(claude_isolated(&stream(&without_commands)));
+    let mut released = init.clone();
+    released["skills"] = json!([]);
+    released["permissionMode"] = json!("dontAsk");
+    released["plugins"] = json!([{"name":"bundled","path":"builtin","source":"bundled@builtin"}]);
+    assert!(claude_isolated(&stream(&released)));
+    let twice = format!(
+        "{}\n{}",
+        stream(&init),
+        json!({"type":"system","subtype":"init",
+        "tools":["Bash"],"mcp_servers":[]})
+    );
+    assert!(!claude_isolated(&twice));
+    for (field, value) in [
+        ("skills", json!(["review"])),
+        ("permissionMode", json!("bypassPermissions")),
+        ("plugins", json!([{"name":"local","path":"/tmp/plugin"}])),
+        ("plugins", json!("builtin")),
+        ("slash_commands", json!("review")),
+        ("tools", json!(["Read"])),
+        (
+            "mcp_servers",
+            json!([{"name":"builtin","status":"connected"}]),
+        ),
+        ("slash_commands", json!(["review"])),
+        ("tools", json!(null)),
+        ("mcp_servers", json!("none")),
+    ] {
+        let mut changed = init.clone();
+        changed[field] = value;
+        assert!(!claude_isolated(&stream(&changed)), "{field}");
+    }
+    assert!(!claude_isolated(""));
+    assert!(!claude_isolated(&json!({"type":"result"}).to_string()));
+}
+
+#[test]
+fn isolation_stage_keeps_the_output_of_a_failed_offline_run() {
+    let init = r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}"#;
+    let mut isolation = Command::new("/bin/sh");
+    isolation.args(["-c", &format!("echo '{init}'; exit 1")]);
+    let deadline = Instant::now() + CHECK_TIMEOUT;
+    assert_eq!(
+        run(&mut isolation, "", Stage::Isolation, 256, deadline, &|| {
+            false
+        })
+        .unwrap(),
+        format!("{init}\n")
+    );
+    // Without the first event, the failure keeps its own diagnosis.
+    let mut unknown = Command::new("/bin/sh");
+    unknown.args([
+        "-c",
+        "echo \"error: unknown option '--new-flag'\" >&2; exit 1",
+    ]);
+    let error = run(&mut unknown, "", Stage::Isolation, 256, deadline, &|| false).unwrap_err();
+    assert!(
+        error.starts_with("[격리 확인]") && error.contains("옵션"),
+        "{error}"
+    );
+    let mut translate = Command::new("/bin/sh");
+    translate.args(["-c", "echo first; exit 1"]);
+    assert!(
+        run(
+            &mut translate,
+            "",
+            Stage::Translate(Provider::Claude),
+            64,
+            deadline,
+            &|| false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn claude_may_renew_its_login_but_no_other_profile_file() {
+    let session = mock(Provider::Claude);
+    let command = session.command().unwrap();
+    let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+    let home = session.home.to_str().unwrap();
+    for param in [
+        format!("KEYCHAIN={home}/Library/Keychains/login.keychain-db"),
+        format!("KEYCHAIN_META={home}/Library/Keychains/metadata.keychain-db"),
+        format!("KEYCHAINS={home}/Library/Keychains"),
+        format!("REFRESH_LOCK={home}/.claude/.oauth_refresh.lock"),
+        format!("STORAGE_LOCK={home}/.claude/.storage-write.lock"),
+        format!("AUTH={home}/.claude.json"),
+    ] {
+        assert!(
+            args.windows(2).any(|pair| pair == ["-D", param.as_str()]),
+            "{param}"
         );
     }
+    let policy = args.windows(2).find(|pair| pair[0] == "-p").unwrap()[1];
+    assert!(policy.ends_with(CLAUDE_REFRESH));
+    // Only the login keychain files; other keychains stay unreadable.
+    assert!(!policy.contains(r#"(subpath (param "KEYCHAINS"))"#));
+    assert!(policy.contains(r#"(deny file-write* (literal (param "AUTH")))"#));
+    for provider in [Provider::Codex, Provider::Antigravity] {
+        let other = mock(provider).command().unwrap();
+        assert!(!other.get_args().any(|arg| {
+            let arg = arg.to_string_lossy();
+            arg.contains("REFRESH_LOCK") || arg.contains("KEYCHAINS")
+        }));
+    }
+}
+
+#[test]
+fn claude_login_renewal_failures_say_what_to_do() {
+    let output = json!({"type":"result","subtype":"success","is_error":true,
+        "result":"Not logged in · Please run /login"});
+    let message = claude_result(&output.to_string(), "sonnet").unwrap_err();
+    assert!(
+        message.contains("갱신") && message.contains("claude"),
+        "{message}"
+    );
+    assert_eq!(
+        diagnosis(Stage::Login(Provider::Claude), "Not logged in", "", FAILED),
+        format!("[로그인 확인] {ACCOUNT}")
+    );
+    let old = diagnosis(
+        Stage::Translate(Provider::Claude),
+        "",
+        "error: unknown option '--prompt-suggestions'",
+        FAILED,
+    );
+    assert!(
+        old.contains("최신 버전") && old.contains("CueThread"),
+        "{old}"
+    );
+    for detail in [
+        "Error: Unknown feature flag: shell_tool",
+        "Error: unknown configuration field `web_search`",
+        "flags provided but not defined: -no-server",
+    ] {
+        let message = diagnosis(Stage::Translate(Provider::Codex), "", detail, FAILED);
+        assert!(message.contains("실행 옵션"), "{message}");
+    }
+    let keychain = diagnosis(
+        Stage::Translate(Provider::Claude),
+        "",
+        "OAuth access token could not be refreshed: can't save to the macOS Keychain",
+        FAILED,
+    );
+    assert!(keychain.contains("갱신"), "{keychain}");
+}
+
+#[test]
+fn codex_skips_only_feature_flags_the_installed_release_does_not_know() {
+    let mut listed: Vec<String> = (0..24).map(|i| format!("feature_{i}")).collect();
+    listed.extend([
+        "shell_tool".into(),
+        "hooks".into(),
+        "guardianv2.thread_context".into(),
+    ]);
+    let output = listed
+        .iter()
+        .map(|name| format!("{name:<40} stable             true"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(codex_features(&output).unwrap(), listed);
+    for broken in [
+        "",
+        "shell_tool stable true",
+        &format!("{output}\nWARNING: something changed"),
+        &output.replace("shell_tool", "Shell-Tool"),
+    ] {
+        assert!(codex_features(broken).is_none(), "{broken}");
+    }
+    let args = |session: &Session| {
+        session
+            .translation("chosen", "")
+            .unwrap()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut session = mock(Provider::Codex);
+    let all = args(&session);
+    assert!(all.windows(2).any(|pair| pair == ["--disable", "plugins"]));
+    assert!(
+        all.windows(2)
+            .any(|pair| pair == ["--enable", "skip_host_skill_discovery"])
+    );
+    session.features = Some(listed);
+    let known = args(&session);
+    for pair in [["--disable", "shell_tool"], ["--disable", "hooks"]] {
+        assert!(known.windows(2).any(|window| window == pair));
+    }
+    assert!(
+        !known
+            .windows(2)
+            .any(|pair| pair == ["--disable", "plugins"])
+    );
+    assert!(!known.iter().any(|arg| arg == "skip_host_skill_discovery"));
 }
 
 #[test]
 fn antigravity_does_not_share_a_server_with_an_interactive_session() {
     let session = mock(Provider::Antigravity);
-    session.check_version("1.6.0\n").unwrap();
     let catalog = session.command().unwrap();
     let translate = session.translation("chosen", "medium").unwrap();
     for command in [catalog, translate] {
         assert!(command.get_args().any(|arg| arg == "--no-server"));
         assert!(!command.get_args().any(|arg| arg == "--server"));
-    }
-    for version in ["1.3.3", "1.6.1", "1.6.0-preview", "warning\n1.6.0", ""] {
-        assert!(session.check_version(version).is_err());
     }
 }
 

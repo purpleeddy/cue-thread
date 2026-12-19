@@ -151,15 +151,16 @@ final class ControlsTest: NSObject, WKNavigationDelegate {
         // Test native hit targets at the initial size before offscreen snapshots
         // resize the view and leave WebKit with a different scrolling tree.
         if platform == "macos", arguments.contains("--wheel") { try await checkNativeEvents() }
-        for (width, height) in [(520, 560), (720, 840), (960, 720)] {
+        for (width, height, theme) in [
+          (520, 560, "light"), (720, 840, "light"), (960, 720, "dark"), (720, 840, "black"),
+        ] {
           view.setFrameSize(NSSize(width: width, height: height))
-          let theme = width == 960 ? "dark" : "light"
           for screen in [
             "local", "ready", "preset", "picker", "hold", "held", "micSpeech", "micStalled",
             "micConnecting", "pressed",
             "alwaysQuiet", "alwaysSpeech",
             "shortcut", "labs", "providers",
-            "labsEmpty", "labsPaths", "labsDetected", "labsInstalled", "labsChecking",
+            "labsEmpty", "labsPaths", "labsInstalled", "labsChecking",
             "labsSingle", "labsFailed", "labsInvalid", "labsPartial", "labsMixed", "labsLogin",
             "labsPending", "linkedLogin",
             "antigravity", "consentAgy", "lostConnection", "lostCatalog",
@@ -184,7 +185,8 @@ final class ControlsTest: NSObject, WKNavigationDelegate {
               let image = try await view.takeSnapshot(configuration: nil)
               let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
               try bitmap.representation(using: .png, properties: [:])!.write(
-                to: destination.appendingPathComponent("\(platform)-\(width)-\(screen).png"))
+                to: destination.appendingPathComponent(
+                  "\(platform)-\(width)-\(theme == "black" ? "black-" : "")\(screen).png"))
             }
           }
         }

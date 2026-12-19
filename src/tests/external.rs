@@ -127,13 +127,12 @@ fn view(engine: &External) -> Value {
 }
 
 #[test]
-fn provider_inventory_separates_detected_tools_and_ignores_unavailable_connections() {
+fn provider_inventory_ignores_unavailable_connections() {
     assert_eq!(view(&External::default()), json!({}));
     let (mut engine, jobs) = with_inventory(Inventory::default());
     let empty = view(&engine);
     assert_eq!(empty["provider_scan"], "ready");
     assert_eq!(empty["providers"], json!([]));
-    assert_eq!(empty["detected_clis"], json!([]));
     assert_eq!(empty["provider_issues"], json!({}));
     engine.inventory.invalid.push(Provider::Codex);
     assert_eq!(view(&engine)["provider_issues"], json!({"codex":"invalid"}));
@@ -146,11 +145,9 @@ fn provider_inventory_separates_detected_tools_and_ignores_unavailable_connectio
     engine.inventory.installed.push(Provider::Claude);
     assert_eq!(view(&engine)["provider_issues"], json!({"codex":"invalid"}));
     engine.inventory.invalid.clear();
-    engine.inventory.detected_clis.push("cursor");
     let before = view(&engine);
     assert_eq!(before["provider_scan"], "ready");
     assert_eq!(before["providers"], json!(["claude"]));
-    assert_eq!(before["detected_clis"], json!(["cursor"]));
     for id in [
         "codex",
         "antigravity",

@@ -216,6 +216,8 @@ mod tests {
         window.post(r#"{"type":"set_theme","theme":"light"}"#);
         window.post(r#"{"type":"set_theme","theme":"unknown"}"#);
         assert_eq!(window.preferences.theme(), "light");
+        window.post(r#"{"type":"set_theme","theme":"black"}"#);
+        assert_eq!(window.preferences.theme(), "black");
         let frame = [-1100, 80, 680, 740];
         window.save_frame(frame);
         assert_eq!(window.preferences.saved(), Some(frame));

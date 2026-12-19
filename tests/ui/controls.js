@@ -26,22 +26,20 @@
   const showCatalog = (extra = {}) => show({priv:true, selected:choices[1], models:{...model,active:'balanced'},
     extra:{items:catalog, ...extra}});
   const supported = ['codex','claude','antigravity'];
-  const detectedClis = ['cursor'];
   const agy = {id:'antigravity:gemini-test',provider:'antigravity',name:'Gemini Test',
     efforts:['low','medium','high','xhigh']};
   const signIn = {provider:'antigravity',attempt:1,message:'터미널에서 agy login으로 로그인한 뒤 다시 연결하세요.'};
   const verification = {provider:'antigravity',attempt:3,message:'Google 계정 확인이 필요합니다. 터미널에서 agy models를 실행해 안내를 따라 주세요.'};
-  const linkedPair = {providers:supported, detected_clis:detectedClis, items:catalog};
+  const linkedPair = {providers:supported, items:catalog};
   const scans = {
     labsEmpty: {},
     labsPaths: {},
-    labsDetected: {detected_clis:detectedClis},
-    labsInstalled: {providers:supported,detected_clis:detectedClis},
-    labsLogin: {providers:supported,connection_error:signIn,detected_clis:detectedClis},
+    labsInstalled: {providers:supported},
+    labsLogin: {providers:supported,connection_error:signIn},
     labsPending: {...linkedPair,connecting:'antigravity'},
     linkedLogin: {...linkedPair,connection_error:verification},
     labsChecking: {provider_scan:'checking'},
-    labsSingle: {providers:['claude'],detected_clis:['cursor']},
+    labsSingle: {providers:['claude']},
     labsPartial: {providers:['codex'],provider_issues:{claude:'failed'}},
     labsFailed: {provider_issues:{codex:'failed',claude:'failed',antigravity:'failed'}},
     labsInvalid: {provider_issues:{codex:'invalid',claude:'invalid',antigravity:'invalid'}},
@@ -335,7 +333,6 @@
           visible.push('#provider-paths p');
         }
         if (scan.connection_error) visible.push('#antigravity-connection-error');
-        if (scan.detected_clis) visible.push('#detected-tools','#detected-names');
         if (scan.provider_scan !== 'checking') visible.push('#labs-help');
         const menu = el('translation-menu');
         if (menu.scrollWidth > menu.clientWidth + 1) return 'provider discovery overflow';
@@ -854,12 +851,12 @@
     if (el('labs-tab').offsetWidth || el('refresh-providers').offsetWidth) return 'public discovery controls';
     showScan(scans.labsEmpty);
     click('labs-tab');
-    const refresh = el('refresh-providers'), detected = el('detected-tools');
+    const refresh = el('refresh-providers');
     const help = () => el('labs-help').innerText.trim();
     const empty = help();
     const states = () => supported.map(id => availability(id).hidden ? '' : availability(id).textContent).join('/');
     const paths = el('provider-paths');
-    if (!empty.includes('설치') || !detected.hidden || paths.hidden || connections().length
+    if (!empty.includes('설치') || paths.hidden || connections().length
         || states()!=='찾지 못함/찾지 못함/찾지 못함'
         || !['Claude Code','Codex','Antigravity CLI'].every(name=>el('provider-actions').innerText.includes(name))) return 'empty discovery guidance';
     connect('codex').click();
@@ -885,18 +882,6 @@
     showScan(scans.labsEmpty);
     if (help() !== empty || states()!=='찾지 못함/찾지 못함/찾지 못함') return 'stale scan error';
 
-    // Refresh the open tab even when only the list of unsupported tools changed.
-    showScan(scans.labsDetected);
-    const names = el('detected-names').innerText;
-    const expected = ['Cursor CLI'];
-    if (detected.hidden || !detected.innerText.includes('연결 미지원') || expected.some(name=>!names.includes(name))
-        || detected.querySelector('button,a,[role=button]') || connections().length) return 'unsupported tools offered as providers';
-    showScan({detected_clis:[...detectedClis,'cursor','cursor-app','grok-bot','gemini','antigravity','constructor','__proto__','<b>unknown</b>']});
-    if (el('detected-names').innerText !== names || connections().length) return 'duplicate or untrusted CLI name';
-    click('detected-names');
-    await flush();
-    if (messages().length) return 'discovery implicitly requested a connection';
-
     refresh.click();
     await flush();
     if (JSON.stringify(messages()) !== JSON.stringify([{type:'refresh_translation_providers'}])) return 'unexpected refresh payload';
@@ -907,7 +892,7 @@
     if (refresh.disabled || states()!=='찾지 못함//찾지 못함' || connections().join()!=='claude' || connect('claude').disabled
         || !el('labs-tab').offsetWidth || !connect('claude').offsetWidth) return 'stale provider after refresh';
     showScan({providers:['cursor','unknown','codex']});
-    if (connections().join()!=='codex' || !detected.hidden) return 'stale or unsupported connection';
+    if (connections().join()!=='codex') return 'stale or unsupported connection';
     show();
     if (el('labs-tab').offsetWidth || refresh.offsetWidth || !el('view-mt').offsetWidth) return 'private controls survived public snapshot';
     await flush();

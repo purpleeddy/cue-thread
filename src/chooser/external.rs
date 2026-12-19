@@ -562,7 +562,6 @@ impl External {
             });
         }
         view["providers"] = json!(providers);
-        view["detected_clis"] = json!(self.inventory.detected_clis);
         view["live_timeout_s"] = LIVE_TIMEOUT.as_secs().into();
         view["consent_version"] = self.consent_version.into();
         view["approved"] = json!(self.approved);

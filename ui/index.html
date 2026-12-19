@@ -60,9 +60,20 @@
     </header>
 
     <div id="translation-strip" role="status" hidden>
-      <span id="translation-strip-label"></span>
+      <span class="strip-mark" aria-hidden="true">
+        <svg class="mark-refresh" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a6 6 0 1 1-1.8-4.3"/><path d="M16.2 3.2v3.6h-3.6"/></svg>
+        <svg class="mark-relay" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5h9.5M9.5 3.5l3 3-3 3M17 13.5H7.5M10.5 10.5l-3 3 3 3"/></svg>
+        <svg class="mark-alert" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="10" cy="10" r="7.5"/><path d="M10 6.2v4.6M10 13.7v.1"/></svg>
+        <svg class="mark-info" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.2v4.6M10 6.3v.1"/></svg>
+        <i class="spinner"></i>
+      </span>
+      <span id="translation-strip-label">
+        <span id="strip-main" class="strip-main"><span class="strip-title"><strong id="strip-name"></strong> <span id="strip-mode"></span></span><span id="strip-meta-gap" class="strip-gap"></span><span id="strip-meta"></span></span>
+        <span id="strip-notice" class="strip-notice" hidden><span id="strip-notice-gap" class="strip-gap"></span><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 6.2v4.6M10 13.7v.1"/></svg><span id="strip-notice-text"></span></span>
+      </span>
       <button id="return-local" type="button" class="text-button"></button>
     </div>
+
     <main id="session-library" class="session-library" aria-labelledby="library-title">
       <div class="library-content">
         <div id="recover-audio" class="audio-row" hidden>
@@ -360,10 +371,6 @@
           <summary>CLI 검색 경로</summary>
           <p>~/.local/bin · /opt/homebrew/bin · /usr/local/bin</p>
         </details>
-        <section id="detected-tools" aria-labelledby="detected-title" hidden>
-          <h4 id="detected-title">기타 CLI · 연결 미지원</h4>
-          <p id="detected-names"></p>
-        </section>
       </section>
       <section class="caption-pair" id="caption-pair" aria-labelledby="current-pair" aria-current="true">
         <header class="pair-heading">
@@ -500,6 +507,7 @@
   </dialog>
   <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title" aria-describedby="settings-intro">
     <div class="dialog-heading"><h2 id="settings-title" tabindex="-1" autofocus><svg viewBox="42 41 181 174" aria-hidden="true"><use href="#cue-mark"/></svg>설정 <span class="app-version">CueThread 버전 <!--__CUE_VERSION__--></span></h2><button id="close-settings" class="icon-button" type="button" aria-label="설정 닫기"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
+    <h3 class="settings-group">번역</h3>
     <section id="recognition-language" class="setting-row settings-section" hidden>
       <div>
         <label for="speech-language">음성 인식 언어</label>
@@ -531,12 +539,14 @@
       </div>
       <input id="recording-default" type="checkbox" role="switch" aria-describedby="recording-help">
     </section>
+    <h3 class="settings-group">앱</h3>
     <section class="setting-row settings-section">
       <label for="theme">앱 테마</label>
       <select id="theme">
         <option value="system">시스템 설정 따르기</option>
         <option value="light">라이트</option>
         <option value="dark">다크</option>
+        <option value="black">블랙</option>
       </select>
     </section>
 

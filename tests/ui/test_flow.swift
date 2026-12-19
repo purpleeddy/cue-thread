@@ -76,7 +76,7 @@ let mock = """
       const ratio=(Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
       if (ratio<min) errors.push(text+' on '+background+' '+ratio.toFixed(2)+' < '+min);
     };
-    const dark=theme==='dark';
+    const dark=theme!=='light';
     if (el('theme').value!==theme || document.documentElement.dataset.theme!==theme ||
         dark!==(light('surface-canvas')<light('text-primary'))) errors.push('theme switch');
     if (dark!==(light('action-fill')>light('action-text'))) errors.push('primary action inversion');
@@ -274,8 +274,9 @@ final class FlowTest: NSObject, WKNavigationDelegate {
                 row.classList.contains('continued')!==(i===1)) return 'speaker visibility '+i;
             if (expected && (avatar.width<28 || avatar.width>36 || avatar.bottom>time.top ||
                 avatar.right>=line.left || name.right>=rect('.caption-source').left)) return 'speaker geometry '+i;
+            const firstLine=parseFloat(getComputedStyle(row.querySelector('.caption-text')).lineHeight);
             if (line.left!==left || time.right>=left || time.height<24 || time.left<rect('.caption-meta').left-1 ||
-                Math.abs(time.top+time.height/2-line.top-16)>2) return 'timestamp alignment '+i;
+                Math.abs(time.top+time.height/2-line.top-firstLine/2)>2) return 'timestamp alignment '+i;
           }
           const longName=articles[2].querySelector('.speaker-name');
           if (longName.title!==rows[2].speaker.name || longName.scrollWidth<=longName.clientWidth)
@@ -317,7 +318,7 @@ final class FlowTest: NSObject, WKNavigationDelegate {
       (520, 560), (680, 650), (719, 680), (720, 840), (740, 680), (840, 740), (860, 740),
       (1180, 900),
     ]
-    let themes = ["dark", "light"]
+    let themes = ["dark", "light", "black"]
     var failures = 0
     for (width, height) in sizes {
       view.setFrameSize(NSSize(width: width, height: height))

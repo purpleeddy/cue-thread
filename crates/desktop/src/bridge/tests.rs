@@ -50,7 +50,12 @@ fn allowlist_strips_paths_and_imposes_utf8_byte_limits() {
         parse(r#"{"type":"set_theme","theme":"light"}"#),
         Some(Action::SetTheme("light".into()))
     );
+    assert_eq!(
+        parse(r#"{"type":"set_theme","theme":"black"}"#),
+        Some(Action::SetTheme("black".into()))
+    );
     reject(json!({"type":"set_theme","theme":"dark\n"}));
+    reject(json!({"type":"set_theme","theme":"Black"}));
     assert!(parse(&" ".repeat(65_537)).is_none());
     assert!(parse(r#"{"type":"open_session","id":"\uD800"}"#).is_none());
 }
@@ -68,6 +73,10 @@ fn bridge_preserves_offline_policy_and_target_specific_message_transport() {
         assert!(html.contains("<script>window.cueDesktop"));
         assert!(html.contains("connect-src 'none'"));
         assert!(!html.contains("unsafe-eval"));
+        assert!(
+            interface(template, "black", windows)
+                .contains(&format!(r#"data-theme="black" data-desktop="{platform}""#))
+        );
         assert!(interface(template, "invalid", windows).contains(r#"data-theme="system""#));
     }
 }

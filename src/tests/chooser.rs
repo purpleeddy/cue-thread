@@ -297,12 +297,7 @@ fn only_the_private_mac_build_can_request_a_provider_refresh() {
         #[cfg(feature = "private-cli")]
         chooser.external.install(std::sync::mpsc::channel().0);
         let view = chooser.view();
-        for key in [
-            "providers",
-            "provider_scan",
-            "provider_issues",
-            "detected_clis",
-        ] {
+        for key in ["providers", "provider_scan", "provider_issues"] {
             assert!(view.get(key).is_none());
         }
     }
