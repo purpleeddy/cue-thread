@@ -76,11 +76,6 @@
 
     <main id="session-library" class="session-library" aria-labelledby="library-title">
       <div class="library-content">
-        <div id="recover-audio" class="audio-row" hidden>
-          <strong>저장하지 못한 녹음이 있어요</strong>
-          <button id="discard-audio" type="button" class="session-trash-button">버리기</button>
-          <button id="restore-audio" type="button" class="library-secondary">녹음 복구</button>
-        </div>
         <div class="library-heading">
           <h1 id="library-title" tabindex="-1">번역 기록</h1>
           <span id="library-count"></span>
@@ -89,6 +84,12 @@
             <input id="library-search" type="search" aria-label="기록 제목 검색" placeholder="제목 검색" data-command="F" autocomplete="off">
           </label>
           <button id="new-session" class="library-primary" type="button" data-command="N" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg> 새 번역</button>
+        </div>
+        <div id="recover-audio" class="audio-row" hidden>
+          <span class="recover-mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><use href="#preset-wave"/></svg></span>
+          <span class="recover-copy"><strong>저장하지 못한 녹음이 있어요</strong><small>복구하면 번역 기록에 추가돼요.</small></span>
+          <button id="discard-audio" type="button" class="session-trash-button">버리기</button>
+          <button id="restore-audio" type="button" class="library-secondary">녹음 복구</button>
         </div>
         <section id="library-empty" class="library-empty" aria-labelledby="library-empty-title">
           <svg class="welcome-icon" viewBox="42 41 181 174" aria-hidden="true"><use href="#cue-mark"/></svg>
@@ -99,7 +100,9 @@
         <div id="library-browser" hidden>
           <div id="library-list"></div>
           <div id="library-no-results" class="library-no-results" hidden>
+            <span class="no-results-mark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg></span>
             <h3>일치하는 기록이 없어요</h3>
+            <p>검색어 <b id="library-query"></b> · 제목에서만 찾아요</p>
             <button id="clear-library-search" class="text-button" type="button">검색 지우기</button>
           </div>
         </div>
@@ -588,8 +591,14 @@
       <button class="text-button" value="remove" id="confirm-remove">모델 삭제</button>
     </form>
   </dialog>
+  <!-- Session tiles by the inputs heard, a fallback for a recording or for captions only,
+       and the trash, which stays last. -->
   <template id="library-icons">
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-5 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h6" stroke="var(--brand)"/></svg>
+    <svg data-icon="system" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4 4.5 7H2v6h2.5L9 16V4Z"/><path d="M12 7a4 4 0 0 1 0 6m2.5-8.5a7.5 7.5 0 0 1 0 11"/></svg>
+    <svg data-icon="microphone" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="6" height="10" rx="3"/><path d="M4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v3m-3 0h6"/></svg>
+    <svg data-icon="system+microphone" width="24" height="20" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5.5 4.8 8H2.5v4h2.3L8 14.5v-9Z"/><path d="M10.8 8a2.8 2.8 0 0 1 0 4"/><rect x="15.5" y="2.5" width="5" height="9" rx="2.5"/><path d="M13.5 9.5a4.5 4.5 0 0 0 9 0M18 14v3m-2 0h4"/></svg>
+    <svg data-icon="audio" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 10v1m4-5v8m4-11v14m4-10v6m4-4v2"/></svg>
+    <svg data-icon="captions" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7"/></svg>
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6h17M9 6V3.5h6V6M6 6l1 13a2 2 0 0 0 2 1.5h6a2 2 0 0 0 2-1.5l1-13m-8 4v6m4-6v6"/></svg>
   </template>
   <template id="model-setup">

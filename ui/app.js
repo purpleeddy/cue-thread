@@ -1773,7 +1773,11 @@
     return {
       id: session.id, title: text(session.title) || '제목 없는 번역',
       created_at_ms: finiteMs(session.created_at_ms), elapsed_ms: finiteMs(session.elapsed_ms),
-      audio_bytes: finiteMs(session.audio_bytes), caption_count: Math.floor(finiteMs(session.caption_count))
+      audio_bytes: finiteMs(session.audio_bytes), caption_count: Math.floor(finiteMs(session.caption_count)),
+      // Which inputs produced captions, and the speakers heard most, both derived from the captions.
+      sources: Array.isArray(session.sources) ? ['system', 'microphone'].filter(source => session.sources.includes(source)) : [],
+      speakers: Array.isArray(session.speakers) ? session.speakers.map(speakerValue).filter(Boolean).slice(0, 3) : [],
+      speaker_count: Math.floor(finiteMs(session.speaker_count))
     };
   }
   function readLibrary(library) {
@@ -1790,6 +1794,41 @@
     return { day: sessionDay.format(date), time: sessionTime.format(date) };
   }
   function countCaptions(n) { return '자막 ' + n.toLocaleString('ko-KR') + '개'; }
+  const monthDay = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric' });
+  const weekday = new Intl.DateTimeFormat('ko-KR', { weekday: 'long' });
+  const startOfDay = date => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  // 오늘 / 어제 / 12월 17일 with the weekday beside it. Another year keeps the year.
+  function dayHeading(session, now) {
+    const date = new Date(session.created_at_ms);
+    if (!session.created_at_ms || !Number.isFinite(date.getTime())) return { key: 'unknown', name: '날짜 미상', date: '' };
+    const days = Math.round((startOfDay(now) - startOfDay(date)) / 864e5);
+    const full = monthDay.format(date) + ' ' + weekday.format(date);
+    if (days === 0) return { key: 'today', name: '오늘', date: full };
+    if (days === 1) return { key: 'yesterday', name: '어제', date: full };
+    const name = date.getFullYear() === now.getFullYear() ? monthDay.format(date) : sessionDay.format(date);
+    return { key: sessionDay.format(date), name, date: weekday.format(date) };
+  }
+  // The title session_store.rs writes when none was typed. A title typed by hand in
+  // the same shape is compared, not matched by pattern, so it stays as written.
+  const pad2 = n => String(n).padStart(2, '0');
+  function isDefaultTitle(session) {
+    const date = new Date(session.created_at_ms);
+    if (!session.created_at_ms || !Number.isFinite(date.getTime())) return false;
+    return session.title === `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())} 번역`;
+  }
+  // 48초 · 42분 · 1시간 28분: whole minutes are enough in a list.
+  function lengthLabel(ms) {
+    const total = Math.floor(ms / 1000), hours = Math.floor(total / 3600), minutes = Math.floor(total / 60) % 60;
+    if (total < 60) return total + '초';
+    return hours ? hours + '시간' + (minutes ? ' ' + minutes + '분' : '') : minutes + '분';
+  }
+  // At most four figures: 132 KB · 7.0 MB · 12.4 MB · 240 MB · 1.25 GB.
+  function sizeLabel(bytes) {
+    if (bytes >= 999.5e6) return (bytes / 1e9).toFixed(2) + ' GB';
+    if (bytes >= 99.95e6) return Math.round(bytes / 1e6) + ' MB';
+    if (bytes >= 999.5e3) return (bytes / 1e6).toFixed(1) + ' MB';
+    return Math.max(1, Math.round(bytes / 1e3)) + ' KB';
+  }
   function showLibraryMessage(message) {
     setText(dom.libraryMessage, message);
     dom.libraryMessage.hidden = !message;
@@ -1797,7 +1836,9 @@
   function renderLibraryRows() {
     const { sessions, busy } = state.library;
     const query = dom.librarySearch.value.trim().normalize().toLocaleLowerCase('ko-KR');
-    const key = JSON.stringify([sessions, query]);
+    const now = new Date();
+    // The day in the key relabels 오늘 and 어제 after midnight.
+    const key = JSON.stringify([sessions, query, startOfDay(now)]);
     const populated = sessions.length > 0;
     dom.libraryBrowser.hidden = !populated;
     dom.libraryEmpty.hidden = populated;
@@ -1809,37 +1850,78 @@
       const focused = trashFocus || document.activeElement?.dataset.sessionId;
       const fragment = document.createDocumentFragment();
       const days = new Map();
+      const icons = $('library-icons').content;
+      const libraryIcon = name => icons.querySelector(`[data-icon="${name}"]`);
+      const trashIcon = icons.lastElementChild;
       libraryRows.clear();
       for (const session of sessions) {
-        if (query && !session.title.normalize().toLocaleLowerCase('ko-KR').includes(query)) continue;
-        const { day, time } = dateLabels(session);
-        let list = days.get(day);
+        const { time } = dateLabels(session);
+        // A default title repeats the day heading, so the row shows its start time instead.
+        const untitled = isDefaultTitle(session);
+        const label = untitled ? time + ' 번역' : session.title;
+        const matches = text => text.normalize().toLocaleLowerCase('ko-KR').includes(query);
+        if (query && !matches(session.title) && !matches(label)) continue;
+        const day = dayHeading(session, now);
+        let list = days.get(day.key);
         if (!list) {
           const section = document.createElement('section'); section.className = 'library-day';
-          const heading = document.createElement('h3'); heading.textContent = day;
-          list = document.createElement('ul'); list.setAttribute('aria-label', day);
-          section.append(heading, list); fragment.append(section); days.set(day, list);
+          const heading = document.createElement('h3');
+          const name = document.createElement('span'); name.className = 'day-name'; name.textContent = day.name;
+          const date = document.createElement('span'); date.className = 'day-date'; date.textContent = day.date;
+          heading.append(name, date);
+          list = document.createElement('ul'); list.setAttribute('aria-label', [day.name, day.date].filter(Boolean).join(' '));
+          section.append(heading, list); fragment.append(section); days.set(day.key, list);
         }
+        const audio = session.audio_bytes > 0;
         const item = document.createElement('li');
         const button = document.createElement('button'); button.className = 'library-row'; button.type = 'button';
         button.dataset.sessionId = session.id; button.title = session.title;
+        button.toggleAttribute('data-audio', audio);
         const copy = document.createElement('span');
-        const title = document.createElement('strong'); title.textContent = session.title;
-        const meta = document.createElement('small'); meta.textContent = [time, countCaptions(session.caption_count), session.audio_bytes && '녹음 ' + size(session.audio_bytes)].filter(Boolean).join(' · ');
-        const duration = document.createElement('span'); duration.className = 'library-row-length'; duration.textContent = formatTime(session.elapsed_ms);
+        const title = document.createElement('strong'); title.textContent = label;
+        const meta = document.createElement('small');
+        if (session.speakers.length) {
+          // The speakers heard most, as in the captions, overlapping like a group.
+          const faces = document.createElement('span'); faces.className = 'library-speakers'; faces.setAttribute('aria-hidden', 'true');
+          for (const speaker of session.speakers) {
+            const face = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); face.setAttribute('viewBox', '0 0 24 24');
+            const use = document.createElementNS('http://www.w3.org/2000/svg', 'use'); use.setAttribute('width', '24'); use.setAttribute('height', '24');
+            if (speakerAvatars[speaker.avatar]) use.setAttribute('href', speakerAvatars[speaker.avatar]);
+            face.append(use); faces.append(face);
+          }
+          meta.append(faces);
+        }
+        // A narrow window drops the caption count first, so the recording stays in view.
+        const facts = [
+          [!untitled && time, 'time'],
+          [session.speaker_count > 0 && '화자 ' + session.speaker_count.toLocaleString('ko-KR') + '명', 'span'],
+          [session.caption_count > 0 ? countCaptions(session.caption_count) : '자막 없음', 'span', 'meta-captions'],
+          [audio && '녹음 ' + sizeLabel(session.audio_bytes), 'span']
+        ].filter(([value]) => value);
+        facts.forEach(([value, tag, name], index) => {
+          const fact = document.createElement(tag);
+          if (name) fact.className = name;
+          fact.textContent = (index ? ' · ' : '') + value;
+          meta.append(fact);
+        });
+        const duration = document.createElement('span'); duration.className = 'library-row-length'; duration.textContent = lengthLabel(session.elapsed_ms);
         duration.setAttribute('aria-label', '번역 시간 ' + duration.textContent);
-        const icons = $('library-icons').content;
         const icon = document.createElement('span'); icon.className = 'library-row-icon';
-        icon.append(icons.firstElementChild.cloneNode(true));
+        // Shape says which inputs were heard; the accent says the recording was kept.
+        const sources = session.sources.join('+');
+        const inputs = { system: '시스템 소리', microphone: '마이크', 'system+microphone': '시스템 소리와 마이크' }[sources];
+        icon.append(libraryIcon(inputs ? sources : audio ? 'audio' : 'captions').cloneNode(true));
+        if (inputs) { icon.setAttribute('role', 'img'); icon.setAttribute('aria-label', inputs); icon.title = inputs; }
         const trash = document.createElement('button'); trash.className = 'session-trash-button library-trash'; trash.type = 'button';
         trash.dataset.trashSessionId = session.id; trash.title = '휴지통으로 이동';
-        trash.append(icons.lastElementChild.cloneNode(true));
+        trash.append(trashIcon.cloneNode(true));
         trash.setAttribute('aria-label', session.title + ' 삭제');
         copy.append(title, meta); button.append(icon, copy, duration); item.append(button, trash); list.append(item);
         libraryRows.set(session.id, button);
       }
       dom.libraryList.replaceChildren(fragment);
       dom.noResults.hidden = !populated || libraryRows.size > 0;
+      setText($('library-query'), query ? '‘' + dom.librarySearch.value.trim() + '’' : '');
       if (focused) {
         const row = libraryRows.get(focused);
         const target = (trashFocus ? row?.nextElementSibling : row) || (populated ? dom.librarySearch : dom.firstSession);
@@ -2597,7 +2679,10 @@
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopWelcome();
-    else updateTimer();
+    else {
+      updateTimer();
+      if (currentView() === 'library') renderLibraryRows();
+    }
   });
   window.addEventListener('resize', () => { if (followLatest) scheduleBottom(true); });
   render();

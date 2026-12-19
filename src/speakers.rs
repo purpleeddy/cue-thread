@@ -45,7 +45,7 @@ fn minimum_for_policy(short_turns: bool) -> i64 {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 pub struct Profile {
     pub id: String,
     pub name: String,

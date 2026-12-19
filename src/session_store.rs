@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Event,
     captions::{ArchivedCaption, CaptionStatus, HISTORY_PAGE, HISTORY_STEP, HistoryAction},
+    live::InputSource,
     platform,
+    speakers::Profile,
 };
 
 const SCHEMA: u32 = 1;
@@ -36,6 +38,73 @@ pub(crate) struct SessionMeta {
     pub caption_count: usize,
     #[serde(default)]
     pub audio_bytes: u64,
+    /// Inputs that produced captions, in `InputSource::ALL` order. Records saved
+    /// before this field existed get it from their captions when listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<InputSource>,
+    /// The speakers heard most, at most `FACES`, for the library row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speakers: Vec<Profile>,
+    #[serde(default)]
+    pub speaker_count: usize,
+}
+
+const FACES: usize = 3;
+
+/// Which inputs were heard and who spoke most, from the captions in their order.
+fn summarize<'a>(
+    captions: impl Iterator<Item = (InputSource, Option<&'a Profile>)>,
+) -> (Vec<InputSource>, Vec<Profile>, usize) {
+    let mut heard = [false; 2];
+    // Each speaker keeps its first position, its caption count and its latest profile.
+    let mut speakers = Vec::<(usize, Profile)>::new();
+    for (source, speaker) in captions {
+        heard[source.index()] = true;
+        let Some(speaker) = speaker else { continue };
+        match speakers
+            .iter_mut()
+            .find(|(_, known)| known.id == speaker.id)
+        {
+            Some((count, known)) => {
+                *count += 1;
+                *known = speaker.clone();
+            }
+            None => speakers.push((1, speaker.clone())),
+        }
+    }
+    let sources = InputSource::ALL
+        .into_iter()
+        .filter(|source| heard[source.index()])
+        .collect();
+    let count = speakers.len();
+    // A stable sort keeps first appearance as the tie break.
+    speakers.sort_by(|(a, _), (b, _)| b.cmp(a));
+    let faces = speakers
+        .into_iter()
+        .take(FACES)
+        .map(|(_, profile)| profile)
+        .collect();
+    (sources, faces, count)
+}
+
+fn summarize_file(path: &Path) -> io::Result<(Vec<InputSource>, Vec<Profile>, usize)> {
+    #[derive(Deserialize)]
+    struct Line {
+        source: InputSource,
+        speaker: Option<Profile>,
+    }
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let lines = BufReader::new(File::open(path)?)
+        .lines()
+        .map(|line| Ok(serde_json::from_str::<Line>(&line?)?))
+        .collect::<io::Result<Vec<Line>>>()?;
+    Ok(summarize(
+        lines
+            .iter()
+            .map(|line| (line.source, line.speaker.as_ref())),
+    ))
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -440,7 +509,16 @@ fn read_index(root: &Path) -> Result<Vec<(SessionMeta, PathBuf)>, String> {
     for year in dirs(root, |name| digits(name, 4)) {
         for month in dirs(&year, |name| digits(name, 2)) {
             for folder in dirs(&month, |name| !name.starts_with('.')) {
-                if let Ok(meta) = read_meta(&folder.join(META)) {
+                if let Ok(mut meta) = read_meta(&folder.join(META)) {
+                    if meta.sources.is_empty() && meta.caption_count > 0 {
+                        // Older records only list; their files stay as they were written.
+                        if let Ok((sources, speakers, count)) =
+                            summarize_file(&folder.join(CAPTIONS))
+                        {
+                            (meta.sources, meta.speakers, meta.speaker_count) =
+                                (sources, speakers, count);
+                        }
+                    }
                     records.push((meta, folder));
                 }
             }
@@ -519,6 +597,11 @@ fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
         .include_audio
         .then(|| draft_path(root, &save.id).map(|p| p.join(AUDIO)))
         .transpose()?;
+    let (sources, speakers, speaker_count) = summarize(
+        save.captions
+            .iter()
+            .map(|caption| (caption.source, caption.speaker.as_ref())),
+    );
     let meta = SessionMeta {
         audio_bytes: source
             .as_deref()
@@ -535,6 +618,9 @@ fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
         created_at_ms: save.created_at_ms,
         elapsed_ms: save.elapsed_ms,
         caption_count: save.captions.len(),
+        sources,
+        speakers,
+        speaker_count,
     };
     // Keep interrupted audio copies inside the draft so discarding it removes them all.
     let staging_parent = match &source {

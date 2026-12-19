@@ -1383,8 +1383,8 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 
 .welcome-icon {
-  width: clamp(56px, 10vh, 80px);
-  margin-bottom: var(--space-4);
+  width: 64px;
+  margin-bottom: var(--space-5);
 }
 
 .welcome-wave {
@@ -1394,17 +1394,18 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   background: radial-gradient(ellipse 48% 41% at 50% 56%, color-mix(in srgb, var(--wave-violet) 15%, transparent), transparent);
 }
 .wave-glow { opacity: var(--wave-glow); filter: blur(2.4px); }
+/* The page title is already the big heading, so the empty state stays one step down. */
 .library-empty h2 {
-  font-size: var(--text-display);
+  font-size: var(--text-title);
   font-weight: 650;
   line-height: 1.25;
-  letter-spacing: -.03em;
+  letter-spacing: -.02em;
 }
 
 .library-empty p {
-  margin: var(--space-2) 0 var(--space-6);
+  margin: 6px 0 var(--space-5);
   color: var(--text-secondary);
-  font-size: 15px;
+  font-size: var(--text-body);
   line-height: 1.6;
   word-break: keep-all;
 }
@@ -1477,12 +1478,14 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 .library-search input::placeholder,
 .review-fields input::placeholder { color: var(--text-tertiary); }
 
-/* An index, not a stack of cards: a dated rule, then plain rows. */
+/* An index, not a stack of cards: a dated rule, then rows anchored by a
+   tile that says whether the recording was kept. */
+.library-day { --row-length: 78px; }
 .library-day h3 {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
-  margin: var(--space-6) 0 2px;
+  gap: var(--space-2);
+  margin: 26px 0 var(--space-1);
   color: var(--text-tertiary);
   font-size: var(--text-caption);
   font-weight: var(--weight-semibold);
@@ -1490,6 +1493,9 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   letter-spacing: .01em;
   white-space: nowrap;
 }
+/* A relative day name in ink, the date beside it. */
+.day-name { color: var(--text-primary); font-size: var(--text-small); letter-spacing: -.01em; }
+.day-date { font-weight: var(--weight-medium); }
 .library-day h3::after {
   content: '';
   flex: 1;
@@ -1504,24 +1510,24 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 
 .library-day li { position: relative; }
+/* Rules start at the text, so the tiles read as one column. */
 .library-day li + li::before {
   content: '';
   position: absolute;
-  inset: 0 0 auto;
+  inset: 0 0 auto 48px;
   height: 1px;
   background: color-mix(in srgb, var(--border-subtle) 60%, transparent);
 }
 /* The row reaches 8px past the text on both sides, so its hover wash
    lines up with nothing and its text lines up with the page. */
 .library-row {
-  --row-length: 60px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--row-length);
+  grid-template-columns: 36px minmax(0, 1fr) var(--row-length);
   align-items: center;
   column-gap: var(--space-3);
   width: calc(100% + 16px);
   margin: 0 -8px;
-  padding: var(--space-3) var(--space-2);
+  padding: 10px var(--space-2);
   border-radius: var(--radius-control);
   color: var(--text-primary);
   background: transparent;
@@ -1531,8 +1537,23 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 
 .library-row:enabled:hover,
 .library-day li:has(.library-trash:hover) .library-row { background: var(--surface-hover); }
-/* The session icon is kept for its click target only. */
-.library-row-icon { display: none; }
+.library-row:enabled:active { background: var(--surface-pressed); }
+/* A row that cannot be opened steps back; its text stays readable. */
+.library-row:disabled { opacity: .5; }
+.library-trash:disabled { visibility: hidden; }
+/* Sound or captions only: the tile is the row's anchor. */
+.library-row-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  color: var(--text-tertiary);
+  background: var(--surface-panel);
+  transition: border-color var(--duration-fast);
+}
+.library-row[data-audio] .library-row-icon { color: var(--accent); }
 .library-row:focus-visible { outline-offset: -2px; }
 /* Leave room for the delete action, which sits before the length. */
 .library-row > span:not([class]) { min-width: 0; padding-right: 36px; }
@@ -1568,7 +1589,19 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.library-row-length { font-variant-numeric: tabular-nums; text-align: right; }
+.library-row small time { color: var(--text-secondary); }
+/* Up to three speaker faces lead the meta line, overlapping like a group. */
+.library-speakers { display: inline-flex; vertical-align: -4px; margin-right: 6px; }
+.library-speakers svg {
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1.5px var(--surface-canvas);
+}
+.library-speakers svg + svg { margin-left: -5px; }
+.library-row:enabled:hover .library-speakers svg { box-shadow: 0 0 0 1.5px var(--surface-hover); }
+.library-row-length { color: var(--text-secondary); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.library-row:enabled:hover .library-row-length { color: var(--text-primary); }
 
 .session-trash-button {
   min-height: 32px;
@@ -1583,7 +1616,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 .library-trash {
   position: absolute;
   top: calc(50% - 16px);
-  right: calc(var(--row-length, 60px) + var(--space-2));
+  right: calc(var(--row-length) + var(--space-2));
   display: grid;
   place-items: center;
   width: 32px;
@@ -1598,9 +1631,22 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   .library-trash { opacity: 0; }
   .library-day li:is(:hover, :focus-within) .library-trash { opacity: 1; }
 }
-.library-no-results { padding: clamp(72px, 18vh, 180px) 0; text-align: center; }
+/* No results: say what was searched and where. */
+.library-no-results { display: grid; justify-items: center; padding: clamp(56px, 13vh, 140px) 0; text-align: center; }
 .library-no-results h3 { font-size: 17px; color: var(--text-primary); letter-spacing: -.4px; }
-#clear-library-search { margin-top: var(--space-2); }
+.no-results-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: var(--space-3);
+  border-radius: 50%;
+  color: var(--text-tertiary);
+  background: var(--surface-track);
+}
+.library-no-results p { margin-top: 2px; color: var(--text-tertiary); font-size: var(--text-small); line-height: 1.6; }
+.library-no-results p b { color: var(--text-secondary); font-weight: var(--weight-medium); }
+#clear-library-search { margin-top: var(--space-3); }
 
 .session-inputs {
   display: grid;
@@ -1736,8 +1782,9 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   .input-toolbar { min-height: 40px; }
   .library-content { padding-top: var(--space-5); }
   .library-search { width: 140px; }
-  .library-day h3 { margin-top: var(--space-5); }
-  .library-row { padding-block: 10px; }
+  .library-day h3 { margin-top: 22px; }
+  #recover-audio { gap: 10px; padding-right: 10px; }
+  .library-row small:has(.library-speakers, time) .meta-captions { display: none; }
 }
 
 @media (max-height: 600px) {
@@ -2473,8 +2520,30 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 #audio-elapsed { color: var(--text-secondary); font-weight: var(--weight-normal); }
 #audio-review { padding-block: var(--space-1); }
-#recover-audio { padding-bottom: var(--space-4); }
-#recover-audio strong { margin-right: auto; color: var(--text-primary); }
+/* An unsaved recording is one calm card under the heading. */
+#recover-audio {
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding: 10px var(--space-3) 10px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-panel);
+}
+.recover-mark {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-control);
+  color: var(--status-warning);
+  background: var(--status-warning-soft);
+}
+.recover-copy { flex: 1; min-width: 0; display: grid; }
+#recover-audio strong { color: var(--text-primary); font-size: var(--text-body); font-weight: var(--weight-semibold); line-height: 20px; letter-spacing: -.01em; }
+.recover-copy small { color: var(--text-tertiary); font-size: var(--text-caption); line-height: 18px; }
+#recover-audio .session-trash-button { padding: 0 10px; font-weight: var(--weight-medium); }
+#recover-audio .library-secondary { margin-left: -2px; }
 #audio-player {
   flex: none;
   padding: 7px max(var(--gutter), calc((100% - var(--content-width)) / 2));

@@ -22,6 +22,14 @@ let mock = """
     id:'session-'+i, title, created_at_ms:new Date(2026,11,11-Math.floor(i/2),i%2?10:16,25).getTime(),
     elapsed_ms:i ? 566000*i+42000 : 39000, caption_count:i ? 98*i : 5
   }));
+  // One session kept its recording and one still has the title the app wrote itself.
+  sessions[1].audio_bytes = 6130000;
+  sessions[6].title = '2026-12-08 16:25 번역';
+  // Inputs heard and the speakers heard most, as the library derives them from captions.
+  const face = (avatar, i) => ({id:'p'+avatar, name:'화자 '+(i+1), avatar, color:i});
+  Object.assign(sessions[0], {sources:['system']});
+  Object.assign(sessions[1], {sources:['system','microphone'], speakers:[3,7,1].map(face), speaker_count:5});
+  Object.assign(sessions[2], {sources:['microphone'], speakers:[4].map(face), speaker_count:1});
   window.captions = [
     ['Can everyone see my screen?', '제 화면이 다들 보이시나요?'],
     ['Yes, we can see it.', '네, 잘 보여요.'],
@@ -382,6 +390,28 @@ final class FlowTest: NSObject, WKNavigationDelegate {
                 if (innerWidth!==\(width) || innerHeight!==\(height) || document.documentElement.dataset.theme!=='\(theme)') return 'viewport or theme';
                 if (sent.some(m=>!['ready','set_theme'].includes(m.type))) return JSON.stringify(sent);
                 if ('\(screen)'==='search' && document.querySelectorAll('.library-row').length!==2) return 'filtered count';
+                if ('\(screen)'==='home') {
+                  const rows=[...document.querySelectorAll('.library-row')], last=rows.at(-1);
+                  if (last.querySelector('strong').textContent!=='오후 4:25 번역' || last.title!==sessions[6].title ||
+                      last.querySelector('small').textContent!=='자막 588개' || rows[0].hasAttribute('data-audio') ||
+                      !rows[1].hasAttribute('data-audio') || !rows[1].querySelector('small').textContent.endsWith('녹음 6.1 MB') ||
+                      rows[0].querySelector('.library-row-length').textContent!=='39초') return 'library rows';
+                  const tile=row=>row.querySelector('.library-row-icon');
+                  if (tile(rows[0]).firstElementChild.dataset.icon!=='system' || tile(rows[0]).getAttribute('aria-label')!=='시스템 소리' ||
+                      tile(rows[1]).firstElementChild.dataset.icon!=='system+microphone' ||
+                      tile(rows[2]).firstElementChild.dataset.icon!=='microphone' ||
+                      tile(last).firstElementChild.dataset.icon!=='captions' || tile(last).hasAttribute('aria-label') ||
+                      rows[1].querySelectorAll('.library-speakers svg use[href^="#cue-speaker-"]').length!==3 ||
+                      !rows[1].querySelector('small').textContent.includes('화자 5명') ||
+                      rows[0].querySelector('.library-speakers')) return 'library inputs and speakers';
+                  const captionsShown=row=>row.querySelector('.meta-captions').offsetWidth>0;
+                  if (captionsShown(rows[1])!==(innerWidth>600) || !captionsShown(last)) return 'narrow meta';
+                  const search=value=>{ el('library-search').value=value; el('library-search').dispatchEvent(new Event('input'));
+                    return [...document.querySelectorAll('.library-row')].map(row=>row.dataset.sessionId).join(); };
+                  const found=[search('2026-12-08'), search('오후 4:25')];
+                  search('');
+                  if (found.some(ids=>ids!==sessions[6].id)) return 'default title search';
+                }
                 if (['idle','live'].includes('\(screen)') && innerWidth===720 &&
                     [...document.querySelectorAll('.input-name')].some(label=>!label.offsetWidth))
                   return 'missing input labels';

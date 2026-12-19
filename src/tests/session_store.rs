@@ -64,6 +64,76 @@ fn archive_keeps_both_languages_and_reopens_older_captions() {
 }
 
 #[test]
+fn library_rows_know_the_inputs_heard_and_the_speakers_heard_most() {
+    use crate::speakers::Profile;
+
+    let draft = Draft::start();
+    let parent = TestDirectory(std::env::temp_dir().join(format!("cue-faces-{}", draft.id)));
+    let speaker = |id: &str, name: &str| Profile {
+        id: id.into(),
+        name: name.into(),
+        avatar: id.len() as u8,
+        color: 1,
+    };
+    // A speaks most, C and D tie and keep their order, B once, then a caption without a speaker.
+    let voices = [
+        ("a", "A"),
+        ("c", "C"),
+        ("a", "A"),
+        ("d", "D"),
+        ("b", "B"),
+        ("c", "C"),
+    ]
+    .into_iter()
+    .chain([("d", "D"), ("a", "다시 이름 붙인 A")]);
+    let mut captions = voices
+        .enumerate()
+        .map(|(index, (id, name))| ArchivedCaption {
+            source: InputSource::Microphone,
+            speaker: Some(speaker(id, name)),
+            ..saved_caption(index as i64)
+        })
+        .collect::<Vec<_>>();
+    captions.push(saved_caption(8));
+    let save = Save {
+        id: draft.id.clone(),
+        title: String::new(),
+        created_at_ms: draft.created_at_ms,
+        elapsed_ms: 9_000,
+        include_audio: false,
+        captions,
+    };
+    let (meta, path) = save_record(&parent.0, save).unwrap();
+    fn faces(meta: &SessionMeta) -> (Vec<InputSource>, Vec<String>, usize) {
+        let ids = meta.speakers.iter().map(|face| face.id.clone()).collect();
+        (meta.sources.clone(), ids, meta.speaker_count)
+    }
+    let expected = (
+        vec![InputSource::System, InputSource::Microphone],
+        vec!["a".to_string(), "c".into(), "d".into()],
+        4,
+    );
+    assert_eq!(faces(&meta), expected);
+    assert_eq!(meta.speakers[0].name, "다시 이름 붙인 A");
+    assert_eq!(faces(&read_index(&parent.0).unwrap()[0].0), expected);
+
+    // A record written before the summary existed lists the same, and its file is left alone.
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join(META)).unwrap()).unwrap();
+    for key in ["sources", "speakers", "speaker_count"] {
+        legacy.as_object_mut().unwrap().remove(key);
+    }
+    fs::remove_file(path.join(META)).unwrap();
+    write_file(&path.join(META), |out| {
+        Ok(serde_json::to_writer(out, &legacy)?)
+    })
+    .unwrap();
+    let before = fs::read(path.join(META)).unwrap();
+    assert_eq!(faces(&read_index(&parent.0).unwrap()[0].0), expected);
+    assert_eq!(fs::read(path.join(META)).unwrap(), before);
+}
+
+#[test]
 fn saved_history_and_markdown_pair_korean_only_with_the_corrected_english() {
     use std::time::{Duration, Instant};
 
@@ -282,6 +352,8 @@ fn audio_only_archive_survives_retry_and_moves_as_a_unit() {
     assert!(read_index(root).unwrap().is_empty());
     fs::write(audio.join(TIMELINE), b"{}").unwrap();
     let (meta, path) = save_record(root, save()).unwrap();
+    // Without captions nothing says which inputs were heard or who spoke.
+    assert!(meta.sources.is_empty() && meta.speakers.is_empty() && meta.speaker_count == 0);
     let mut opened = read_record(meta, &path).unwrap();
     opened.seek(500);
     assert!(opened.page().0.is_empty());
