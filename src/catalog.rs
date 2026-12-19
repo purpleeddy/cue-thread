@@ -68,6 +68,11 @@ pub(crate) fn catalog() -> Result<&'static Value, String> {
     CURRENT.as_ref().map_err(Clone::clone)
 }
 
+#[cfg(test)]
+pub(crate) fn test_catalog(cpu_only: bool) -> Value {
+    resolve(BASE, cpu_only.then_some(PORTABLE)).unwrap()
+}
+
 pub(crate) fn ids() -> impl DoubleEndedIterator<Item = &'static str> {
     CURRENT
         .as_ref()
@@ -89,23 +94,48 @@ pub(crate) const PRESETS: [&str; 6] = [
 ];
 
 pub(crate) fn component_bytes(key: &str) -> Option<u64> {
-    catalog().ok()?["components"][key]["files"]
+    file_bytes(&catalog().ok()?["components"][key])
+}
+
+fn file_bytes(component: &Value) -> Option<u64> {
+    component["files"]
         .as_array()?
         .iter()
         .try_fold(0u64, |sum, f| sum.checked_add(f["size"].as_u64()?))
 }
 
-pub(crate) fn footprint(id: &str) -> Option<u64> {
-    let p = catalog().ok()?["profiles"]
+// The CPU encoder expands to FP32, but the decoder retains BF16 projections
+// and shares its embedding with the output head. Short ASR-only runs on an
+// ARM64 Mac peaked within 200 MiB of the pinned sizes for both checkpoints.
+// Allow 1 GiB for expansion, longer turns and temporary buffers provisionally.
+// Download and disk accounting use file sizes alone.
+pub(crate) fn runtime_bytes(data: &Value, id: &str) -> Option<u64> {
+    let p = data["profiles"]
         .as_array()?
         .iter()
         .find(|p| p["id"] == id)?;
-    component_bytes(p["qwen"].as_str()?)?.checked_add(component_bytes(p["hy"].as_str()?)?)
+    let asr = p["qwen"].as_str()?;
+    let components = &data["components"];
+    let reserve = match asr {
+        "qwen06cpu" | "qwen17cpu" => 1 << 30,
+        _ => 0,
+    };
+    file_bytes(&components[asr])?
+        .checked_add(reserve)?
+        .checked_add(file_bytes(&components[p["hy"].as_str()?])?)
+}
+
+pub(crate) fn footprint(id: &str) -> Option<u64> {
+    runtime_bytes(catalog().ok()?, id)
+}
+
+pub(crate) fn is_removal_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub(crate) fn allows(action: &str, id: &str) -> bool {
     match action {
-        "clear" => id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "clear" => is_removal_token(id),
         "activate" | "benchmark" | "download" | "remove_current" => is_profile(id),
         "install" | "resume" | "pause" | "cancel" | "remove" | "verify" => {
             id == "speaker" || is_profile(id)
@@ -122,6 +152,33 @@ pub(crate) fn is_profile(id: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_portable_qwen_reserves_extra_ram_above_the_pinned_file_sizes() {
+        for portable in [false, true] {
+            let data = test_catalog(portable);
+            for p in data["profiles"].as_array().unwrap() {
+                let id = p["id"].as_str().unwrap();
+                let bytes = |kind: &str| {
+                    data["components"][p[kind].as_str().unwrap()]["files"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|file| file["size"].as_u64().unwrap())
+                        .sum::<u64>()
+                };
+                let extra = match p["qwen"].as_str().unwrap() {
+                    "qwen06cpu" | "qwen17cpu" => 1 << 30,
+                    _ => 0,
+                };
+                assert_eq!(
+                    runtime_bytes(&data, id),
+                    Some(bytes("qwen") + extra + bytes("hy")),
+                    "{id}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn portable_replaces_only_recognizers_in_catalog_order() {

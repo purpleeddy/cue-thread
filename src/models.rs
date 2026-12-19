@@ -2,8 +2,11 @@
 //! Requests use owned local workers; transcript/audio never enters a shell,
 //! model service URL, log file, or cloud API.
 
+mod hy;
+pub(crate) use hy::{literal_product, quoted};
+
 use crate::runtime_process::Process;
-use crate::runtime_process::{line_channel, local_command, resources, runtime_python};
+use crate::runtime_process::{line_channel, local_command, resources};
 use crate::translation::TranslationPass;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -25,19 +28,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-#[cfg(not(windows))]
-const WORKER: &str = include_str!("../support/model_worker.py");
-const HY_REV: &str = "02969629feae5b30a9c084179517a5de188f8862";
-const QWEN_REV: &str = "a8379a2e2f9e313c9292cdf1af4055ab56d50d55";
-const LLAMA_REV: &str = "1579b02545274244eb159d204218d8dfab37baf0";
-const HY_FILE: &str = "Hy-MT3-1.8B-Q8_0.gguf";
-const HY_SHA: &str = "03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8";
-const QWEN_SHA: &str = "bf304b009cc7eca79283056f787b44c952d24ac22cec787b39732bba3c23c13c";
-const HY_BYTES: u64 = 1_908_528_448;
-const QWEN_BYTES: u64 = 2_467_859_030;
 const LOAD_TIMEOUT: Duration =
     Duration::from_secs(if cfg!(target_os = "macos") { 90 } else { 180 });
-const TRANSLATE_TIMEOUT: Duration = Duration::from_secs(25);
 const ASR_TIMEOUT: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 40 } else { 120 });
 
 /// Current full utterance, not a delta. Empty text before a 500ms decode is
@@ -46,9 +38,11 @@ const ASR_TIMEOUT: Duration = Duration::from_secs(if cfg!(target_os = "macos") {
 pub struct StreamTranscript {
     pub text: String,
     pub is_final: bool,
+    /// A guard explicitly ruled out this draft. Ordinary empty flushes keep it.
+    pub rejected: bool,
     pub decoded_chunks: u64,
     pub pending_samples: usize,
-    /// SDK rollback heuristic; a later hypothesis may still revise this part.
+    /// Token rollback heuristic; a later hypothesis may still revise this part.
     #[allow(dead_code)]
     pub stable_text: String,
 }
@@ -63,7 +57,7 @@ pub struct Models {
     root: Result<PathBuf, String>,
     capabilities: Arc<Mutex<CapabilityCache>>,
     candidate: Option<Installation>,
-    hy: Option<Worker>,
+    hy: Option<hy::Server>,
     qwen: Option<Worker>,
     next_request: u64,
     cancellation: Option<Cancellation>,
@@ -204,6 +198,9 @@ impl Models {
             .is_none_or(|old| old.expected != expected)
         {
             self.refresh_root();
+            if let Some(server) = self.hy.as_mut() {
+                server.clear_replies();
+            }
         }
         self.cancellation = Some(Cancellation {
             generation,
@@ -212,12 +209,8 @@ impl Models {
     }
 
     pub(crate) fn asr_name(&self) -> &'static str {
-        let selected = self.probed_installation().and_then(|(i, _)| i.paths);
-        match self
-            .eval_qwen_path
-            .as_ref()
-            .or_else(|| selected.as_ref().map(|paths| &paths.0))
-        {
+        let selected = self.probed_installation().map(|(i, _)| i.recognizer);
+        match self.eval_qwen_path.as_ref().or(selected.as_ref()) {
             Some(dir) if dir.join("model.bin").is_file() => "Whisper",
             Some(_) => "Qwen3-ASR",
             None => "ASR",
@@ -247,7 +240,7 @@ impl Models {
             .candidate
             .clone()
             .or_else(|| Installation::read(root))?;
-        let mut command = installation.command("probe", false);
+        let mut command = installation.command("probe", false).ok()?;
         let output = capture(
             &mut command,
             Duration::from_secs(if cfg!(target_os = "macos") { 10 } else { 60 }),
@@ -306,13 +299,36 @@ impl Models {
             .rev()
             .map(|s| s.chars().take(1000).collect())
             .collect();
-        let mut request = json!({"text": english, "context": context, "review": pass == TranslationPass::Review,
-            "terminology": terminology,
-            "fidelity": self.translation_experiment == crate::experiments::TranslationMode::SemanticFidelity});
-        if pass == TranslationPass::Script {
-            request["script_review"] = Value::Bool(true);
+        let cancellation = self.cancellation.as_ref();
+        check_cancellation(cancellation)?;
+        if self.hy.is_none() {
+            let (install, _) = self
+                .probed_installation()
+                .filter(|(_, ready)| ready.0)
+                .ok_or("번역 모델과 실행 환경을 확인하세요.")?;
+            let weights = self.eval_hy_path.as_ref().unwrap_or(&install.translator);
+            self.hy = Some(hy::Server::start(&install.server, weights, cancellation)?);
         }
-        self.request("hy", request, TRANSLATE_TIMEOUT)
+        let request = hy::Request {
+            text: english.to_owned(),
+            context,
+            terminology: terminology.to_vec(),
+            review: pass == TranslationPass::Review,
+            script_review: pass == TranslationPass::Script,
+            fidelity: self.translation_experiment
+                == crate::experiments::TranslationMode::SemanticFidelity,
+        };
+        let result = self
+            .hy
+            .as_mut()
+            .expect("translation server initialized")
+            .translate(&request, cancellation);
+        if result.is_err() || self.hy.as_ref().is_some_and(hy::Server::failed) {
+            // This also releases a failed optional correction, even if its
+            // original translation could be kept. The next request must not inherit an interrupted completion.
+            self.hy.take();
+        }
+        result
     }
 
     #[allow(dead_code)] // Retained for optional raw-audio second-pass recognition.
@@ -324,11 +340,11 @@ impl Models {
         for sample in mono16k {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
-        self.request(
-            "qwen",
-            json!({"pcm_s16le": STANDARD.encode(bytes)}),
+        let reply = self.asr_rpc(
+            json!({"op":"recognize","pcm_s16le": STANDARD.encode(bytes)}),
             ASR_TIMEOUT,
-        )
+        )?;
+        response_text(&reply, false)
     }
 
     #[allow(dead_code)] // Convenience API when only the system lane is used.
@@ -367,7 +383,7 @@ impl Models {
                 }
             }
         }
-        let result = self.rpc("qwen", request, ASR_TIMEOUT)?;
+        let result = self.asr_rpc(request, ASR_TIMEOUT)?;
         if result["started"] != true {
             return Err("음성 인식 준비를 확인하지 못했습니다.".into());
         }
@@ -376,8 +392,7 @@ impl Models {
 
     pub fn stream_discard_for(&mut self, channel: u32) -> Result<(), String> {
         if self.qwen.is_some() {
-            self.rpc(
-                "qwen",
+            self.asr_rpc(
                 json!({"op":"stream_discard", "channel":channel}),
                 Duration::from_secs(2),
             )?;
@@ -408,8 +423,7 @@ impl Models {
         for sample in pcm {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
-        let result = self.rpc(
-            "qwen",
+        let result = self.asr_rpc(
             json!({"op":"stream_append", "channel":channel,
             "pcm_s16le":STANDARD.encode(bytes), "finish":finish, "behind":behind}),
             ASR_TIMEOUT,
@@ -417,47 +431,23 @@ impl Models {
         parse_stream_result(&result, finish)
     }
 
-    fn request(&mut self, mode: &str, request: Value, timeout: Duration) -> Result<String, String> {
-        let result = self.rpc(mode, request, timeout)?;
-        response_text(&result, false)
-    }
-
-    fn rpc(&mut self, mode: &str, mut request: Value, timeout: Duration) -> Result<Value, String> {
+    fn asr_rpc(&mut self, mut request: Value, timeout: Duration) -> Result<Value, String> {
         let cancellation = self.cancellation.clone();
         check_cancellation(cancellation.as_ref())?;
-        let worker_ready = if mode == "hy" {
-            self.hy.is_some()
-        } else {
-            self.qwen.is_some()
-        };
-        if !worker_ready {
-            // Use the exact release that passed this process's installation probe.
-            let probed = self.probed_installation();
-            check_cancellation(cancellation.as_ref())?;
-            let (installation, _) = probed
-                .filter(|(_, ready)| if mode == "hy" { ready.0 } else { ready.1 })
-                .ok_or_else(|| "로컬 모델이 설치되지 않았거나 런타임을 사용할 수 없습니다. 상단의 모델 버튼을 눌러 설치 상태를 확인하세요.".to_string())?;
-            let mut command = installation.command(mode, self.bilingual);
-            let (evaluation_flag, evaluation_model) = if mode == "hy" {
-                ("--eval-hy-model", &self.eval_hy_path)
-            } else {
-                ("--eval-qwen-model", &self.eval_qwen_path)
-            };
-            if let Some(path) = evaluation_model {
-                command.arg(evaluation_flag).arg(path);
+        if self.qwen.is_none() {
+            let (mut install, _) = self
+                .probed_installation()
+                .filter(|(_, ready)| ready.1)
+                .ok_or("음성 인식 모델과 실행 환경을 확인하세요.")?;
+            if let Some(candidate) = &self.eval_qwen_path {
+                install.recognizer = candidate.clone();
             }
-            let worker = Worker::spawn(command, cancellation.as_ref())?;
-            if mode == "hy" {
-                self.hy = Some(worker);
-            } else {
-                self.qwen = Some(worker);
-            }
+            self.qwen = Some(Worker::spawn(
+                install.command("qwen", self.bilingual)?,
+                cancellation.as_ref(),
+            )?);
         }
-        let slot = if mode == "hy" {
-            &mut self.hy
-        } else {
-            &mut self.qwen
-        };
+        let slot = &mut self.qwen;
         self.next_request = self.next_request.wrapping_add(1);
         let id = self.next_request;
         request["id"] = json!(id);
@@ -495,6 +485,29 @@ impl Models {
         models.root = Ok(root.to_path_buf());
         models.candidate = Some(installation);
         Ok(models)
+    }
+
+    /// Only called by the translation worker. A quick pick gets its own
+    /// capability cache, leaving the shared ASR and installer probe unchanged.
+    pub(crate) fn select_translation(&mut self, profile: Option<&str>) -> Result<(), String> {
+        let candidate = if let Some(id) = profile {
+            let root = self.root.as_ref().map_err(Clone::clone)?;
+            let installation = crate::inventory::translation_paths(root, id, || {
+                self.cancellation
+                    .as_ref()
+                    .is_some_and(Cancellation::cancelled)
+            })
+            .and_then(|paths| Installation::candidate(root, &paths))
+            .ok_or("선택한 번역 모델을 사용할 수 없습니다.")?;
+            check_cancellation(self.cancellation.as_ref())?;
+            Some(installation)
+        } else {
+            None
+        };
+        self.hy.take();
+        self.candidate = candidate;
+        self.capabilities = Arc::default();
+        Ok(())
     }
 
     pub(crate) fn probe_inventory(&mut self, paths: &Value) -> (bool, bool) {
@@ -722,9 +735,14 @@ fn parse_stream_result(result: &Value, finish: bool) -> Result<StreamTranscript,
     } else {
         String::new()
     };
+    let rejected = result["rejected"] == true;
+    if rejected && (!finish || !text.is_empty()) {
+        return Err("음성 인식 결과의 기각 상태가 올바르지 않습니다.".into());
+    }
     Ok(StreamTranscript {
         text,
         is_final,
+        rejected,
         decoded_chunks,
         pending_samples: pending_samples as usize,
         stable_text,
@@ -737,8 +755,14 @@ struct Cancellation {
     expected: u64,
 }
 
+impl Cancellation {
+    fn cancelled(&self) -> bool {
+        self.generation.load(Ordering::Acquire) != self.expected
+    }
+}
+
 fn check_cancellation(cancellation: Option<&Cancellation>) -> Result<(), String> {
-    if cancellation.is_some_and(|c| c.generation.load(Ordering::Acquire) != c.expected) {
+    if cancellation.is_some_and(Cancellation::cancelled) {
         return Err("로컬 모델 작업이 취소되었습니다.".into());
     }
     Ok(())
@@ -746,146 +770,33 @@ fn check_cancellation(cancellation: Option<&Cancellation>) -> Result<(), String>
 
 #[derive(Clone)]
 struct Installation {
-    release: PathBuf,
-    python: PathBuf,
-    paths: Option<(PathBuf, PathBuf)>,
+    recognizer: PathBuf,
+    translator: PathBuf,
+    server: PathBuf,
 }
 
 impl Installation {
     fn candidate(root: &Path, paths: &Value) -> Option<Self> {
-        let (qwen, hy) = crate::inventory::candidate_paths(root, paths)?;
-        let mut install = if resources().is_some() {
-            Self {
-                release: root.to_owned(),
-                python: runtime_python(),
-                paths: None,
-            }
-        } else {
-            Self::legacy(root)?
-        };
-        install.paths = Some((qwen, hy));
-        Some(install)
+        let (recognizer, translator) = crate::inventory::candidate_paths(root, paths)?;
+        Some(Self {
+            recognizer,
+            translator,
+            server: crate::runtime_process::server_path()?,
+        })
     }
+
     fn read(root: &Path) -> Option<Self> {
         let paths = crate::inventory::active_paths(root)?;
         Self::candidate(root, &paths)
     }
-    fn legacy(root: &Path) -> Option<Self> {
-        let metadata = fs::metadata(root.join("active.json")).ok()?;
-        if metadata.len() > 32_000 {
-            return None;
-        }
-        let manifest: Value =
-            serde_json::from_slice(&fs::read(root.join("active.json")).ok()?).ok()?;
-        if manifest["schema"] != 1
-            || manifest["hy_revision"] != HY_REV
-            || manifest["qwen_revision"] != QWEN_REV
-            || manifest["llama_commit"] != LLAMA_REV
-            || manifest["hy_sha256"] != HY_SHA
-            || manifest["qwen_sha256"] != QWEN_SHA
-            || manifest["model_bytes"].as_u64()? != HY_BYTES + QWEN_BYTES
-        {
-            return None;
-        }
-        let directory = manifest["directory"].as_str()?;
-        if !directory.starts_with("v1-")
-            || directory.len() != 35
-            || !directory[3..].bytes().all(|c| c.is_ascii_hexdigit())
-        {
-            return None;
-        }
-        let release = root.join("releases").join(directory);
-        if fs::metadata(release.join("hy").join(HY_FILE)).ok()?.len() != HY_BYTES {
-            return None;
-        }
-        let expected = [
-            ".gitattributes",
-            "README.md",
-            "chat_template.json",
-            "config.json",
-            "generation_config.json",
-            "merges.txt",
-            "model.safetensors",
-            "model.safetensors.index.json",
-            "preprocessor_config.json",
-            "tokenizer_config.json",
-            "vocab.json",
-        ];
-        let files = manifest["qwen_files"].as_array()?;
-        if files.len() != expected.len() {
-            return None;
-        }
-        let mut total = 0u64;
-        for name in expected {
-            let entries: Vec<&Value> = files.iter().filter(|v| v["path"] == name).collect();
-            if entries.len() != 1 {
-                return None;
-            }
-            let size = entries[0]["size"].as_u64()?;
-            if fs::metadata(release.join("qwen").join(name)).ok()?.len() != size {
-                return None;
-            }
-            total = total.checked_add(size)?;
-        }
-        if total != QWEN_BYTES {
-            return None;
-        }
-        let python = resources()
-            .map(|r| r.join("runtime/bin/python3"))
-            .unwrap_or_else(|| release.join("runtime/bin/python3"));
-        if !python.is_file()
-            || !resources()
-                .map(|r| r.join("llama-server"))
-                .unwrap_or_else(|| release.join("llama/build/bin/llama-server"))
-                .is_file()
-        {
-            return None;
-        }
-        Some(Self {
-            release,
-            python,
-            paths: None,
-        })
-    }
 
-    fn command(&self, mode: &str, bilingual: bool) -> Command {
-        let mut command = crate::runtime_process::inference_command(&self.python, mode == "hy");
-        // Without an explicit UI override, inherit the CLI environment unchanged.
+    fn command(&self, mode: &str, bilingual: bool) -> Result<Command, String> {
+        let mut command = local_command(&crate::runtime_process::worker_path()?);
         if mode == "qwen" && bilingual {
             command.env("CUETHREAD_BILINGUAL", "1");
         }
-        command.args(["-I", "-B", "-u"]);
-        // The worker source exceeds the Windows CreateProcess command-line limit.
-        #[cfg(windows)]
-        command.arg(
-            resources()
-                .expect("portable resources")
-                .join("model_worker.py"),
-        );
-        #[cfg(not(windows))]
-        command.args(["-c", WORKER]);
-        command
-            .arg("--release")
-            .arg(&self.release)
-            .arg("--mode")
-            .arg(mode);
-        if let Some(resources) = resources() {
-            command
-                .arg("--server")
-                .arg(resources.join(if cfg!(windows) {
-                    "llama-server.exe"
-                } else {
-                    "llama-server"
-                }));
-        }
-        if let Some((qwen, hy)) = &self.paths {
-            command
-                .arg("--eval-qwen-model")
-                .arg(qwen)
-                .arg("--eval-hy-model")
-                .arg(hy);
-        }
-        command
+        command.arg("--recognizer").arg(mode).arg(&self.recognizer);
+        Ok(command)
     }
 }
 
@@ -904,29 +815,15 @@ impl MicVad {
     pub(crate) fn bundled() -> Option<Self> {
         let base = resources()?;
         let model = base.join("silero_vad.onnx");
-        let python = if cfg!(target_os = "macos") {
-            base.join("runtime/bin/speaker-python3")
-        } else {
-            runtime_python()
-        };
-        Self::load(python, model)
+        Self::load(crate::runtime_process::worker_path().ok()?, model)
     }
 
-    pub(crate) fn load(python: PathBuf, model: PathBuf) -> Option<Self> {
+    pub(crate) fn load(executable: PathBuf, model: PathBuf) -> Option<Self> {
         if !model.is_file() {
             return None;
         }
-        let mut command = local_command(&python);
-        command
-            .args([
-                "-I",
-                "-B",
-                "-u",
-                "-c",
-                include_str!("../support/speaker_worker.py"),
-                "--microphone-gate",
-            ])
-            .arg(model);
+        let mut command = local_command(&executable);
+        command.arg("--microphone-gate").arg(model);
         let worker = Worker::spawn_with_timeout(command, None, Duration::from_secs(3)).ok()?;
         Some(Self { worker, id: 0 })
     }

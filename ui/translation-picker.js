@@ -1,0 +1,923 @@
+'use strict';
+
+// Quick picks use the same inventory and actions as the full installer.
+function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, positionMenu,
+  openModelSettings, componentOptions, modelAction, modelWave }) {
+  const menu = $('translation-menu');
+  const browse = $('translation-browse');
+  const confirm = $('translation-confirm');
+  const search = $('translation-query');
+  const searchBox = $('translation-search');
+  const groupPanel = $('component-list');
+  const list = $('translation-items');
+  const toolbar = $('translation-toolbar');
+  const footer = $('translation-footer');
+  const tabs = $('translation-tabs');
+  const liveTab = $('captions-tab');
+  const labsTab = $('labs-tab');
+  const manage = $('manage-connections');
+  const filters = $('translation-filters');
+  const asr = $('view-asr');
+  const mt = $('view-mt');
+  const parts = { asr, mt };
+  const pair = $('caption-pair');
+  const pairHeading = pair.querySelector('.pair-heading');
+  const providers = $('translation-providers');
+  const providerActions = $('provider-actions');
+  const providerRows = new Map();
+  const refreshProviders = $('refresh-providers');
+  const connectionHelp = $('labs-help').textContent;
+  const localPrivacy = $('settings-intro').textContent;
+  const effort = $('translation-effort');
+  const modes = $('review-modes');
+  const manual = $('manual-review');
+  const auto = $('auto-review');
+  const host = dom.modelsButton;
+  const labels = { local: '이 기기', codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
+  const services = Object.keys(labels).filter(id => id !== 'local');
+  // Installation hints are display-only. They must never become selectable
+  // providers or authorize a connection via the desktop bridge.
+  const otherTools = {
+    cursor: 'Cursor CLI', grok: 'Grok CLI',
+    copilot: 'GitHub Copilot CLI', opencode: 'OpenCode', amp: 'Amp', aider: 'Aider',
+    goose: 'Goose', kiro: 'Kiro CLI', qwen: 'Qwen Code', kimi: 'Kimi CLI',
+    vibe: 'Mistral Vibe', droid: 'Droid', ollama: 'Ollama', lmstudio: 'LM Studio CLI'
+  };
+  const effortNames = { none: '사용 안 함', minimal: '최소', low: '낮음', medium: '보통', high: '높음',
+    xhigh: '매우 높음', max: '최대', ultra: '울트라' };
+  const effortLabel = level => Object.hasOwn(effortNames, level) ? effortNames[level] : level || '모델 기본값';
+  const rememberedEffort = new Map();
+  let choices = new Map();
+  let components = new Map();
+  let part = '';
+  let pendingOption = '';
+  let data = {};
+  let current = null;
+  let local = null;
+  let reviewing = '';
+  let available = false;
+  let lastStatus;
+  let listKey = '';
+  let sourcesKey = '';
+  let inLabs = false;
+  let managing = false;
+  let provider = '';
+  const panes = new Map();
+  let requestedSource = '';
+  let connectionAttempt = null;
+  let browseTop = 0;
+  let returnToOptions = false;
+  let restoringFocus = false;
+  let configuring = '';
+  let confirmationVersion;
+  let automaticAvailable = false;
+  const make = (tag, className, text) => {
+    const el = document.createElement(tag);
+    el.className = className;
+    if (tag === 'button') el.type = 'button';
+    if (text) el.textContent = text;
+    return el;
+  };
+  const includes = (arr, id) => Array.isArray(arr) && arr.includes(id);
+  const canScan = () => ['checking', 'ready'].includes(data.provider_scan);
+  const hasLabs = () => canScan() || services.some(id => includes(data.providers, id));
+  const external = item => !!item && item.provider !== 'local';
+  const unavailable = item => external(item) && !!data.provider_issues?.[item.provider];
+  const direct = () => external(current) && data.automatic === true;
+  const fallback = item => direct() && item.selected && item.command === 'select_translation';
+  const modeLabel = () => direct() ? '자동 번역' : '수동 재번역';
+  const quickSwitch = item => external(item) && item.id !== current.id
+    && includes(data.approved, item.provider) && !data.automatic;
+  const title = item => [labels[item.provider], item.preset, item.name].filter(Boolean).join(' · ');
+  const label = item => item.name.replace(' (별칭)', '');
+  // Keep model size and quantization distinct even in the narrow title bar.
+  const shortName = name => name.replace(/ Q4_K_M$/, ' Q4').replace(/ Q8_0$/, ' Q8');
+  function headerName(item) {
+    const short = shortName(item.name);
+    const ambiguous = [...choices.values()].some(other => !external(other) && other.id !== item.id
+      && shortName(other.name) === short);
+    if (ambiguous) return item.name;
+    return item.preset ? short.replace(/^Hy-MT3 /, '') : short;
+  }
+  const find = (selector, id) => [...menu.querySelectorAll(selector)].find(el => el.dataset.id === id);
+  const locked = () => getState().library.selected || getState().phase === 'finishing' || getState().library.busy;
+  const canAutomate = () => ['idle', 'starting', 'live'].includes(getState().phase);
+
+  function componentMap() {
+    return new Map(componentOptions(part).map(item => [item.id, item]));
+  }
+
+  function togglePart(next) {
+    if (inLabs || configuring || !menu.open) return;
+    const target = parts[next];
+    part = next === part ? '' : next;
+    search.value = '';
+    renderBrowser();
+    menu.scrollTop = 0;
+    restoreFocus(target);
+  }
+
+  function firstControl() {
+    if (!providers.hidden) return providerActions.querySelector('button:not([hidden]):enabled')
+      || (!refreshProviders.hidden && !refreshProviders.disabled ? refreshProviders : labsTab);
+    if (!searchBox.hidden) return search;
+    if (inLabs && !manage.hidden) return manage;
+    return inLabs ? labsTab : parts[part] || asr;
+  }
+
+  const riskLabel = (warning, load) => load ? '여유 적음' : warning ? '지연 주의' : '';
+
+  function renderPair() {
+    const { models } = getState();
+    const profile = models.profiles.find(p => p.id === models.current);
+    const tier = Math.max(0, models.tiers.indexOf(models.current));
+    const wave = $('pair-wave');
+    if (wave.dataset.tier !== String(tier)) {
+      wave.replaceChildren(modelWave(tier, true));
+      wave.dataset.tier = String(tier);
+    }
+    setText(pairHeading.querySelector('.pair-current'), direct() ? '이 기기의 구성' : '현재 구성');
+    setText(mt.querySelector('.pair-label'), direct() ? '기기 번역' : '한국어 번역');
+    setText($('pair-name'), local.preset || '직접 선택');
+    const status = $('pair-status');
+    const recommended = models.current && models.current === models.recommended;
+    const risk = riskLabel(local.warning, profile?.load_warning);
+    status.hidden = !risk && !recommended;
+    status.className = risk ? 'choice-risk' : recommended ? 'choice-recommended' : '';
+    status.title = profile?.load_warning || local.warning || '';
+    setText(status, risk || (recommended ? '추천' : ''));
+    mt.dataset.id = local.id;
+    setText($('current-asr'), profile?.asr || '직접 선택');
+    setText($('current-mt'), label(local));
+    for (const [id, button] of Object.entries(parts)) {
+      const name = button.querySelector('.pair-label').textContent;
+      button.setAttribute('aria-expanded', String(id === part));
+      button.title = name + ' 모델 변경 · ' + $('current-' + id).textContent;
+      button.setAttribute('aria-label', button.title);
+    }
+  }
+
+  // A provider's default may favor speed. Start at medium when available,
+  // without overriding an explicit choice or inventing an unsupported level.
+  function preferredEffort(item) {
+    const previous = item.id === current.id ? data.effort : rememberedEffort.get(item.id);
+    return [previous, 'medium', item.default_effort].find(level => item.efforts.includes(level))
+      || item.efforts[0] || '';
+  }
+
+  function renderEffort(item) {
+    const options = item.efforts.map(level => new Option(effortLabel(level), level));
+    if (!options.length) options.push(new Option(effortLabel(''), ''));
+    if (item.has_persistent) {
+      const unavailable = new Option('장기 실행 (자막 미지원)', 'persistent');
+      unavailable.disabled = true;
+      options.push(unavailable);
+    }
+    effort.replaceChildren(...options);
+    effort.value = preferredEffort(item);
+    effort.disabled = options.length === 1;
+  }
+
+  // Native scrolling is shared by the whole menu. Account for both sticky
+  // edges when moving with the keyboard, but never chase focus on a status update.
+  function revealChoice(button) {
+    const bounds = button.getBoundingClientRect();
+    const top = toolbar.getBoundingClientRect().bottom;
+    const bottom = footer.getBoundingClientRect().top;
+    if (bounds.top < top) menu.scrollTop += bounds.top - top;
+    else if (bounds.bottom > bottom) menu.scrollTop += bounds.bottom - bottom;
+  }
+
+  function updateScrollEdges() {
+    if (!menu.open) return;
+    const remaining = menu.scrollHeight - menu.clientHeight - menu.scrollTop;
+    menu.classList.toggle('more-above', !configuring && menu.scrollTop > 1);
+    menu.classList.toggle('more-below', !configuring && remaining > 1);
+  }
+
+  function restoreFocus(button) {
+    restoringFocus = true;
+    button.focus({ preventScroll: true });
+    restoringFocus = false;
+  }
+
+  function apply(item, confirmed, level = '', automatic = false) {
+    if (!item || unavailable(item) || locked() || !menu.open) return;
+    const fields = { id: item.id, confirmed };
+    if (external(item)) {
+      if (confirmed && confirmationVersion !== data.consent_version) return;
+      if (item.efforts.length ? !item.efforts.includes(level) : level !== '') return;
+      if (automatic && (!confirmed || !canAutomate())) return;
+      Object.assign(fields, { effort: level, automatic, consent_version: data.consent_version });
+    }
+    if (post('select_translation', fields)) {
+      if (level) rememberedEffort.set(item.id, level);
+      menu.close();
+    }
+  }
+
+  function updateConsent() {
+    const item = choices.get(configuring);
+    if (!item) return;
+    const provider = labels[item.provider];
+    setText($('external-scope'), auto.checked
+      ? '다음 문장부터 영어 원문을 ' + provider + '에 보내 한국어로 번역합니다. 그사이 들어온 문장은 기기에서 번역합니다.'
+      : '자막에서 ‘다시 번역’을 누르면\n해당 문장의 영어 원문만 ' + provider + '에 보냅니다.');
+    const limit = $('automatic-limit');
+    limit.hidden = !auto.checked || !Number.isInteger(data.live_timeout_s);
+    if (!limit.hidden) setText(limit, data.live_timeout_s + '초 안에 응답이 없으면 기기 번역으로 전환합니다.');
+    setText($('confirm-translation'), auto.checked ? '자동 번역 켜기' : '선택한 문장만 허용');
+  }
+
+  function showActiveService() {
+    const outside = external(current);
+    const automatic = direct();
+    // Choosing a new model does not revoke an existing automatic grant.
+    // Keep its destination and stop control visible until the host switches.
+    $('labs-overview').hidden = configuring ? !automatic : !inLabs;
+    $('labs-active').hidden = !outside;
+    const name = outside ? [labels[current.provider], label(current)].join(' · ') : '';
+    const full = outside ? name + ' · ' + effortLabel(data.effort) : '';
+    setText($('labs-model'), configuring && automatic ? '자동 전송 중 · ' + name : full);
+    $('labs-model').title = full;
+  }
+
+  function configure(item, options = false) {
+    browseTop = menu.scrollTop;
+    returnToOptions = options;
+    requestedSource = '';
+    configuring = item.id;
+    sourcesKey = '';
+    confirmationVersion = data.consent_version;
+    browse.hidden = true;
+    confirm.hidden = false;
+    tabs.hidden = true;
+    $('translation-heading').hidden = true;
+    $('back-to-choices').hidden = false;
+    setText($('choice-title'), external(item) ? labels[item.provider] + ' · ' + label(item) : title(item));
+    $('local-caution').hidden = external(item);
+    $('external-options').hidden = !external(item);
+    manual.checked = true;
+    $('review-details').open = false;
+    showActiveService();
+    menu.scrollTop = 0;
+    $('back-to-choices').focus();
+    if (!external(item)) {
+      pendingOption = JSON.stringify(item);
+      setText($('choice-title'), item.name);
+      setText($('local-warning'), item.confirm);
+      $('local-warning').classList.toggle('warning', !!item.warning);
+      setText($('confirm-local'), item.action);
+      return;
+    }
+    setText($('external-account'), '이 기기에서 로그인한 ' + labels[item.provider] + ' 계정의 사용 한도가 적용됩니다.'
+      + (item.provider === 'claude' ? ' 모델과 추론 수준은 계정 설정에 따라 달라질 수 있습니다.' : ''));
+    renderEffort(item);
+    const selected = item.id === current.id;
+    automaticAvailable = canAutomate();
+    modes.hidden = auto.disabled = !automaticAvailable;
+    if (automaticAvailable && selected && data.automatic) auto.checked = true;
+    updateConsent();
+  }
+
+  function chooseComponent(option, confirmed = false) {
+    if (!option || locked() || !menu.open || inLabs) return;
+    const fresh = componentMap().get(option.id);
+    if (!fresh || fresh.blocked || JSON.stringify(fresh) !== JSON.stringify(option)) return;
+    if (fallback(fresh)) { apply(choices.get(fresh.id), false); return; }
+    if (fresh.selected) { togglePart(part); return; }
+    if (fresh.confirm && !confirmed) { configure(fresh); return; }
+    if (fresh.command === 'select_translation') apply(choices.get(fresh.id), confirmed);
+    else {
+      menu.close();
+      modelAction(fresh.command, fresh.profile);
+    }
+  }
+
+  function choose(item) {
+    if (!item || locked()) return;
+    if (!external(item)) chooseComponent(item);
+    else if (quickSwitch(item)) apply(item, false, preferredEffort(item));
+    else configure(item);
+  }
+
+  function row(item, favorite) {
+    const line = make('div', 'choice-row');
+    const button = make('button', 'translation-choice');
+    button.dataset.id = item.id;
+    button.disabled = !!locked() || !!item.blocked || unavailable(item);
+    const backup = fallback(item);
+    const selected = external(item) ? item.id === current.id : item.selected && !backup;
+    button.setAttribute('aria-pressed', String(selected));
+    const risk = riskLabel(item.warning, item.load_warning);
+    const detail = external(item) ? selected && effortLabel(data.effort)
+      : backup ? '기기 번역으로 전환' : item.detail;
+    button.setAttribute('aria-label', [title(item), detail, risk].filter(Boolean).join(' · '));
+    button.title = [title(item), item.warning].filter(Boolean).join(' · ');
+    const name = make('span', 'choice-name', label(item));
+    if (risk && !item.blocked && !selected) name.append(make('small', 'choice-risk', ' · ' + risk));
+    button.append(name);
+    if (detail) button.append(make('small', 'choice-detail', detail));
+    line.append(button);
+    if (!choices.has(item.id)) return line;
+    const star = make('button', 'choice-star');
+    star.innerHTML = '<svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><use href="#favorite-star"/></svg>';
+    star.dataset.id = item.id;
+    star.setAttribute('aria-pressed', String(favorite));
+    star.title = favorite ? '즐겨찾기 해제' : '즐겨찾기에 추가';
+    star.setAttribute('aria-label', label(item) + ' ' + star.title);
+    // A first selection already opens settings. Only a one-click switch
+    // needs an alternative route for picking a different reasoning level.
+    if (quickSwitch(item) && !unavailable(item)) {
+      const options = make('button', 'choice-options', effortLabel(preferredEffort(item)));
+      options.dataset.id = item.id;
+      options.title = '추론 수준 및 번역 방식 변경';
+      options.setAttribute('aria-label', [label(item), options.textContent, options.title].join(' · '));
+      options.disabled = !!locked();
+      line.append(options);
+    }
+    line.append(star);
+    return line;
+  }
+
+  function rememberPane() {
+    if (managing) return;
+    panes.set(inLabs ? labsTab : liveTab, { query: search.value, top: menu.scrollTop });
+  }
+
+  function restorePane() {
+    const saved = panes.get(inLabs ? labsTab : liveTab);
+    search.value = saved?.query || '';
+    renderBrowser();
+    menu.scrollTop = saved?.top || 0;
+  }
+
+  function selectTab(tab) {
+    if ((tab === labsTab) === inLabs || tabs.hidden) return;
+    rememberPane();
+    inLabs = tab === labsTab;
+    managing = false;
+    requestedSource = '';
+    restorePane();
+    restoreFocus(tab);
+  }
+
+  function toggleConnections() {
+    if (managing) {
+      managing = false;
+      requestedSource = '';
+      restorePane();
+    } else {
+      rememberPane();
+      managing = true;
+      renderBrowser();
+      menu.scrollTop = 0;
+    }
+    restoreFocus(manage);
+  }
+
+  // A successful WebKit post only means the message left the web view.
+  // Show feedback synchronously, until the host acknowledges this action.
+  // The CLI's own login and model timeouts start on the host.
+  function requestConnection(id, enabled) {
+    const attempt = { id, enabled, previous: data.connection_error?.attempt, error: '', timer: 0 };
+    clearTimeout(connectionAttempt?.timer);
+    connectionAttempt = attempt;
+    requestedSource = enabled ? id : '';
+    const fail = message => {
+      if (connectionAttempt !== attempt) return;
+      attempt.error = message;
+      requestedSource = '';
+      if (menu.open && !configuring) renderBrowser();
+    };
+    attempt.timer = setTimeout(() => fail('앱에서 응답이 없습니다. 다시 시도해 주세요.'), 5000);
+    renderBrowser();
+    if (!post('connect_translation', { provider: id, enabled })) {
+      clearTimeout(attempt.timer);
+      fail('요청을 보내지 못했습니다. 앱을 다시 열어 주세요.');
+    }
+  }
+
+  function acknowledgeConnection() {
+    if (!connectionAttempt) return;
+    const { id, enabled, previous, timer } = connectionAttempt;
+    const linked = [...choices.values()].some(item => item.provider === id);
+    if (linked === enabled || !includes(data.providers, id) || data.connecting === id
+        || (data.provider_scan === 'checking' && connectionAttempt.error)
+        || (data.connection_error?.provider === id && previous !== data.connection_error.attempt)) {
+      clearTimeout(timer);
+      connectionAttempt = null;
+    }
+  }
+
+  function renderProviders(counts) {
+    const checking = data.provider_scan === 'checking';
+    const sending = connectionAttempt && !connectionAttempt.error;
+    const busy = checking || !!(sending || data.connecting || reviewing);
+    let missing = false;
+    let help = '';
+    for (const [id, { button, count, status, error }] of providerRows) {
+      const linked = counts[id] > 0;
+      const found = includes(data.providers, id);
+      const issue = data.provider_issues?.[id];
+      const attempt = connectionAttempt?.id === id ? connectionAttempt : null;
+      const pending = data.connecting === id || (!!attempt && !attempt.error);
+      // Keep names in a stable order. Only a verified installation
+      // gets a connect action, and an existing link can always be revoked.
+      button.hidden = !linked && (checking || !found || !!issue);
+      button.disabled = button.hidden || pending || (!linked && busy);
+      button.setAttribute('aria-busy', String(pending));
+      const failure = attempt ? attempt.error : !linked && data.connection_error?.provider === id
+        ? data.connection_error.message : '';
+      const failed = !button.hidden && !pending && !!failure;
+      status.hidden = !failed && !button.hidden && !issue;
+      status.classList.toggle('failed', failed);
+      setText(status, failed ? (linked ? '해제 실패' : '연결 실패')
+        : checking ? '확인 중…' : issue === 'invalid' ? '서명 확인 불가'
+        : issue === 'failed' ? '확인 실패' : '찾지 못함');
+      error.hidden = !failed;
+      setText(error, failed ? failure : '');
+      if (failed) button.setAttribute('aria-describedby', error.id);
+      else if (linked && issue) button.setAttribute('aria-describedby', status.id);
+      else if (linked || button.hidden) button.removeAttribute('aria-describedby');
+      else button.setAttribute('aria-describedby', 'labs-help');
+      count.hidden = !linked || !!issue || failed;
+      setText(count, count.hidden ? '' : '모델 ' + counts[id] + '개');
+      const action = pending ? (linked ? '해제 중…' : '연결 중…')
+        : linked ? '연결 해제' : failed ? '다시 연결' : '연결';
+      setText(button, action);
+      button.classList.toggle('linked', linked);
+      button.setAttribute('aria-label', labels[id] + ' ' + action);
+      if ((!found && !issue) || issue === 'missing') missing = true;
+      if (found && !linked && !issue) help = connectionHelp;
+    }
+    refreshProviders.hidden = !canScan();
+    refreshProviders.disabled = checking || !!data.connecting || !!sending;
+    if (checking) help = '설치된 CLI를 찾고 있습니다.';
+    else if (reviewing) help = '번역이 끝나면 새 CLI를 연결할 수 있습니다.';
+    else if (!help && services.some(id => data.provider_issues?.[id] === 'invalid'))
+      help = '공식 CLI를 설치한 뒤 다시 찾아보세요.';
+    else if (!help && services.some(id => data.provider_issues?.[id] === 'failed'))
+      help = '잠시 후 다시 찾아보세요.';
+    else if (!help && missing) help = services.some(id => counts[id])
+      ? '새 CLI를 설치했다면 다시 찾아보세요.' : '사용할 CLI를 설치한 뒤 다시 찾아보세요.';
+    setText($('labs-help'), help);
+    const paths = $('provider-paths');
+    paths.hidden = checking || !missing || !canScan();
+    if (paths.hidden) paths.open = false;
+
+    const names = Object.entries(otherTools).filter(([id]) => includes(data.detected_clis, id));
+    $('detected-tools').hidden = !names.length || !canScan();
+    const hints = $('detected-names');
+    hints.replaceChildren();
+    for (const [, name] of names) {
+      if (hints.childElementCount) hints.append(' · ');
+      hints.append(make('span', '', name));
+    }
+  }
+
+  function renderSources(counts, connected, showLabs) {
+    const outside = external(current);
+    const key = JSON.stringify([inLabs, managing, provider, counts, part, components.size, data.providers, data.connecting,
+      data.provider_scan, data.provider_issues, data.connection_error, data.detected_clis, !!reviewing,
+      connectionAttempt?.id, connectionAttempt?.error,
+      data.selected, current.name, data.automatic, data.effort]);
+    if (sourcesKey === key) return;
+    sourcesKey = key;
+    $('back-to-choices').hidden = true;
+    tabs.hidden = !showLabs;
+    $('translation-heading').hidden = showLabs;
+    setText($('translation-heading'), '실시간 자막');
+    const selectedTab = inLabs ? labsTab : liveTab;
+    for (const tab of [liveTab, labsTab]) {
+      tab.setAttribute('aria-selected', String(tab === selectedTab));
+      tab.tabIndex = tab === selectedTab ? 0 : -1;
+    }
+    labsTab.classList.toggle('enabled', outside);
+    labsTab.setAttribute('aria-label', unavailable(current) ? '실험실 · 연결 확인 필요'
+      : outside ? '실험실 · ' + modeLabel() + ' 사용 중' : '실험실');
+    browse.setAttribute('role', showLabs ? 'tabpanel' : 'group');
+    browse.setAttribute('aria-labelledby', showLabs ? selectedTab.id : 'translation-heading');
+    $('model-destinations').hidden = inLabs;
+    pair.hidden = inLabs;
+    showActiveService();
+    $('labs-description').hidden = outside && !managing;
+    $('labs-status').classList.toggle('enabled', outside);
+    setText($('labs-status'), unavailable(current) ? '연결 확인 필요' : outside ? modeLabel() : '꺼짐');
+    manage.hidden = !connected.length;
+    manage.setAttribute('aria-expanded', String(managing));
+    setText(manage, managing ? '모델 목록' : '연결 관리');
+
+    const showConnections = inLabs && (managing || !connected.length);
+    providers.hidden = !showConnections;
+    groupPanel.hidden = list.hidden = showConnections || (inLabs ? !!data.provider_issues?.[provider] : !part);
+    if (inLabs) {
+      if (searchBox.parentElement !== toolbar) toolbar.append(searchBox);
+      if (groupPanel.parentElement !== browse) footer.before(groupPanel);
+    } else if (part) {
+      if (groupPanel.previousElementSibling !== parts[part]) parts[part].after(groupPanel);
+      if (searchBox.parentElement !== pairHeading) pairHeading.append(searchBox);
+    }
+    searchBox.hidden = groupPanel.hidden || (!inLabs && components.size < 3);
+    $('pair-wave').hidden = !inLabs && !searchBox.hidden;
+    const category = part === 'asr' ? '음성 인식' : '한국어 번역';
+    search.placeholder = inLabs ? labels[provider] + ' 모델 검색' : '모델 검색';
+    search.setAttribute('aria-label', inLabs ? search.placeholder : category + ' 모델 검색');
+    list.setAttribute('aria-label', (inLabs ? labels[provider] : category) + ' 모델 목록');
+    filters.hidden = !inLabs || showConnections || connected.length < 2;
+    for (const button of filters.children) {
+      const id = button.dataset.provider;
+      button.hidden = !counts[id];
+      setText(button.lastElementChild, String(counts[id]));
+      button.setAttribute('aria-label', labels[id] + ' 모델 ' + counts[id] + '개');
+      button.setAttribute('aria-pressed', String(id === provider));
+    }
+    renderProviders(counts);
+  }
+
+  function renderBrowser() {
+    const counts = Object.fromEntries(Object.keys(labels).map(id => [id, 0]));
+    for (const item of choices.values()) counts[item.provider]++;
+    const showLabs = hasLabs();
+    const connected = services.filter(id => counts[id]);
+    if (!connected.length) managing = false;
+    if (inLabs && !showLabs) {
+      inLabs = false;
+      search.value = requestedSource = '';
+    }
+    if (!inLabs) {
+      renderPair();
+      components = componentMap();
+      if (components.size < 3) search.value = '';
+    }
+    // A connection may finish after the user leaves Labs or resumes a search.
+    const showNewModels = inLabs && requestedSource && counts[requestedSource];
+    if (showNewModels) {
+      provider = requestedSource;
+      requestedSource = search.value = '';
+      managing = false;
+      menu.scrollTop = 0;
+    } else if (!counts[provider]) {
+      if (provider) {
+        panes.delete(labsTab);
+        if (inLabs) search.value = '';
+      }
+      provider = external(current) ? current.provider : connected[0] || '';
+    }
+    if (!connectionAttempt && !data.connecting
+        && (data.connection_error || !includes(data.providers, requestedSource))) requestedSource = '';
+    let help = '';
+    if (locked()) help = '번역을 준비할 때 변경할 수 있습니다.';
+    else if (inLabs && !managing && data.provider_issues?.[provider])
+      help = 'CLI를 확인할 수 없습니다. 연결 관리에서 다시 찾아보세요.';
+    else if (!inLabs && !part && direct()) help = labels[current.provider] + '의 응답을 기다릴 때는 기기에서 번역합니다.';
+    else if (!inLabs && part) {
+      if (part === 'asr' && ['live', 'starting'].includes(getState().phase))
+        help = '음성 인식은 번역을 중지한 뒤 바꿀 수 있습니다.';
+      else if (external(current)) help = '모델을 바꾸면 ' + modeLabel() + '이 꺼집니다.';
+      else if (part === 'mt' && ['live', 'starting'].includes(getState().phase)) help = '설치된 번역 모델은 다음 발화부터 적용됩니다.';
+    }
+    setText($('choice-help'), help);
+    renderSources(counts, connected, showLabs);
+    renderList();
+    if (showNewModels) restoreFocus(firstControl());
+  }
+
+  function renderList() {
+    // Preserve keyboard focus, scroll, and an unfinished search during live updates.
+    const query = search.value.trim().toLocaleLowerCase();
+    const source = inLabs ? provider : 'local';
+    const inventory = inLabs ? choices : components;
+    const key = JSON.stringify([source, query, list.hidden, part, inLabs ? data.items : [...components.values()],
+      data.selected, data.local, data.effort, data.approved, data.automatic, data.provider_issues,
+      data.favorites, data.recent, !!locked()]);
+    if (key === listKey) return;
+    listKey = key;
+    const focused = document.activeElement;
+    const previous = list.contains(focused) && focused.dataset.id;
+    const previousClass = focused.className;
+    const scrollTop = menu.scrollTop;
+    const rendered = new Set();
+    const rows = document.createDocumentFragment();
+    const matches = item => !list.hidden && item?.provider === source
+      && (title(item) + ' ' + item.id).toLocaleLowerCase().includes(query);
+    const group = (name, ids) => {
+      let first = true;
+      for (const id of ids) {
+        const item = inventory.get(id);
+        if (rendered.has(id) || !matches(item)) continue;
+        if (first && name) rows.append(make('h3', 'choice-heading', name));
+        first = false;
+        rows.append(row(item, includes(data.favorites, id)));
+        rendered.add(id);
+      }
+    };
+    if (inLabs) group('현재 선택', [current.id]);
+    else group('', [...inventory.values()].filter(item => item.selected).map(item => item.id));
+    group(inLabs ? '즐겨찾기' : '', data.favorites || []);
+    if (inLabs) group('최근 사용', data.recent || []);
+    group(inLabs && rendered.size ? '다른 모델' : '', inventory.keys());
+    list.replaceChildren(rows);
+    $('translation-empty').hidden = list.hidden || !query || rendered.size > 0;
+    if (previous && ['translation-choice','choice-star','choice-options'].includes(previousClass)) {
+      const next = find('.' + previousClass, previous);
+      restoreFocus(next && !next.disabled ? next : firstControl());
+    }
+    if (menu.scrollTop !== scrollTop) menu.scrollTop = scrollTop;
+    if (previousClass === 'choice-star' && focused.dataset.followPin === 'true'
+        && document.activeElement.dataset.id === previous) revealChoice(document.activeElement);
+  }
+
+  function back() {
+    const prev = configuring;
+    configuring = pendingOption = '';
+    confirm.hidden = true;
+    browse.hidden = false;
+    renderBrowser();
+    const focus = prev && find(returnToOptions ? '.choice-options' : '.translation-choice', prev);
+    menu.scrollTop = browseTop;
+    const target = focus && !focus.disabled ? focus : firstControl();
+    restoreFocus(target);
+    if (browse.contains(target)) revealChoice(target);
+  }
+
+  function render(status) {
+    const state = getState();
+    lastStatus = status;
+    data = state.translations || {};
+    choices = new Map((data.items || []).filter(item => item && typeof item.name === 'string'
+      && typeof item.id === 'string' && Object.hasOwn(labels, item.provider)
+      && (!external(item) || (includes(data.providers, item.provider)
+        && Array.isArray(item.efforts)))).map(item => [item.id, item]));
+    current = choices.get(data.selected);
+    local = choices.get(data.local);
+    acknowledgeConnection();
+    reviewing = data.reviewing || '';
+    // Download-only jobs stage files without changing the live inventory. The
+    // host locks model selection during verification and full installations.
+    const { models } = state;
+    const transfer = !models.installing && !models.scanning && models.hy && models.qwen
+      && models.job?.action === 'download' && ['downloading', 'paused'].includes(models.job.stage);
+    available = !!current && local?.provider === 'local' && (status.kind === 'ready' || transfer);
+    host.dataset.status = available ? 'ready' : status.kind;
+    host.classList.toggle('background-transfer', available && transfer);
+    setText($('model-transfer'), transfer ? status.title : '');
+    host.setAttribute('aria-controls', available ? menu.id : dom.models.id);
+    host.classList.toggle('has-model', available);
+    const outside = external(current);
+    host.classList.toggle('has-preset', available && !direct() && !!local.preset);
+    $('models-role').hidden = !available;
+    if (available) {
+      setText($('models-role'), direct() ? labels[current.provider] : local.preset || '번역');
+      setText($('models-label'), direct() ? label(current) : headerName(local));
+      const description = direct() ? '자동 번역 · ' + title(current) + ' · 기기 번역 · ' + title(local)
+        : '실시간 자막 · ' + title(local) + (outside ? ' · 수동 재번역 · ' + title(current) : '');
+      host.title = description + (transfer ? ' · ' + status.title : '');
+      host.setAttribute('aria-label', host.title);
+    } else {
+      setText($('models-label'), status.label);
+      host.title = status.title;
+      host.setAttribute('aria-label', '모델 선택 · ' + status.title);
+    }
+    setText($('settings-intro'), hasLabs()
+      ? '음성은 이 기기에서만 처리합니다. 실험실에서는 허용한 영어 원문만 외부로 보냅니다.'
+      : localPrivacy);
+    const strip = $('translation-strip');
+    const notice = data.notice || '';
+    strip.hidden = !!state.library.selected || (!outside && !notice);
+    $('return-local').hidden = !outside;
+    const stop = direct() ? '기기 번역으로 전환' : '재번역 끄기';
+    setText($('return-local'), stop);
+    setText($('stop-review'), stop);
+    if (!strip.hidden) {
+      const scope = direct() ? labels[current.provider] + ' 자동 번역' : title(current);
+      const message = unavailable(current) ? labels[current.provider] + ' · CLI를 확인할 수 없습니다.'
+        : outside ? [scope, '추론 ' + effortLabel(data.effort),
+        !direct() && (reviewing ? '재번역 중…' : '선택한 문장만 재번역'),
+        data.skipped && '기기 번역 ' + data.skipped + '문장', notice]
+        .filter(Boolean).join(' · ') : notice;
+      setText($('translation-strip-label'), message);
+    }
+    if (!menu.open) return;
+    const stale = configuring && (locked() || confirmationVersion !== data.consent_version
+      || (!pendingOption && automaticAvailable !== canAutomate()));
+    if (!available || stale) {
+      manual.checked = true;
+      menu.close();
+      return;
+    }
+    if (configuring) {
+      const item = pendingOption ? componentMap().get(configuring) : choices.get(configuring);
+      if (!item || unavailable(item) || (pendingOption && pendingOption !== JSON.stringify(item))
+          || (external(item) && (item.efforts.length ? !item.efforts.includes(effort.value) : !!effort.value))) back();
+      else showActiveService();
+    }
+    setText($('translation-feedback'), notice);
+    if (!configuring) renderBrowser();
+    positionMenu(menu, host, false);
+  }
+
+  function reviewButton(node, caption) {
+    const { phase, library } = getState();
+    const model = external(current) && current;
+    const show = model && !unavailable(model) && !direct() && caption.can_review && caption.review_version
+      && !library.show && !library.selected && ['live', 'stopped', 'error'].includes(phase);
+    if (!show) {
+      if (!node.reviewButton) return false;
+      node.reviewButton.remove();
+      node.reviewButton = null;
+      return true;
+    }
+    const key = model.id + '/' + caption.review_version;
+    const changed = node.reviewButton?.dataset.key !== key;
+    if (changed) {
+      node.reviewButton?.remove();
+      const button = make('button', 'review-translation text-button');
+      button.dataset.key = key;
+      button.addEventListener('click', event => {
+        event.stopPropagation();
+        if (button.disabled || button !== node.reviewButton || model.id !== current?.id || direct() || reviewing || data.connecting) return;
+        post('review_translation', { id: model.id, caption: caption.id, version: caption.review_version, confirmed: true });
+      });
+      node.english.parentNode.append(button);
+      node.reviewButton = button;
+    }
+    const button = node.reviewButton;
+    const pending = reviewing === caption.id;
+    const done = caption.reviewed_by === model.id;
+    const action = pending ? '다시 번역하는 중…' : done ? '재번역 완료' : '다시 번역';
+    button.disabled = done || !!reviewing || !!data.connecting || !!getState().library.busy;
+    setText(button, label(model) + ' · ' + action);
+    button.title = done || pending ? button.textContent : title(model) + '에 이 문장의 영어 원문을 보내 다시 번역';
+    return changed;
+  }
+
+  refreshProviders.addEventListener('click', () => {
+    if (!menu.open || providers.hidden || configuring || refreshProviders.hidden || refreshProviders.disabled) return;
+    post('refresh_translation_providers');
+  });
+
+  for (const id of services) {
+    const name = labels[id];
+    const filter = make('button', 'choice-filter', name);
+    filter.dataset.provider = id;
+    filter.setAttribute('aria-controls', list.id);
+    filter.append(make('span', 'filter-count'));
+    filter.addEventListener('click', () => {
+      provider = id;
+      requestedSource = '';
+      menu.scrollTop = 0;
+      renderBrowser();
+    });
+    filters.append(filter);
+    const entry = make('div', 'provider-entry');
+    entry.setAttribute('role', 'listitem');
+    const row = make('div', 'provider-row');
+    row.dataset.id = id;
+    const count = make('small', 'connection-count');
+    const status = make('small', 'connection-status');
+    status.id = id + '-connection-status';
+    const button = make('button', 'connect-provider');
+    button.dataset.id = id;
+    const error = make('p', 'connection-error');
+    error.id = id + '-connection-error';
+    error.setAttribute('role', 'status');
+    row.append(make('span', '', id === 'antigravity' ? 'Antigravity CLI' : name), count, status, button);
+    entry.append(row, error);
+    providerRows.set(id, { button, count, status, error });
+    button.addEventListener('click', () => {
+      if (!menu.open || providers.hidden || button.hidden || button.disabled || configuring) return;
+      const enabled = ![...choices.values()].some(item => item.provider === id);
+      requestConnection(id, enabled);
+    });
+    providerActions.append(entry);
+  }
+
+  host.addEventListener('click', () => {
+    if (modalOpen()) return;
+    if (!available) { openModelSettings(); return; }
+    configuring = pendingOption = listKey = sourcesKey = part = '';
+    search.value = requestedSource = provider = '';
+    inLabs = direct();
+    managing = false;
+    $('provider-paths').open = false;
+    panes.clear();
+    browse.hidden = false;
+    confirm.hidden = true;
+    menu.showModal();
+    host.setAttribute('aria-expanded', 'true');
+    render(lastStatus);
+    menu.scrollTop = 0;
+    // WebKit can draw a focus ring on the first button of a mouse-opened
+    // dialog. Give initial focus to the heading until keyboard navigation.
+    restoreFocus(toolbar);
+  });
+  for (const [id, button] of Object.entries(parts)) {
+    button.addEventListener('click', () => togglePart(id));
+  }
+  for (const tab of [liveTab, labsTab]) tab.addEventListener('click', () => selectTab(tab));
+  toolbar.addEventListener('keydown', event => {
+    if (event.target !== toolbar && !tabs.contains(event.target)) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+    if (event.key === 'ArrowDown') {
+      const target = firstControl();
+      event.preventDefault();
+      event.stopPropagation();
+      restoreFocus(target);
+      if (browse.contains(target)) revealChoice(target);
+      return;
+    }
+    if (tabs.hidden || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const labs = event.key === 'End' || (event.key !== 'Home' && !inLabs);
+    const target = labs ? labsTab : liveTab;
+    if (event.target === toolbar && labs === inLabs) restoreFocus(target);
+    else selectTab(target);
+  });
+  manage.addEventListener('click', toggleConnections);
+  const sizeObserver = new ResizeObserver(updateScrollEdges);
+  for (const area of [menu, toolbar, browse]) sizeObserver.observe(area);
+  menu.addEventListener('scroll', updateScrollEdges, { passive: true });
+  menu.addEventListener('close', () => {
+    if (!menu.open) host.setAttribute('aria-expanded', 'false');
+  });
+  menu.addEventListener('cancel', event => {
+    if (configuring) { event.preventDefault(); back(); }
+    else if (managing) { event.preventDefault(); toggleConnections(); }
+    else if (!inLabs && part) { event.preventDefault(); togglePart(part); }
+  });
+  list.addEventListener('focusin', event => {
+    if (!restoringFocus && event.target.matches(':focus-visible')) revealChoice(event.target);
+  });
+  menu.addEventListener('keydown', event => {
+    if (event.isComposing || configuring || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (!['ArrowDown','ArrowUp','Home','End','PageUp','PageDown','Enter'].includes(event.key)) return;
+    const onPart = event.target === asr || event.target === mt;
+    if (onPart && ['ArrowDown','ArrowUp'].includes(event.key)) {
+      event.preventDefault();
+      const first = list.querySelector('.translation-choice:enabled');
+      const down = event.key === 'ArrowDown';
+      const target = down && parts[part] === event.target && first ? first : event.target === asr ? mt : asr;
+      restoreFocus(target);
+      revealChoice(target);
+      return;
+    }
+    if (list.hidden) return;
+    if (event.target === search && ['Home','End'].includes(event.key)) return;
+    const buttons = Array.from(list.querySelectorAll('.translation-choice:enabled'));
+    if (!buttons.length) return;
+    if (event.key === 'Enter') {
+      if (event.target === search) { event.preventDefault(); list.querySelector('.translation-choice:enabled')?.click(); }
+      return;
+    }
+    const row = event.target.closest('.choice-row');
+    const index = buttons.indexOf(row?.querySelector('.translation-choice'));
+    if (index < 0 && event.target !== search && !filters.contains(event.target)) return;
+    event.preventDefault();
+    const last = buttons.length - 1;
+    let next;
+    switch (event.key) {
+      case 'Home': next = 0; break;
+      case 'End': next = last; break;
+      case 'ArrowDown': next = index === last ? 0 : index + 1; break;
+      case 'ArrowUp': next = index <= 0 ? last : index - 1; break;
+      default: {
+        const room = footer.getBoundingClientRect().top - toolbar.getBoundingClientRect().bottom;
+        const page = Math.max(1, Math.floor(room / buttons[0].offsetHeight) - 1);
+        next = Math.max(0, Math.min(last, index + (event.key === 'PageDown' ? page : -page)));
+      }
+    }
+    restoreFocus(buttons[next]);
+    revealChoice(buttons[next]);
+  });
+  list.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    const item = (inLabs ? choices : components).get(button?.dataset.id);
+    if (!item || button.disabled) return;
+    if (button.classList.contains('choice-star')) {
+      button.dataset.followPin = String(event.detail === 0);
+      post('pin_translation', { id: item.id });
+    }
+    else if (button.classList.contains('choice-options')) configure(item, true);
+    else choose(item);
+  });
+  search.addEventListener('input', () => { requestedSource = ''; menu.scrollTop = 0; renderList(); });
+  for (const id of ['return-local', 'stop-review']) {
+    $(id).addEventListener('click', () => {
+      if (external(current) && post('select_translation', { id: data.local, confirmed: false }) && configuring) back();
+    });
+  }
+  modes.addEventListener('change', updateConsent);
+  $('back-to-choices').addEventListener('click', back);
+  $('confirm-local').addEventListener('click', () => {
+    const item = components.get(configuring);
+    if (pendingOption && pendingOption === JSON.stringify(item)) chooseComponent(item, true);
+  });
+  $('confirm-translation').addEventListener('click', () => {
+    const item = choices.get(configuring);
+    if (external(item)) apply(item, true, effort.value, auto.checked);
+  });
+  $('manage-profiles').addEventListener('click', () => { menu.close(); openModelSettings('', 'presets'); });
+  return { render, reviewButton };
+}

@@ -1,52 +1,128 @@
-# Run only on a disposable CI runner. The installer registers per-user shortcuts.
+# Run only on a disposable CI runner. Inno registers per-user shortcuts.
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Requires a disposable runner' }
-Set-Location "$PSScriptRoot/../dist"
-function Invoke-Setup($path) {
-    $proc = Start-Process $path -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LANG=ko' -PassThru -Wait
+if ($env:GITHUB_ACTIONS -ne 'true' -or !$env:RUNNER_TEMP) { throw 'Requires a disposable runner' }
+
+function Invoke-Setup($path, [switch]$ExpectBlocked) {
+    $proc = Start-Process -FilePath $path -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LANG=ko' -PassThru -Wait
+    if ($ExpectBlocked) {
+        # Inno returns 7 when PrepareToInstall reports a non-reboot failure.
+        if ($proc.ExitCode -ne 7) { throw "Expected a blocked upgrade, got exit code $($proc.ExitCode)" }
+        return
+    }
     if ($proc.ExitCode) { throw "Setup failed with exit code $($proc.ExitCode)" }
 }
-function Test-CueThreadWindow($folder) {
-    $process = Start-Process "$folder\CueThread.exe" -WorkingDirectory $folder -ArgumentList '--check-window' -PassThru
-    if (!$process.WaitForExit(60000)) {
-        taskkill /F /T /PID $process.Id
+
+function Test-LegacyUpgrade($app, $installer) {
+    # Use a real Inno file log with inert stand-ins for the old managed files.
+    $stage = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('CueThread legacy ' + [guid]::NewGuid()))
+    $source = Join-Path $stage.FullName 'source'
+    $legacy = 'resources/model_worker.py', 'resources/runtime/python.exe',
+        'resources/runtime/Lib/site-packages/module.py', 'resources/dotnet/ui.runtimeconfig.json'
+    try {
+        foreach ($file in $legacy + @('CueThread.exe', 'resources/llama-server.exe')) {
+            $path = Join-Path $source $file
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+            [IO.File]::WriteAllText($path, 'legacy')
+        }
+        & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/O$($stage.FullName)" "/DAppSource=$source" /DAppVersion=0.1.1 "$PSScriptRoot/windows.iss"
+        if ($LASTEXITCODE) { throw 'Legacy fixture compilation failed' }
+        Invoke-Setup (Join-Path $stage.FullName 'CueThread-windows-x64-Setup.exe')
+        try {
+            $extra = New-Item -ItemType File -Path "$app/resources/runtime/user-note.txt" -Value 'preserve'
+            $busy = [IO.File]::OpenRead("$app/resources/runtime/python.exe")
+            try {
+                Invoke-Setup $installer -ExpectBlocked
+                foreach ($file in $legacy) {
+                    if (!(Test-Path -LiteralPath "$app/$file")) { throw "Busy installation was modified: $file" }
+                }
+            } finally { $busy.Dispose() }
+            $user = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+            if ($user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+                # The per-user uninstaller is never run by an elevated upgrade.
+                Invoke-Setup $installer -ExpectBlocked
+                foreach ($file in $legacy) {
+                    if (!(Test-Path -LiteralPath "$app/$file")) { throw "Elevated setup modified $file" }
+                }
+                Remove-Item -LiteralPath $extra.FullName
+                return
+            }
+            Invoke-Setup $installer
+            foreach ($file in $legacy) {
+                if (Test-Path -LiteralPath "$app/$file") { throw "Obsolete file after upgrade: $file" }
+            }
+            if ((Get-Content -LiteralPath $extra.FullName -Raw) -cne 'preserve') { throw 'Unmanaged file changed' }
+            Remove-Item -LiteralPath $extra.FullName
+            Test-CueThread $app
+        } finally {
+            if (Test-Path -LiteralPath "$app/unins000.exe") { Invoke-Setup "$app/unins000.exe" }
+        }
+    } finally { Remove-Item -LiteralPath $stage.FullName -Recurse -Force }
+}
+
+function Test-CueThread($folder) {
+    if (Test-Path -LiteralPath "$folder/resources/webview2") { throw 'Unexpected full browser runtime' }
+    # Match the inventory and the signed, separately downloaded bootstrapper
+    # before verifying every application file and running the offline probes.
+    foreach ($file in 'CueThread.files.json', 'resources/MicrosoftEdgeWebview2Setup.exe') {
+        if ((Get-FileHash -LiteralPath "$folder/$file").Hash -ne (Get-FileHash -LiteralPath "dist/CueThread/$file").Hash) {
+            throw "Package mismatch: $file"
+        }
+    }
+    cargo run --locked --quiet --package cue-native-build -- verify-portable --output $folder
+    if ($LASTEXITCODE) { throw 'Native runtime validation failed' }
+    $proc = Start-Process -FilePath "$folder/CueThread.exe" -WorkingDirectory $folder -ArgumentList '--check-window' -PassThru
+    if (!$proc.WaitForExit(60000)) {
+        $proc.Kill($true)
         throw 'Timed out waiting for the WebView2 ready event'
     }
-    if ($process.ExitCode) { throw "Window initialization failed: $($process.ExitCode)" }
+    if ($proc.ExitCode) { throw "Window initialization failed with exit code $($proc.ExitCode)" }
 }
 
-# Verify the delivered ZIP, including the downloaded-file marker on managed DLLs.
-$portable = Join-Path $env:RUNNER_TEMP 'CueThread 포터블'
-7z x CueThread-windows-x64-Portable.zip "-o$portable" -bso0
-if ($LASTEXITCODE) { throw 'Portable extraction failed' }
-$folder = Join-Path $portable 'CueThread'
-if (Test-Path "$folder/resources/webview2") { throw 'Unexpected full browser runtime' }
-if (!(Test-Path "$folder/resources/MicrosoftEdgeWebview2Setup.exe")) { throw 'Missing WebView2 bootstrapper' }
-foreach ($file in 'pythonnet/runtime/Python.Runtime.dll', 'webview/lib/Microsoft.Web.WebView2.Core.dll') {
-    Set-Content -LiteralPath "$folder/resources/runtime/Lib/site-packages/$file" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
-}
-Test-CueThreadWindow $folder
-& "$folder/resources/llama-server.exe" --version
-if ($LASTEXITCODE) { throw 'Portable translation server failed' }
-& "$folder/resources/runtime/python.exe" -IB -c "import torch, sherpa_onnx, soundcard; from qwen_asr import Qwen3ASRModel; assert torch.ones(2).sum().item() == 2"
-if ($LASTEXITCODE) { throw 'Portable audio runtime failed' }
-Remove-Item -LiteralPath $portable -Recurse -Force
-
-$app = "$env:LOCALAPPDATA\Programs\CueThread"
-$data = "$env:LOCALAPPDATA\CueThread"
-$shortcut = "$([Environment]::GetFolderPath('Programs'))\CueThread.lnk"
-if (Test-Path $app) { throw 'Expected a clean runner' }
-$marker = New-Item "$data\Library\ci-check.txt" -ItemType File -Force -Value 'preserve'
-Invoke-Setup './CueThread-windows-x64-Setup.exe'
-if (!(Test-Path $shortcut)) { throw 'Missing Start menu shortcut' }
-foreach ($file in 'CueThread.exe', 'resources/runtime/python.exe', 'resources/llama-server.exe', 'CueThread.ico') {
-    if ((Get-FileHash "$app/$file").Hash -ne (Get-FileHash "CueThread/$file").Hash) {
-        throw "Installed file mismatch: $file"
+Push-Location "$PSScriptRoot/.."
+try {
+    $zip = 'CueThread-windows-x64-Portable.zip'
+    $setup = 'CueThread-windows-x64-Setup.exe'
+    foreach ($file in $zip, $setup) {
+        $hash = (Get-FileHash -LiteralPath "dist/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ((Get-Content -LiteralPath "dist/$file.sha256" -Raw).Trim() -cne "$hash  $file") {
+            throw "Invalid checksum for $file"
+        }
     }
-}
-$proc = Start-Process "$app/CueThread.exe" -ArgumentList '--model-report' -PassThru -Wait -RedirectStandardOutput "$env:RUNNER_TEMP/installed.json"
-if ($proc.ExitCode) { throw 'Installed app model scan failed' }
-Test-CueThreadWindow $app
-Invoke-Setup "$app/unins000.exe"
-if ((Test-Path "$app/CueThread.exe") -or (Test-Path $shortcut)) { throw 'Incomplete uninstall' }
-if ((Get-Content $marker.FullName) -ne 'preserve') { throw 'User data changed' }
+
+    $portable = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('CueThread 포터블 ' + [guid]::NewGuid()))
+    try {
+        7z x "dist/$zip" "-o$($portable.FullName)" -bso0
+        if ($LASTEXITCODE) { throw 'Portable extraction failed' }
+        $folder = Join-Path $portable.FullName 'CueThread'
+        # Check loading native libraries marked as downloaded from the Internet.
+        foreach ($dll in Get-ChildItem -LiteralPath "$folder/resources/runtime" -Filter '*.dll' -File) {
+            Set-Content -LiteralPath $dll.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+        }
+        Test-CueThread $folder
+    } finally { Remove-Item -LiteralPath $portable.FullName -Recurse -Force }
+
+    $app = Join-Path $env:LOCALAPPDATA 'Programs/CueThread'
+    $library = Join-Path $env:LOCALAPPDATA 'CueThread/Library'
+    $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'CueThread.lnk'
+    if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $shortcut)) { throw 'Expected a clean runner' }
+    $createdLibrary = !(Test-Path -LiteralPath $library)
+    [void][IO.Directory]::CreateDirectory($library)
+    $marker = New-Item -ItemType File -Path (Join-Path $library ('ci-check-' + [guid]::NewGuid() + '.txt')) -Value 'preserve'
+    try {
+        Invoke-Setup "dist/$setup"
+        try {
+            if (!(Test-Path -LiteralPath $shortcut)) { throw 'Missing Start menu shortcut' }
+            Test-CueThread $app
+        } finally { Invoke-Setup "$app/unins000.exe" }
+        if ((Test-Path -LiteralPath "$app/CueThread.exe") -or (Test-Path -LiteralPath "$app/resources") -or (Test-Path -LiteralPath $shortcut)) {
+            throw 'Incomplete uninstall'
+        }
+        Test-LegacyUpgrade $app "dist/$setup"
+        if ((Get-Content -LiteralPath $marker.FullName -Raw) -cne 'preserve') { throw 'User data changed' }
+    } finally {
+        if (Test-Path -LiteralPath $marker.FullName) { Remove-Item -LiteralPath $marker.FullName }
+        if ($createdLibrary -and (Test-Path -LiteralPath $library) -and !(Get-ChildItem -LiteralPath $library -Force)) {
+            [IO.Directory]::Delete($library)
+        }
+    }
+} finally { Pop-Location }

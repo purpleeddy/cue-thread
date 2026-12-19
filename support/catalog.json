@@ -38,7 +38,7 @@
       "qwen": "qwen17",
       "hy": "hy18q8",
       "description": "큰 음성 인식 모델과 정밀한 번역 모델을 함께 사용해요.",
-      "detail": "음성 인식과 번역 모두에 큰 모델을 사용합니다."
+      "detail": "음성 인식에는 1.7B 모델을, 한국어 번역에는 1.8B 8비트 모델을 사용합니다."
     },
     {
       "id": "advanced",
@@ -459,6 +459,7 @@
       ]
     },
     "speaker": {
+      "model_name": "WeSpeaker ResNet34 (VoxCeleb)",
       "files": [
         {
           "path": "wespeaker_en_voxceleb_resnet34.onnx",

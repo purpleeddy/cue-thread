@@ -15,6 +15,7 @@ fn main() {
     let sources = [
         "native/Audio.swift",
         "native/Playback.swift",
+        "native/Shortcut.swift",
         "native/Window.swift",
         "native/Device.swift",
     ];
@@ -68,6 +69,8 @@ fn main() {
     println!("cargo:rustc-link-lib=static=CueNative");
     for framework in [
         "AppKit",
+        "Carbon",
+        "CoreGraphics",
         "Foundation",
         "WebKit",
         "CoreAudio",

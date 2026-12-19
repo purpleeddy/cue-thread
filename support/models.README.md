@@ -1,86 +1,121 @@
 # CueThread 로컬 모델
 
-macOS 앱에는 이동 가능한 CPython 3.12 런타임, 음성 인식과 화자 구분에 각각 필요한 패키지, Metal용 llama-server가 들어 있습니다. 모델 설치기는 Python 표준 라이브러리와 번들 CA 인증서로 공개 HTTPS 주소에서 파일을 받습니다. 설치 목록 확인과 기기별 추천은 오프라인으로 동작합니다. UI에는 모델 파일의 경로를 보내지 않습니다.
+앱에는 Rust 설치기, 음성 처리 라이브러리, 로컬 번역 서버와 Silero VAD가 들어 있습니다. 음성 인식과 한국어 번역 모델은 [모델 관리](../docs/guide.md#모델-관리)에서 선택한 뒤 받습니다. [화자 구분 모델](speaker.README.md)은 따로 설치합니다. 설치 목록 확인과 기기별 추천은 오프라인으로 동작하며 모델 파일의 전체 경로를 화면에 전달하지 않습니다.
 
-## Apple Silicon 개발 환경에서 패키징하기
+## 개발용 실행 환경
 
-llama.cpp 커밋 `1579b02545274244eb159d204218d8dfab37baf0`, CMake, 개발용 음성 인식 환경의 mlx-qwen3-asr 0.4.4와 MLX 0.31.2를 사용합니다. 화자 구분은 별도 환경의 sherpa-onnx 2.0.4를 사용합니다. 기존 `install_models.py`와 `speaker_install.py`는 실행 시 모델을 내려받는 개발용 도구입니다. 사용자가 앱에서 설치할 때는 실행되지 않습니다.
+[운영체제별 빌드 준비](../docs/build.md#공통-준비)를 마친 뒤 저장소 최상위 폴더에서 실행하세요. 첫 명령은 고정된 버전의 네이티브 라이브러리와 번역 서버를 `target/native-resources`에 준비합니다. 기존에 설치한 모델을 읽거나 모델 가중치를 내려받지 않습니다.
 
-패키징 도구는 LocalModels와 SpeakerModels의 개발용 설치본을 읽습니다. 다른 설치본을 쓰려면 `CUETHREAD_BUILD_ASR`과 `CUETHREAD_BUILD_SPEAKER`에 각각 절대 경로를 지정합니다. `/opt/homebrew/opt/python@3.12`와 해당 Python이 사용하는 OpenSSL 3, mpdecimal, xz 라이브러리가 필요합니다.
+```sh
+cargo run --locked -p cue-native-build -- resources
+cargo build --locked -p cue-thread
+```
 
-입력이 바뀌면 `CUETHREAD_REBUILD_RUNTIME=1 bash support/build-app.sh`로 캐시를 갱신합니다. 빌드 스크립트는 사용 가능한 Developer ID가 있으면 해당 인증서로 서명하고, 없으면 임시 서명을 사용합니다. 공증은 별도 단계입니다. 공개 배포 전에 외부 구성 요소의 재배포 조건을 확인하세요.
+| 기능 | macOS · Apple Silicon | Windows · Ubuntu |
+|---|---|---|
+| Qwen3-ASR | [Rust와 MLX](../src/recognizer/mlx.rs)로 4비트·8비트 가중치 처리 | [Rust CPU 실행기](../crates/qwen-cpu)로 BF16 가중치를 읽어 32비트 부동소수점으로 연산 |
+| Whisper | whisper.cpp 1.8.3과 Metal | whisper.cpp 1.8.3과 CPU |
+| Hy-MT3 | Metal을 사용하는 `llama-server` | CPU를 사용하는 `llama-server` |
+| 음성 감지와 화자 구분 | sherpa-onnx와 ONNX Runtime | sherpa-onnx와 ONNX Runtime |
 
-## 음성 인식 실행기
-
-첫 빌드에서 `support/build_whisper.py`가 whisper.cpp v1.8.3 소스를 받아 SHA-256을 확인합니다. macOS는 Metal, Windows와 Linux는 CPU용 라이브러리를 빌드합니다. 가중치는 앱에 포함하지 않습니다. `model.bin`은 Whisper 전용이며 다른 인식 모델과 번역 모델을 따로 설치할 수 있습니다.
-
-`--model-report`에서 플랫폼별 구성 ID를 확인합니다. 예를 들어 `turbo_hy18q8`은 Whisper Large v3 Turbo Q8과 Hy-MT3 1.8B Q8을 사용합니다. 실행기 시험은 `CUETHREAD_TEST_WHISPER`에 `model.bin`이 있는 절대 경로를 지정하고 `python3 -B -m unittest tests.test_whisper`를 실행합니다.
+개발용 실행 파일은 기본적으로 `target/debug/cue-thread`이며 Windows에서는 `.exe`가 붙습니다. 배포 앱은 macOS에서 `Contents/Resources`를, Windows와 Ubuntu에서 실행 파일 옆 `resources`를 사용합니다. [빌드와 배포](../docs/build.md)에서 패키지 검사 방법을, [외부 자료와 라이선스](../docs/third-party-notices.md)에서 버전과 고지 위치를 확인할 수 있습니다.
 
 ## 모델 저장과 복구
 
-Rust 실행 파일에 포함되는 `support/catalog.json`은 파일마다 크기, SHA-256, 다운로드 주소를 지정합니다. 추천용 기본 구성과 직접 선택 목록은 분리되어 있습니다. Windows와 Linux의 음성 인식 파일은 `support/portable_catalog.json`에서 가져옵니다. 여러 구성이 같은 모델을 쓰면 구성 요소 ID를 공유합니다. 사용자가 설치를 선택하면 부족한 부분만 받습니다. 임시 파일과 최종 파일은 같은 볼륨에 두며, 필요한 여유 공간은 남은 다운로드 용량에 작업 공간 64 MiB를 더한 값입니다. 파일을 검증한 후 설치 위치로 옮깁니다. 전송이 중단되면 HTTP Range로 이어받을 수 있습니다.
+[기본 카탈로그](catalog.json)는 구성별 모델과 각 파일의 크기, SHA-256, 다운로드 주소를 지정합니다. Windows와 Linux에서는 [CPU용 목록](portable_catalog.json)을 적용해 Qwen3-ASR 가중치를 바꾸고 Apple Silicon 전용 구성을 제외합니다. [카탈로그](../src/catalog.rs)는 앱을 빌드할 때 실행 파일에 포함됩니다. 여러 구성에서 쓰는 같은 모델은 한 번만 받습니다.
 
-`~/Library/Application Support/CueThread/LocalModels`에 모델 파일, 미완료 전송과 선택 상태를 저장합니다. 평가 환경을 분리하려면 `CUETHREAD_MODEL_HOME`에 절대 경로를 지정합니다. 이전 설치본은 전체 삭제에서 제외합니다. 개별 삭제는 확인된 1세대 설치 경로에서 카탈로그와 크기 및 해시가 일치하는 파일만 지웁니다. 실행 환경과 기타 파일은 남겨 둡니다.
+| 운영체제 | 기본 저장 위치 |
+|---|---|
+| macOS | `~/Library/Application Support/CueThread/LocalModels` |
+| Windows | `%LOCALAPPDATA%\CueThread\LocalModels` |
+| Linux | `$XDG_DATA_HOME/CueThread/LocalModels`, 절대 경로가 설정되지 않았으면 `~/.local/share/CueThread/LocalModels` |
 
-목록 조회는 파일 크기와 이전 설치 명세를 확인하며 파일을 바꾸지 않습니다. 명시적으로 검증하면 모든 해시를 확인하고 손상된 파일을 제외합니다. 복구 시 새 파일을 먼저 검증하고, 교체가 중단되면 다음에 해당 구성 요소의 잠금을 얻은 작업이 복구를 마칩니다. 기존 정상 모델을 먼저 삭제할 필요가 없습니다.
+[저장 위치를 변경](../docs/guide.md#모델을-외장-ssd에-저장하려면)하면 앱이 새 위치의 `CueThread Models` 폴더로 모델을 복사하고 검사한 뒤 새 위치를 기록합니다. 원본은 남겨 둡니다. 테스트용으로는 `CUETHREAD_MODEL_HOME`에 모델 폴더의 절대 경로를 지정하세요. 이 변수나 기존 화자 모델용 `CUETHREAD_SPEAKER_HOME`이 설정된 동안은 앱에서 저장 위치를 바꿀 수 없습니다.
 
-선택이 달라지면 작업 프로세스는 최신 설치 목록에서 경로를 찾습니다. 실제 추론이 성공한 뒤 `selection.json`을 원자적으로 갱신합니다. 전환에 실패하면 기존 정상 구성을 유지합니다.
+- **목록 확인**은 파일 크기와 설치 명세를 조회합니다. 크기가 같은 손상은 **설치 확인**에서 SHA-256을 대조해야 찾을 수 있습니다. 검증에 실패한 파일은 설치 목록에서 제외합니다.
+- **다운로드**는 [Rust 설치기](../crates/model-store/src/transfer.rs)가 공개 HTTPS 주소에서 필요한 파일만 받습니다. 설치할 파일이 있으면 남은 전송량에 작업 공간 64 MiB를 더한 여유 공간이 필요합니다. 중단된 파일은 HTTP Range로 이어받습니다. 서버가 전체 파일을 보내면 해당 파일을 처음부터 다시 받습니다.
+- **설치와 복구**는 같은 저장 위치의 `partial`에서 파일을 검증한 뒤 `components`로 옮깁니다. 모델 파일을 교체하다 중단되면 다음 설치 작업에서 잠금을 얻은 뒤 복구합니다. 번역 중 **다운로드만**을 선택하면 전송한 파일을 임시 폴더에 두고 번역을 마친 뒤 검증합니다.
+- **설치 후 사용**은 내장 음성의 인식과 번역을 검사한 뒤 `selection.json`을 원자적으로 갱신합니다. 새 구성의 지연이 예상되면 기존 구성을 유지할 수 있습니다. 선택이 바뀌면 작업 프로세스는 최신 설치 목록에서 모델을 찾습니다.
+- **구성 삭제**는 목록을 미리 확인한 뒤 잠금 상태에서 대상과 해시를 다시 대조합니다. 다른 설치 구성이 쓰는 공유 파일은 유지합니다. 이전 버전의 개별 삭제는 확인된 1세대 설치 경로에서 카탈로그와 일치하는 모델 파일만 지웁니다. 음성 인식·번역 모델 **일괄 삭제**는 이전 버전 원본과 화자 모델을 남깁니다.
 
-- `--model-report`로 로컬 추천과 설치 목록을 확인합니다.
-- `--activate-installed <profile-id>`는 설치된 구성을 검증하고 성능을 측정한 뒤 활성화합니다. 모델을 내려받지 않습니다.
-- 기본 추천 구성 ID는 `light`, `balanced`, `efficient`, `accurate`, `advanced`, `maximum`입니다. 별도 화자 검사는 `speaker`를 사용합니다.
+## 터미널에서 설치 확인
+
+일반 설치와 삭제는 앱에서 진행하세요. 아래 예시는 macOS·Linux에서 개발용 모델 폴더를 지정하고 설치 목록을 확인합니다. Windows PowerShell에서는 `$env:CUETHREAD_MODEL_HOME = Join-Path $PWD 'target\model-test\LocalModels'`로 같은 위치를 지정할 수 있습니다.
+
+```sh
+export CUETHREAD_MODEL_HOME="$PWD/target/model-test/LocalModels"
+app="$PWD/target/debug/cue-thread"
+"$app" --model-report
+"$app" --model-store "$CUETHREAD_MODEL_HOME" scan
+```
+
+`--model-report`에는 구성 ID와 기기별 추천이 들어갑니다. `--model-store`는 앱 내부의 설치 작업을 직접 실행하는 개발용 명령입니다. 첫 인자는 저장 위치의 절대 경로입니다. 표준 출력에는 진행 상태와 마지막 목록이 JSON 한 줄씩 표시되며 내부 목록에는 로컬 경로가 포함될 수 있습니다.
+
+아래 첫 명령은 **Whisper Large v3 Turbo Q8과 Hy-MT3 1.8B Q8을 내려받습니다.** 설치기가 두 모델의 파일을 준비하면 앱에서 사용할 구성은 별도로 선택합니다. 이미 설치한 구성이라면 첫 명령을 생략하세요.
+
+```sh
+"$app" --model-store "$CUETHREAD_MODEL_HOME" install turbo_hy18q8
+"$app" --model-store "$CUETHREAD_MODEL_HOME" verify turbo_hy18q8
+"$app" --benchmark-installed turbo_hy18q8
+```
+
+`verify`는 파일을 검사합니다. `--benchmark-installed`는 설치 파일을 검증하고 실제 인식과 번역을 측정해 추천용 결과만 저장합니다. 두 명령 모두 모델을 받지 않습니다.
+
+`--activate-installed`는 같은 검사를 거친 뒤 **해당 저장 위치에서 사용할 구성을 변경합니다.** 이후 준비 상태, 예문 번역, 음성 입력부터 자막까지의 동작을 순서대로 확인합니다.
+
+```sh
+"$app" --activate-installed turbo_hy18q8
+"$app" --model-status
+"$app" --check-local-translation
+"$app" --replay-pcm support/sample.pcm
+```
 
 ## 기기별 모델 추천
 
-설치 목록은 모든 구성을 담고 있습니다. 선택 화면은 `tiers`의 순서대로 네 가지를 표시합니다. 실행과 설치 조건을 만족할 때만 `recommended`에 추천 ID가 들어갑니다. 앱을 열거나 다시 분석해도 사용자가 선택하기 전에는 다운로드하거나 전환하지 않습니다. 네 칸 밖의 설치 모델도 설정에서 관리할 수 있습니다. 7B 번역 모델 두 가지는 `accurate`와 같은 1.7B 음성 인식 모델을 사용합니다.
+설치 목록에는 현재 플랫폼에서 쓸 수 있는 모든 구성이 들어갑니다. 기본 추천 구성은 `light`, `balanced`, `efficient`, `accurate`, `advanced`, `maximum`입니다. Rust는 기본 여섯 조합에서 추천을 먼저 고르고 `tiers`에 비교할 네 구성을 담습니다. `recommended`가 비어 있으면 `reason`에 이유를 제공합니다. 사용자가 선택한 조합과 추천이 달라도 자동으로 다운로드하거나 바꾸지 않습니다.
 
-| 메모리와 추가 조건 | 기본 표시 순서 |
-|---|---|
-| 기본 구성 | 가볍게 → 균형 있게 → 인식 강화 → 정확도 우선 |
-| 32 GiB 이상. Mac은 Metal 한도 20 GiB 이상과 CPU 10코어 이상, CPU 전용은 물리 12코어 이상 | 가볍게 → 균형 있게 → 정확도 우선 → 번역 강화 |
-| 48 GiB 이상. Mac은 Metal 한도 32 GiB 이상과 CPU 12코어 이상, CPU 전용은 물리 16코어 이상 | 가볍게 → 정확도 우선 → 번역 강화 → 최고 사양 |
+[기기별 모델 추천과 검증](../docs/design/DEVICE_RECOMMENDATIONS.md)에 Apple Silicon과 CPU 전용 환경의 자원 기준, 실제 기기에서 측정한 지연과 재현 방법을 정리했습니다. 계산은 [기기 정책](../src/device.rs)과 [추천 순서](../src/device/recommendation.rs)가 담당합니다.
 
-표시 그룹을 정할 때만 총 메모리를 가장 가까운 GiB로 반올림합니다. 추천에는 실제 가용 메모리와 남은 설치 용량을 사용합니다. 필요하면 기존에 잘 동작하던 구성이나 더 가벼운 대안을 네 칸에 포함합니다. 이 수치는 기기별 성능을 추정하기 위한 설계 기준입니다.
+내장 음성의 길이에 비해 인식 연산이 오래 걸리거나 첫 번역이나 최종 번역이 늦으면 `slow`에 기록합니다. 시간 한도의 80%에 도달하면 `limited`로 표시해 자동 추천에서 제외합니다. 더 큰 조합에서 같은 지연이 예상되면 해당 조합도 실측 전까지 제외합니다.
 
-Metal 환경에서 7B Q4와 Q8의 실행 속도를 긍정적으로 추정하려면 각각 공유 메모리 여유가 14 GiB와 22 GiB 이상이고 복사 처리량이 85 GB/s와 150 GB/s 이상이어야 합니다. CPU 검사도 통과해야 하며, 발열과 메모리 압력이 낮고 CPU 부하가 50% 미만이어야 합니다. CPU와 Metal 검사 모두 짧은 측정 세 번의 중앙값을 사용합니다. 복사 처리량은 추론 속도의 간접 지표입니다. CPU 전용 환경에서는 해당 기기에서 내장 음성 검사를 통과한 7B 구성만 추천합니다. VRAM을 시스템 RAM에 더하지 않습니다.
-
-실시간 재생 속도에 맞춘 내장 음성 검사에서 다음 중 하나에 해당하면 지연 가능성을 표시합니다.
-
-- 인식 연산 시간이 음성 길이 이상입니다.
-- 첫 번역이 없거나 표시까지 4.5초를 초과합니다.
-- 음성이 끝난 뒤 번역 확정까지 2초를 초과합니다.
-
-음성 인식 자체가 느리면 같은 인식 모델을 쓰는 미검증 구성에도 반영합니다. 번역 지연만으로 다른 구성을 모두 제외하지 않습니다. 같은 대형 인식 모델과 더 작은 번역 모델을 쓴 결과가 위 시간 한도 중 하나의 80% 이상이면 아직 시험하지 않은 7B 상향 추천을 보류합니다. 80%는 처리 여유를 두기 위한 정책값입니다.
-
-기기 특성, 플랫폼, 샘플, 구성 파일 해시와 검사 방식 버전에 따라 측정값을 재사용합니다. 추론이나 시간 판정 규칙이 바뀌면 `src/setup.rs`의 `BENCHMARK_REVISION`을 올립니다. 키가 없거나 달라지면 측정값만 무효화합니다. 기존 선택, 모델과 세션 기록은 유지합니다.
+기기 특성, 앱 버전, 플랫폼, 샘플, 구성 파일 해시와 검사 방식 버전에 따라 측정값을 재사용합니다. 추론 방식이나 저장하는 시간값과 `slow`의 판정 규칙이 바뀌면 `src/setup.rs`의 `BENCHMARK_REVISION`을 올립니다. 키가 없거나 달라지면 측정값만 무효화합니다. 기존 선택, 모델과 세션 기록은 유지합니다.
 
 ## 추론과 스트리밍
 
-추론은 로컬 절대 경로의 모델을 사용하며 모델을 갱신하지 않습니다. 어댑터는 16 kHz 모노 PCM을 Rust와 Python 사이의 파이프로 전달하고 임시 음성·전사 파일을 만들지 않습니다. Qwen은 `Session`을 재사용합니다. Hy-MT3는 앱이 시작한 llama-server에 연결합니다. 서버는 `127.0.0.1`에서만 대기하고 매번 임의의 API 키를 생성하며 웹 UI와 로그를 끄고 `--offline`으로 실행됩니다.
+[음성 인식 작업 프로세스](../src/recognizer.rs)는 같은 앱 실행 파일을 `--recognizer`로 실행합니다. 모델 폴더에 `model.bin`이 있으면 Whisper를 사용합니다. Qwen3-ASR은 해당 플랫폼용 설정과 가중치를 읽습니다. 인식 과정에서 모델을 갱신하거나 임시 음성·전사 파일을 만들지 않습니다.
 
-Python 작업 프로세스는 외부 DNS와 소켓 연결을 차단하고 프록시를 무시하며 Hub 다운로드와 원격 측정을 끕니다. 전사 내용은 실행하지 않습니다. 번역 어댑터는 이전 문자열을 최대 세 개까지 받습니다. 선택적으로 실행하는 Qwen 2차 인식은 최대 30초의 음성을 받으며 추가 정렬 및 화자 구분 모델을 끕니다.
+1. `stream_start_for(channel)`로 발화를 시작합니다. 시스템 소리 0번과 마이크 1번은 가중치를 공유하고 인식 상태를 따로 유지합니다.
+2. `stream_append_for(channel, pcm, finish, behind)`에 시간순으로 16 kHz 모노 S16LE 음성을 한 번에 최대 1초씩 전달합니다. `behind`는 입력 처리가 밀렸는지 나타냅니다. 갱신 시점 전에는 빈 결과나 직전 결과가 나올 수 있습니다.
+3. 발화가 끝나면 `finish`를 설정해 남은 음성을 처리합니다. 마지막 패킷은 비어 있어도 됩니다. 발화를 버릴 때는 `stream_discard_for(channel)`을 호출합니다.
 
-기본 인식은 0.4.4 런타임의 `Session.init_streaming`, `feed_audio`, `finish_streaming`을 호출합니다. 하나의 세션이 시스템 소리 0번과 마이크 1번의 독립 상태를 관리해 1.7B 가중치를 중복 로드하지 않습니다.
+[macOS의 Qwen3-ASR](../src/recognizer/streaming.rs)은 처음에 500밀리초 무음으로 예열합니다. 기본 갱신 간격은 500밀리초이며 입력 처리가 밀리면 간격을 늘릴 수 있습니다. [Whisper와 CPU용 Qwen3-ASR](../src/recognizer/windowed.rs)은 첫 1초가 모이면 인식을 시도하고 이후 처리 시간에 따라 1~4초 간격으로 중간 결과를 갱신합니다. 별도 재인식 요청은 최대 30초의 음성을 받습니다.
 
-1. `stream_start_for(channel)`은 최초 한 번 500ms 무음으로 예열하고 결과를 버립니다. 새 발화 상태를 만들고 이후에도 모델은 유지합니다.
-2. `stream_append_for(channel, pcm, finish)`에 시간순으로 16 kHz s16le 음성을 한 번에 최대 1초씩 전달합니다. 권장 호출 간격은 250~500ms입니다. SDK가 짧은 패킷을 모아 500ms마다 디코딩하므로 그 전에 빈 결과가 나올 수 있습니다.
-3. 음성 감지기가 휴지를 찾으면 `finish`를 설정합니다. 마지막 패킷이 비어 있어도 됩니다. 이후 새 발화를 시작합니다.
+`StreamTranscript.text`는 현재 발화 전체의 후보입니다. `stable_text`는 현재 후보의 앞부분과 일치하는지 확인한 값이며 발화가 끝나기 전에는 바뀔 수 있습니다. `is_final`은 발화 종료를 뜻합니다. 인식 작업 프로세스가 종료되면 두 채널의 상태가 모두 사라지므로 사용하던 채널을 다시 시작해야 합니다.
 
-SDK는 최대 12초의 음향 구간을 처리하며 무음 확정, 단어 이월, 앞부분 수정과 8초 단위 인코더·KV 블록 재사용을 관리합니다. 음성 구간이 늘어날 때마다 다시 디코딩합니다. 두 입력은 한 작업 프로세스를 공유합니다.
-
-`StreamTranscript.text`는 현재 발화 전체의 인식 후보입니다. `is_final`은 호출자가 VAD로 판단한 발화 종료를 뜻합니다. `stable_text`는 SDK가 제안한 안정 구간이 현재 결과의 접두사인지 확인한 값입니다. 이후에도 수정될 수 있고 SDK는 변경 가능 부분을 별도 필드로 제공하지 않습니다. 작업 프로세스 실패와 취소는 두 채널의 상태를 모두 초기화하므로 복구 후 두 활성 채널을 다시 시작합니다.
+[로컬 번역](../src/models/hy/transport.rs)은 앱이 시작한 [llama-server](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/tools/server/README.md)에 현재 원문과 앞 문장 최대 세 개를 전달할 수 있습니다. 서버는 `--offline`으로 실행하고 웹 UI와 로그는 끕니다. macOS와 Linux에서는 사용자 전용 임시 폴더의 Unix 소켓을, Windows에서는 `127.0.0.1`의 임시 포트를 사용합니다. 연결할 때마다 상대 프로세스가 앱이 시작한 서버인지 확인하고 번역 요청에는 서버를 시작할 때 생성한 임의의 인증 키를 사용합니다.
 
 ## 중단과 검증
 
-첫 모델 로딩 제한은 90초입니다. 예열 후에는 번역 25초, 음성 인식 40초까지 기다립니다. 오류가 발생하면 해당 작업 프로세스 그룹을 종료해 늦은 응답이 새 요청에 섞이지 않게 합니다. 앱은 작업별로 `set_cancellation(Arc<AtomicU64>, expected)`을 호출하고 정지·재시작 시 세대 번호를 올립니다. 대기 중 50ms마다 취소 여부를 검사합니다.
+[음성 인식](../src/models.rs)의 모델 로딩과 요청별 제한 시간은 macOS에서 각각 90초와 40초, Windows와 Linux에서 180초와 120초입니다. 번역 서버 준비에는 최대 80초, [기본 번역 요청](../src/models/hy/style.rs)에는 20초를 둡니다. 중단하거나 다시 시작하면 작업 세대 번호가 바뀝니다. 응답을 기다리는 동안 취소 여부를 확인하고 실패한 프로세스를 정리해 이전 응답이 새 요청에 섞이지 않게 합니다.
 
-`Models::stop()`은 로드한 작업 프로세스를 해제합니다. Unix에서 Rust의 Drop은 TERM과 KILL 순서로 종료를 요청하고 자식 프로세스를 회수합니다. Python은 EOF와 TERM을 처리하고 부모 앱의 강제 종료도 감시합니다. 회의 재생 벤치마크는 버전이 고정된 4.38 GB 설치본으로 대상 Mac에서 실행합니다.
+`Models::stop()`은 로드한 인식 작업 프로세스와 번역 서버를 해제합니다. [프로세스 관리 코드](../src/runtime_process.rs)는 macOS와 Linux에서 전용 프로세스 그룹에 종료를 요청하고 필요하면 강제 종료합니다. Windows는 작업 개체를 사용합니다.
 
-다음 검사는 모델을 내려받지 않습니다.
+다음 검사는 모델을 내려받지 않습니다. 설치기 단위 테스트와 실제 실행 파일의 설치 명령, 음성 인식과 번역 코드를 검사합니다.
 
 ```sh
-python3 -I -B tests/test_model_support.py
-cargo test --offline --locked models::tests
+cargo test --locked -p cue-model-store
+cargo test --locked --test model_install
+cargo test --locked --bin cue-thread recognizer::tests
+cargo test --locked --bin cue-thread models::
 ```
 
-관련 구현은 [Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF), [Hy-MT3 7B](https://huggingface.co/tencent/Hy-MT3-7B-GGUF), [mlx-qwen3-asr v0.4.4 세션 API](https://github.com/moona3k/mlx-qwen3-asr/blob/v0.4.4/mlx_qwen3_asr/session.py)와 [고정 커밋의 llama.cpp 서버 문서](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/tools/server/README.md)에서 확인할 수 있습니다.
+실제 가중치를 쓰는 검사는 기본 실행에서 제외됩니다. 위에서 설치한 `turbo_hy18q8`을 쓰는 예입니다. `CUETHREAD_TEST_ASR`에는 `model.bin`이 들어 있는 폴더를, `CUETHREAD_TEST_GGUF`에는 번역 파일의 절대 경로를 지정하세요.
+
+```sh
+CUETHREAD_TEST_ASR="$CUETHREAD_MODEL_HOME/components/turbo" \
+  cargo test --locked --bin cue-thread bundled_recognizer -- --ignored
+CUETHREAD_TEST_GGUF="$CUETHREAD_MODEL_HOME/components/hy18q8/Hy-MT3-1.8B-Q8_0.gguf" \
+  cargo test --locked --bin cue-thread catalog_auth_glossary_and_parent_pipe -- --ignored
+```
+
+첫 검사는 내장 음성의 일괄 인식과 두 입력의 스트리밍 상태를 확인합니다. 같은 방법으로 해당 플랫폼에 맞는 Qwen3-ASR 폴더도 지정할 수 있습니다. 둘째 검사는 인증 없는 번역 요청 거부, 용어집 적용과 부모 프로세스의 파이프가 닫힌 뒤 서버 종료를 확인합니다.

@@ -1,4 +1,4 @@
-//! Shared local Python runtime, worker lifetime and bounded line protocol.
+//! Local worker lifetime, network isolation and bounded line protocol.
 use std::{
     io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
@@ -10,6 +10,38 @@ use std::{
 use std::{os::unix::process::CommandExt, time::Duration};
 
 const MAX_LINE: usize = 1_500_000;
+
+pub(crate) fn run_worker(worker: fn() -> i32) -> ! {
+    #[cfg(unix)]
+    {
+        let limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: The limit is initialized and lives through the call. Only
+        // this process is affected. getppid has no pointer arguments.
+        if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } != 0 {
+            std::process::exit(1);
+        }
+        // A model may be inside a long native decode when its parent exits
+        // and cannot observe stdin EOF. Windows uses a kill-on-close job.
+        // SAFETY: getppid has no arguments or preconditions.
+        let parent = unsafe { libc::getppid() };
+        if parent <= 1 {
+            std::process::exit(1);
+        }
+        thread::spawn(move || {
+            loop {
+                thread::sleep(Duration::from_millis(500));
+                // SAFETY: Only read our own parent process identifier.
+                if unsafe { libc::getppid() } != parent {
+                    std::process::exit(1);
+                }
+            }
+        });
+    }
+    std::process::exit(worker())
+}
 
 /// Every model process and its descendants share a dedicated group. Timeout,
 /// normal stop, installer error, and Models::drop all reap owned children.
@@ -42,18 +74,25 @@ impl Drop for Process {
     fn drop(&mut self) {
         #[cfg(unix)]
         {
-            unsafe extern "C" {
-                fn kill(pid: i32, signal: i32) -> i32;
-            }
             let group = -(self.child.id() as i32);
-            // TERM first, then a bounded KILL even if Python has already exited:
-            // a llama-server grandchild may still hold the group open.
-            unsafe {
-                kill(group, 15);
-            }
-            thread::sleep(Duration::from_millis(100));
-            unsafe {
-                kill(group, 9);
+            // Keep termination scoped to the process group created in spawn.
+            // A completed scan normally has no group left at this point.
+            // SAFETY: Signal numbers and the negative child PGID are valid.
+            if unsafe { libc::kill(group, libc::SIGTERM) } == 0 {
+                let until = std::time::Instant::now() + Duration::from_millis(100);
+                loop {
+                    let _ = self.child.try_wait();
+                    // SAFETY: Signal zero tests for surviving descendants.
+                    if unsafe { libc::kill(group, 0) } != 0 {
+                        break;
+                    }
+                    if std::time::Instant::now() >= until {
+                        // SAFETY: This is the same dedicated group.
+                        unsafe { libc::kill(group, libc::SIGKILL) };
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
             }
         }
         let _ = self.child.kill();
@@ -95,7 +134,7 @@ pub(crate) fn line_channel(
 }
 
 // The installer is the only worker with an unrestricted network path.
-// Apply the policy before loading Python so native modules and children inherit it.
+// Apply the policy before loading any library so child processes inherit it.
 #[cfg(target_os = "macos")]
 const OFFLINE: &str = r#"(version 1)
 (allow default)
@@ -134,98 +173,290 @@ pub(crate) fn download_command(executable: &Path) -> Command {
     configure(Command::new(executable))
 }
 
+// A terminal-launched app can inherit a provider login. The desktop host,
+// local models and installer never need it, including for model downloads.
+fn exclude_runtime_variable(key: &str) -> bool {
+    let name = key.to_ascii_uppercase();
+    [
+        "PYTHON",
+        "LLAMA_",
+        "GGML_",
+        "AIP_",
+        "MLX_",
+        "DYLD_",
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "HF_",
+        "HUGGING_FACE_",
+        "CLAUDE_",
+        "ANTHROPIC_",
+        "CODEX_",
+        "OPENAI_",
+        "GEMINI_",
+        "AGY_",
+        "ANTIGRAVITY_",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+        || matches!(
+            name.as_str(),
+            "GOOGLE_API_KEY" | "GOOGLE_APPLICATION_CREDENTIALS"
+        )
+        || name.ends_with("_PROXY")
+}
+
 fn configure(mut command: Command) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
-        command.args(["-X", "utf8"]);
     }
     for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        if name.starts_with("PYTHON")
-            || name.starts_with("LLAMA_")
-            || name.starts_with("HF_")
-            || name.starts_with("HUGGING_FACE_")
-            || name.to_ascii_lowercase().ends_with("_proxy")
-        {
+        if exclude_runtime_variable(&key.to_string_lossy()) {
             command.env_remove(&key);
         }
     }
     command
-        .env("HF_HUB_OFFLINE", "1")
-        .env("HF_HUB_DISABLE_TELEMETRY", "1")
-        .env("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1")
-        .env("TRANSFORMERS_OFFLINE", "1")
         .env("DO_NOT_TRACK", "1")
-        .env("TOKENIZERS_PARALLELISM", "false");
+        .env("GGML_NO_BACKTRACE", "1");
+    #[cfg(unix)]
+    {
+        #[cfg(target_os = "linux")]
+        let owner = std::process::id();
+        // SAFETY: The pre-exec closure runs only async-signal-safe system
+        // calls. No allocation, locks, or access to the environment here.
+        unsafe {
+            command.pre_exec(move || {
+                let limit = libc::rlimit {
+                    rlim_cur: 0,
+                    rlim_max: 0,
+                };
+                if libc::setrlimit(libc::RLIMIT_CORE, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != owner {
+                        return Err(std::io::Error::from_raw_os_error(libc::ECHILD));
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
     command
 }
 
+/// Runtime code is only loaded next to the executable. Never use a model
+/// directory, shell search path, or the working directory as a code source.
 pub(crate) fn resources() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let parent = exe.parent()?;
-    #[cfg(not(target_os = "macos"))]
-    return Some(parent.join("resources"));
     #[cfg(target_os = "macos")]
-    (parent.file_name()? == "MacOS").then(|| parent.parent().unwrap().join("Resources"))
-}
-
-pub(crate) fn runtime_python() -> PathBuf {
-    if let Some(base) = resources() {
-        let executable = base.join(if cfg!(windows) {
-            "runtime/python.exe"
-        } else {
-            "runtime/bin/python3"
-        });
-        if cfg!(target_os = "macos") || base.join("runtime").is_dir() {
-            return executable;
+    if parent.file_name()? == "MacOS" {
+        return Some(parent.parent()?.join("Resources"));
+    }
+    #[cfg(any(test, debug_assertions))]
+    {
+        let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/native-resources");
+        if local.is_dir() && !parent.join("resources").exists() {
+            return Some(local);
         }
     }
-    std::env::var_os("CUETHREAD_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            if cfg!(windows) {
-                "python.exe"
-            } else {
-                "python3"
-            }
-            .into()
-        })
+    Some(parent.join("resources"))
 }
 
-#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn server_path() -> Option<PathBuf> {
+    Some(resources()?.join(if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    }))
+}
+
+pub(crate) fn worker_path() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(exe) = std::env::var_os("CUETHREAD_TEST_EXECUTABLE") {
+        let exe = PathBuf::from(exe);
+        return (exe.is_absolute() && exe.is_file())
+            .then_some(exe)
+            .ok_or_else(|| "테스트할 실행 파일을 찾지 못했습니다.".to_owned());
+    }
+    std::env::current_exe().map_err(|_| "앱의 실행 파일을 찾지 못했습니다.".to_owned())
+}
+
+pub(crate) fn native_library(stem: &str) -> Result<libloading::Library, String> {
+    let error = "앱에 포함된 음성 처리 라이브러리를 열지 못했습니다.";
+    if !matches!(
+        stem,
+        "ct_mlx" | "ct_whisper" | "libsherpa-onnx-c-api" | "sherpa-onnx-c-api"
+    ) {
+        return Err(error.into());
+    }
+    let base = resources().ok_or(error)?;
+    let directory = base.join("runtime");
+    let file = directory
+        .join(stem)
+        .with_extension(std::env::consts::DLL_EXTENSION);
+    if !file.is_absolute() || file.is_symlink() || directory.is_symlink() || !file.is_file() {
+        return Err(error.into());
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: Restrict DLL resolution to the application's library directory
+        // and System32. The import name is fixed and the path is absolute.
+        use windows_sys::Win32::System::LibraryLoader::{
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
+        unsafe {
+            libloading::os::windows::Library::load_with_flags(
+                &file,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        }
+        .map(Into::into)
+        .map_err(|_| error.to_owned())
+    }
+    #[cfg(not(windows))]
+    {
+        // SAFETY: Only load the application's native libraries. Their function
+        // pointers remain local to the owning process and live library handle.
+        unsafe { libloading::Library::new(file) }.map_err(|_| error.to_owned())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn a_busy_worker_exits_if_its_owner_is_force_quit() {
+        use std::{io::Write, process::Stdio, time::Duration};
+
+        const CASE: &str = "runtime_process::tests::a_busy_worker_exits_if_its_owner_is_force_quit";
+        const ROLE: &str = "CUETHREAD_TEST_OWNER_ROLE";
+        let command = |role| {
+            let mut c = Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", CASE, "--nocapture"]).env(ROLE, role);
+            c
+        };
+        match std::env::var(ROLE).as_deref() {
+            Ok("worker") => run_worker(|| {
+                // Simulate a native model call that cannot observe stdin EOF.
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "worker-in-decode").unwrap();
+                out.flush().unwrap();
+                thread::sleep(Duration::from_secs(15));
+                1
+            }),
+            Ok("owner") => {
+                let mut worker = Process::spawn(&mut configure(command("worker"))).unwrap();
+                let _ = worker.child.wait();
+                return;
+            }
+            _ => {}
+        }
+
+        // Only our two subprocesses own the pipe's write end. EOF after killing
+        // the owner proves that no decoders survived, without polling global PIDs.
+        let mut owner = command("owner").stdout(Stdio::piped()).spawn().unwrap();
+        let stdout = owner.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if line.unwrap().ends_with("worker-in-decode") {
+                    let _ = tx.send(true);
+                }
+            }
+            let _ = tx.send(false);
+        });
+        let started = rx.recv_timeout(Duration::from_secs(10));
+        let _ = owner.kill();
+        let _ = owner.wait();
+        assert_eq!(started, Ok(true));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(4)), Ok(false));
+    }
+
+    #[test]
+    fn ordinary_workers_do_not_inherit_provider_credentials_or_proxies() {
+        for key in [
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "LLAMA_ARG_MODEL_URL",
+            "AIP_MODE",
+            "aip_http_port",
+            "GGML_BACKEND_PATH",
+            "DYLD_INSERT_LIBRARIES",
+            "LD_PRELOAD",
+            "Anthropic_Api_Key",
+            "openai_api_key",
+            "CODEX_HOME",
+            "Gemini_Api_Key",
+            "GOOGLE_API_KEY",
+            "google_application_credentials",
+            "AGY_AUTH_TOKEN",
+            "Antigravity_Api_Key",
+            "HF_TOKEN",
+            "PYTHONPATH",
+            "Https_Proxy",
+        ] {
+            assert!(exclude_runtime_variable(key));
+        }
+        for key in [
+            "HOME",
+            "PATH",
+            "CUETHREAD_MODEL_HOME",
+            "GOOGLE_CLOUD_PROJECT",
+            "DISPLAY",
+            "USERPROFILE",
+        ] {
+            assert!(!exclude_runtime_variable(key));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn inference_and_descendants_cannot_use_ip_even_on_loopback() {
-        // No user data, public destination, DNS, or Python audit hook is used.
-        let checks = r#"
-import errno, socket
-for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
-    for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
-        try:
-            with socket.socket(family, kind) as s:
-                s.settimeout(1)
-                if kind == socket.SOCK_STREAM:
-                    s.connect((host, 9))
-                else:
-                    s.sendto(b"", (host, 9))
-        except PermissionError as e:
-            assert e.errno in (errno.EACCES, errno.EPERM)
-        else:
-            raise AssertionError("unexpected IP access")
-"#;
-        for local_socket in [false, true] {
-            let result = inference_command(Path::new("/usr/bin/python3"), local_socket)
-                .args(["-I", "-B", "-c", "import sys,subprocess; exec(sys.argv[1]); subprocess.run([sys.executable, '-I', '-B', '-c', sys.argv[1]], check=True)",checks])
-                .output().unwrap();
+        use std::{
+            io::ErrorKind,
+            net::{SocketAddr, TcpStream, UdpSocket},
+        };
+        const DEPTH: &str = "CUE_SANDBOX_TEST_DEPTH";
+        const CASE: &str =
+            "runtime_process::tests::inference_and_descendants_cannot_use_ip_even_on_loopback";
+        let exe = std::env::current_exe().unwrap();
+        let launch = |mut command: Command, depth: &str| {
+            let output = command
+                .args(["--exact", CASE, "--nocapture"])
+                .env(DEPTH, depth)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
             );
+        };
+        if let Ok(depth) = std::env::var(DEPTH) {
+            for target in ["127.0.0.1:9", "[::1]:9"] {
+                let addr: SocketAddr = target.parse().unwrap();
+                let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(1)).unwrap_err();
+                assert_eq!(tcp.kind(), ErrorKind::PermissionDenied);
+                let udp = UdpSocket::bind(SocketAddr::new(addr.ip(), 0))
+                    .and_then(|s| s.send_to(&[], addr))
+                    .unwrap_err();
+                assert_eq!(udp.kind(), ErrorKind::PermissionDenied);
+            }
+            if depth == "1" {
+                launch(Command::new(exe), "2");
+            }
+            return;
+        }
+        for local_socket in [false, true] {
+            launch(inference_command(&exe, local_socket), "1");
         }
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{captions::CaptionStatus, live::InputSource};
+use crate::{captions::Captions, live::InputSource};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
@@ -64,6 +64,82 @@ fn archive_keeps_both_languages_and_reopens_older_captions() {
 }
 
 #[test]
+fn saved_history_and_markdown_pair_korean_only_with_the_corrected_english() {
+    use std::time::{Duration, Instant};
+
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    for (index, result) in [
+        Err("연결 실패".into()),
+        Ok("50이었습니다.".into()),
+        Ok("40이었습니다.".into()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = index as u64 + 1;
+        let start = index as i64 * 2000;
+        let at = now + Duration::from_millis(start as u64);
+        let ready = at + Duration::from_secs(1);
+        captions.ingest(
+            id,
+            start,
+            start + 1000,
+            false,
+            "It was 15.",
+            vec![],
+            false,
+            at,
+        );
+        let preview = captions.next_translation(ready).unwrap();
+        assert!(captions.translated(&preview, Ok("15였습니다.".into())));
+        captions.ingest(
+            id,
+            start,
+            start + 1200,
+            true,
+            "It was 50.",
+            vec![],
+            false,
+            ready,
+        );
+        let correction = captions.next_translation(ready).unwrap();
+        assert!(captions.translated(&correction, result));
+    }
+    captions.stop();
+
+    let draft = Draft::start();
+    let parent = TestDirectory(std::env::temp_dir().join(format!("cue-correction-{}", draft.id)));
+    let save = Save {
+        id: draft.id,
+        title: "수정된 자막".into(),
+        created_at_ms: draft.created_at_ms,
+        elapsed_ms: 6000,
+        include_audio: false,
+        captions: captions.archive(),
+    };
+    let (meta, path) = save_record(&parent.0, save).unwrap();
+    let opened = read_record(meta, &path).unwrap();
+    let rows = opened.captions();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.english == "It was 50."));
+    assert!(rows[0].korean.is_empty());
+    assert!(rows[0].status == CaptionStatus::Untranslated);
+    assert!(rows[0].reason.contains("연결 실패"));
+    assert_eq!(rows[1].korean, "50이었습니다.");
+    assert!(rows[1].status == CaptionStatus::Final);
+    assert_eq!(rows[2].korean, "40이었습니다.");
+    assert!(rows[2].status == CaptionStatus::Uncertain);
+
+    let markup = fs::read_to_string(path.join("번역.md")).unwrap();
+    assert_eq!(markup.matches("> It was 50.").count(), 3);
+    assert!(!markup.contains("15였습니다."));
+    assert!(markup.contains("50이었습니다.\n\n> It was 50."));
+    assert_eq!(markup.matches("**확인 필요**").count(), 1);
+    assert!(markup.contains("**확인 필요**\n\n40이었습니다.\n\n> It was 50."));
+}
+
+#[test]
 fn trash_moves_only_the_selected_archive_and_preserves_failed_moves() {
     let draft = Draft::start();
     let parent =
@@ -92,7 +168,8 @@ fn trash_moves_only_the_selected_archive_and_preserves_failed_moves() {
         ))
         .is_err()
     );
-    assert!(trash_record(&root, &mut records, &selected.id, |_| false).is_err());
+    let error = trash_record(&root, &mut records, &selected.id, |_| false).unwrap_err();
+    assert!(error.contains("휴지통") && error.contains(FILE_MANAGER));
     assert_eq!(records.len(), 2);
 
     let trashed = parent.0.join("trashed");
@@ -151,7 +228,8 @@ fn trash_audio_preserves_captions_and_updates_index_only_after_success() {
         0o600
     );
     let mut records = read_index(root).unwrap();
-    assert!(trash_audio(root, &mut records, &draft.id, |_| false).is_err());
+    let error = trash_audio(root, &mut records, &draft.id, |_| false).unwrap_err();
+    assert!(error.contains("휴지통") && error.contains(FILE_MANAGER));
     assert_eq!(records[0].0.audio_bytes, 4);
     assert_eq!(read_index(root).unwrap()[0].0.audio_bytes, 4);
     let trashed = root.join("trashed");
@@ -166,6 +244,26 @@ fn trash_audio_preserves_captions_and_updates_index_only_after_success() {
     assert!(trashed.join(TIMELINE).is_file());
     assert_eq!(read_record(updated, &path).unwrap().captions().len(), 1);
     assert!(path.join("번역.md").is_file());
+}
+
+#[test]
+fn failed_metadata_update_does_not_claim_the_recording_failed_to_move() {
+    let draft = Draft::start();
+    let parent = TestDirectory(std::env::temp_dir().join(format!("cue-meta-{}", draft.id)));
+    let root = &parent.0;
+    audio_draft(root, &draft);
+    let (_, folder) = save_record(root, audio_save(&draft)).unwrap();
+    let mut records = read_index(root).unwrap();
+    let error = trash_audio(root, &mut records, &draft.id, |audio| {
+        fs::rename(audio, root.join("trashed")).unwrap();
+        // Make just the final metadata rename fail, without changing permissions.
+        fs::rename(folder.join(META), folder.join("original.json")).unwrap();
+        fs::create_dir(folder.join(META)).unwrap();
+        true
+    })
+    .unwrap_err();
+    assert!(error.contains("휴지통으로 옮겼지만") && error.contains("기록 정보"));
+    assert_eq!(records[0].0.audio_bytes, 0);
 }
 
 #[test]

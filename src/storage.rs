@@ -7,6 +7,13 @@ use std::{
     path::PathBuf,
 };
 
+#[cfg(target_os = "macos")]
+pub(crate) const FILE_MANAGER: &str = "Finder";
+#[cfg(windows)]
+pub(crate) const FILE_MANAGER: &str = "파일 탐색기";
+#[cfg(target_os = "linux")]
+pub(crate) const FILE_MANAGER: &str = "파일 관리자";
+
 pub fn data_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let root = PathBuf::from(env::var_os("HOME")?).join("Library/Application Support");

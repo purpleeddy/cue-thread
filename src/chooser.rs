@@ -1,0 +1,349 @@
+//! A quick choice changes translation only. The installed profile still owns
+//! recognition, installation checks, and the guaranteed local fallback.
+use crate::{inventory, models, storage};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+#[cfg(feature = "private-cli")]
+pub(crate) mod external;
+
+#[derive(Clone, Serialize)]
+struct Choice {
+    id: String,
+    name: String,
+    provider: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preset: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
+    #[serde(skip)]
+    profile: String,
+    #[cfg(feature = "private-cli")]
+    efforts: Vec<String>,
+    #[cfg(feature = "private-cli")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_effort: Option<String>,
+    #[cfg(feature = "private-cli")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    has_persistent: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Selection {
+    pub id: String,
+    #[cfg(feature = "private-cli")]
+    #[serde(default)]
+    pub effort: String,
+    #[cfg(feature = "private-cli")]
+    #[serde(default)]
+    pub automatic: bool,
+    #[cfg(feature = "private-cli")]
+    pub consent_version: Option<u64>,
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Preferences {
+    favorites: Vec<String>,
+    recent: Vec<String>,
+    // A quick pick is valid only for the installation it came from.
+    base: String,
+    local: String,
+}
+
+// An earlier load failure must not undo a later choice of the same model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocalProfile {
+    pub id: String,
+    generation: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Chooser {
+    directory: Option<PathBuf>,
+    prefs: Preferences,
+    local: Vec<Choice>,
+    default_id: String,
+    // An utterance already in progress keeps its original local translator,
+    // even if the recognizer reports it after the next choice.
+    changes: Vec<(i64, Option<LocalProfile>)>,
+    generation: u64,
+    notice: String,
+    #[cfg(feature = "private-cli")]
+    pub(crate) external: external::External,
+}
+
+impl Chooser {
+    pub(crate) fn load(&mut self, directory: Option<PathBuf>) {
+        self.directory = directory;
+        if let Some(path) = self.directory.as_ref().map(|d| d.join("translations.json"))
+            && let Ok(mut prefs) =
+                serde_json::from_value::<Preferences>(inventory::read_json(&path))
+        {
+            prefs.favorites.truncate(128);
+            prefs.recent.truncate(5);
+            self.prefs = prefs;
+        }
+    }
+
+    fn save(&mut self) {
+        let Some(dir) = &self.directory else { return };
+        if storage::private_dir().recursive(true).create(dir).is_err()
+            || models::atomic_write(
+                &dir.join("translations.json"),
+                json!(self.prefs).to_string().as_bytes(),
+            )
+            .is_err()
+        {
+            self.notice = "번역 모델 설정을 저장하지 못했습니다.".into();
+        }
+    }
+
+    fn restore_default(&mut self, base: &str) {
+        let had_binding = !self.prefs.base.is_empty();
+        self.prefs.base = base.into();
+        self.prefs.local.clone_from(&self.default_id);
+        self.reset_session();
+        // Reinstalling an earlier base must not resurrect a stale quick pick.
+        if had_binding {
+            self.save();
+        }
+    }
+
+    pub(crate) fn inventory(&mut self, data: &Value) {
+        let profiles = data["profiles"].as_array().map_or(&[][..], Vec::as_slice);
+        self.local.clear();
+        self.default_id.clear();
+        let Some(active) = profiles
+            .iter()
+            .find(|p| p["id"] == data["active"] && p["installed"] == true && p["qwen"].is_string())
+        else {
+            self.restore_default("");
+            return;
+        };
+        for p in profiles {
+            if p["qwen"] != active["qwen"]
+                || p["installed"] != true
+                || p["available"] == false
+                || p["suitability"] == "unsupported"
+                || p["failed"] == true
+            {
+                continue;
+            }
+            let (Some(profile), Some(hy), Some(name)) = (
+                p["id"].as_str(),
+                p["hy"].as_str(),
+                p["translation"].as_str(),
+            ) else {
+                continue;
+            };
+            let id = format!("local:{hy}");
+            if p["id"] == data["active"] {
+                self.default_id.clone_from(&id);
+            }
+            if self.local.iter().any(|choice| choice.id == id) {
+                continue;
+            }
+            self.local.push(Choice {
+                id,
+                name: name.to_owned(),
+                provider: "local",
+                // Display tiers change with device conditions, the name of a pair does not.
+                preset: p["name"]
+                    .as_str()
+                    .filter(|_| crate::catalog::PRESETS.contains(&profile))
+                    .map(str::to_owned),
+                warning: p["load_warning"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        (p["suitability"] == "possible_lag").then(|| {
+                            p["suitability_reason"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("자막이 밀릴 수 있습니다.")
+                        })
+                    })
+                    .map(str::to_owned),
+                profile: profile.to_owned(),
+                #[cfg(feature = "private-cli")]
+                efforts: Vec::new(),
+                #[cfg(feature = "private-cli")]
+                default_effort: None,
+                #[cfg(feature = "private-cli")]
+                has_persistent: false,
+            });
+        }
+        if self.default_id.is_empty() {
+            self.local.clear();
+            self.restore_default("");
+        } else if self.prefs.base != data["active"]
+            || !self
+                .local
+                .iter()
+                .any(|choice| choice.id == self.prefs.local)
+        {
+            self.restore_default(data["active"].as_str().unwrap_or_default());
+        }
+    }
+
+    fn local_profile(&self) -> Option<&str> {
+        if self.default_id.is_empty() {
+            return None;
+        }
+        if self.prefs.local == self.default_id {
+            return Some(&self.prefs.base);
+        }
+        self.local
+            .iter()
+            .find(|choice| choice.id == self.prefs.local)
+            .map(|choice| choice.profile.as_str())
+    }
+
+    // A saved quick pick can differ from the installed default. Rebuild the
+    // comparison only on inventory/selection changes, never per caption.
+    pub(crate) fn sync_comparison(&self, models: &mut Value) {
+        let (Some(current), Some(tiers)) = (self.local_profile(), models["tiers"].as_array())
+        else {
+            return;
+        };
+        if tiers.iter().any(|id| id == current) {
+            return;
+        }
+        let comparison = crate::device::Device::comparison_tiers(
+            tiers.iter().filter_map(Value::as_str),
+            models["recommended"].as_str().unwrap_or_default(),
+            current,
+        );
+        models["tiers"] = json!(comparison);
+    }
+
+    fn record_choice(&mut self, boundary: i64) {
+        self.generation += 1;
+        let profile = self
+            .local_profile()
+            .filter(|id| *id != self.prefs.base)
+            .map(|id| LocalProfile {
+                id: id.to_owned(),
+                generation: self.generation,
+            });
+        self.changes.push((boundary, profile));
+    }
+
+    pub(crate) fn start(&mut self) {
+        #[cfg(feature = "private-cli")]
+        self.external.invalidate_confirmation();
+        self.changes.clear();
+        self.record_choice(0);
+        self.notice.clear();
+    }
+
+    pub(crate) fn reset_session(&mut self) {
+        self.changes.clear();
+        #[cfg(feature = "private-cli")]
+        self.external.reset_session();
+    }
+
+    pub(crate) fn profile_at(&self, onset: i64) -> Option<LocalProfile> {
+        let index = self
+            .changes
+            .partition_point(|(time, _)| *time <= onset.max(0));
+        self.changes[..index].last().and_then(|(_, id)| id.clone())
+    }
+
+    pub(crate) fn fallback(&mut self, profile: &LocalProfile) {
+        let Some((_, entry)) = self
+            .changes
+            .iter_mut()
+            .find(|(_, entry)| entry.as_ref() == Some(profile))
+        else {
+            return;
+        };
+        *entry = None;
+        if self.generation == profile.generation {
+            self.prefs.local.clone_from(&self.default_id);
+            self.notice = "선택한 번역 모델을 불러오지 못해 기본 구성으로 돌아왔습니다.".into();
+            self.save();
+        }
+    }
+
+    fn choices(&self) -> impl Iterator<Item = &Choice> {
+        let choices = self.local.iter();
+        #[cfg(feature = "private-cli")]
+        let choices = choices.chain(self.external.choices());
+        choices
+    }
+
+    pub(crate) fn pin(&mut self, id: String) {
+        if !self.choices().any(|c| c.id == id) {
+            return;
+        }
+        let favorites = &mut self.prefs.favorites;
+        if let Some(index) = favorites.iter().position(|s| *s == id) {
+            favorites.remove(index);
+        } else if favorites.len() < 128 {
+            favorites.push(id);
+        }
+        self.save();
+    }
+
+    pub(crate) fn select(&mut self, request: Selection, boundary_ms: i64) -> bool {
+        if self.default_id.is_empty() {
+            return false;
+        }
+        let boundary_ms = self
+            .changes
+            .last()
+            .map_or(boundary_ms, |&(last, _)| last.max(boundary_ms));
+        if let Some(choice) = self.local.iter().find(|choice| choice.id == request.id) {
+            if self.prefs.local != request.id && choice.warning.is_some() && !request.confirmed {
+                return false;
+            }
+            #[cfg(feature = "private-cli")]
+            self.external.return_local();
+            if self.prefs.local != request.id {
+                self.prefs.local.clone_from(&request.id);
+                self.record_choice(boundary_ms);
+            }
+        } else {
+            #[cfg(not(feature = "private-cli"))]
+            return false;
+            #[cfg(feature = "private-cli")]
+            if !self.external.select(&request, boundary_ms) {
+                return false;
+            }
+        }
+        self.notice.clear();
+        self.prefs.recent.retain(|id| *id != request.id);
+        self.prefs.recent.insert(0, request.id);
+        self.prefs.recent.truncate(5);
+        self.save();
+        true
+    }
+
+    pub(crate) fn view(&self) -> Value {
+        // The external model, local fallback and installed default can all differ.
+        let mut view = json!({
+            "selected": self.prefs.local, "local": self.prefs.local,
+            "local_profile": self.local_profile(), "default_local": self.default_id,
+            "items":self.choices().collect::<Vec<_>>(),
+            "notice":self.notice, "favorites":self.prefs.favorites, "recent":self.prefs.recent,
+        });
+        // Never advertise a model without a validated recognition/translation pair.
+        if self.default_id.is_empty() {
+            view["selected"] = "".into();
+        }
+        #[cfg(feature = "private-cli")]
+        if !self.default_id.is_empty() {
+            self.external.annotate(&mut view);
+        }
+        view
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/chooser.rs"]
+mod tests;

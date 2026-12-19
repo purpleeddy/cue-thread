@@ -1,5 +1,0 @@
-# CPython 3.12 / Apple Silicon only. Direct official PyPI wheels; no resolver or
-# source builds. Hashes are from the versioned PyPI JSON distribution metadata.
-https://files.pythonhosted.org/packages/8b/15/cc0ea242b00b5f7bb1106e513a561f7ebf4c5c7970b8fe6ff7cd6aa9aa62/sherpa_onnx-2.0.4-cp312-cp312-macosx_11_0_arm64.whl --hash=sha256:78749e5e696ab34ba624890faa74c675f5d665aab4c74cc9f0edd0d17d8185f4
-https://files.pythonhosted.org/packages/23/9b/28d6b76762ced68a3f90328b14117edece2e833f276526b4ef24a1d1197e/sherpa_onnx_core-2.0.4-py3-none-macosx_11_0_arm64.whl --hash=sha256:e5ee190b0ec1ffb00b8bacb1b4b3aed1ad6ae4d4d16b9a4f245244cfe9c18e4a
-https://files.pythonhosted.org/packages/ad/fe/c0a6b7b2ca128a8fb228575147073b660656734b8ebe4d76c8fd748dcc79/numpy-2.4.6-cp312-cp312-macosx_14_0_arm64.whl --hash=sha256:3213d622a0283a39a93d188f3cf72b26862df52fbb4ca3697f51705016523d41

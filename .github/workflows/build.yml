@@ -11,9 +11,8 @@ on:
       - '.github/packaging/release.md'
       - '.github/workflows/build.yml'
       - '.github/workflows/sign.yml'
-      - 'support/prepare_release.py'
+      - 'crates/release-tools/**'
       - 'support/notarize-dmg.sh'
-      - 'tests/test_prepare_release.py'
   workflow_dispatch:
 
 permissions:
@@ -45,14 +44,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test application
-        run: cargo test --locked
-      - name: Check UI and Python helpers
+      - name: Install Ubuntu build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y build-essential cmake git pkg-config libwebkit2gtk-4.1-dev libpulse-dev imagemagick xvfb xauth dbus-x11
+      - name: Test workspace and optional providers
+        run: cargo test --locked --workspace --all-features
+      - name: Test public application
+        run: cargo test --locked -p cue-thread
+      - name: Check native WebKit controls
         if: runner.os == 'macOS'
         run: |
-          python3 -B -m unittest discover -s tests
           xcrun swift -suppress-warnings tests/ui/test_setup.swift --wk
           xcrun swift -suppress-warnings tests/ui/test_flow.swift
+          xcrun swift -suppress-warnings tests/ui/test_controls.swift
       - name: Check out pinned inference server
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,53 +71,24 @@ jobs:
         if: runner.os == 'macOS'
         env:
           CUETHREAD_SIGN_IDENTITY: '-'
-          CUETHREAD_BUILD_ASR: ${{ github.workspace }}/target/asr
-          CUETHREAD_BUILD_SPEAKER: ${{ github.workspace }}/target/speaker
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-        run: |
-          brew list --versions python@3.12 || brew install python@3.12
-          bash support/prepare-macos.sh
-          bash support/build-app.sh
+        run: bash support/build-app.sh
       - name: Verify and archive macOS
         if: runner.os == 'macOS'
         run: |
           app=dist/CueThread.app
           codesign --verify --deep --strict "$app"
-          "$app/Contents/Resources/runtime/bin/python3" -I -c 'import ssl, certifi, numpy'
-          "$app/Contents/Resources/runtime/bin/speaker-python3" -I -c 'import sherpa_onnx'
-          "$app/Contents/Resources/llama-server" --version
-          "$app/Contents/MacOS/CueThread" --model-report > "$RUNNER_TEMP/model-report.json"
           ditto -c -k --keepParent dist/CueThread.app dist/CueThread-macos-arm64.zip
           cd dist
           shasum -a 256 CueThread-macos-arm64.zip > CueThread-macos-arm64.zip.sha256
-      - name: Install packaging tools
-        if: runner.os != 'macOS'
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: '0.11.19'
-          enable-cache: false
       - name: Build and verify Ubuntu installer
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y xvfb xauth dbus-x11 imagemagick python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 libsndfile1
           bash support/package-linux.sh
           sudo apt-get install -y ./dist/CueThread-linux-x64.deb
-          cue-thread --model-report > "$RUNNER_TEMP/model-report.json"
-          /opt/CueThread/resources/runtime/bin/python3 -IB -c 'import gi, webview, sherpa_onnx, torch; from qwen_asr import Qwen3ASRModel'
-          /opt/CueThread/resources/llama-server --version
+          cargo run --locked -p cue-native-build -- verify-portable --output /opt/CueThread
           timeout 90s dbus-run-session -- xvfb-run -a cue-thread --check-window
           sudo apt-get remove -y cue-thread
           test ! -e /opt/CueThread/CueThread
-      - name: Package Windows app
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          python support/build_portable.py target/asr/llama --output dist/CueThread
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Set-Location dist
-          $process = Start-Process -FilePath ./CueThread/CueThread.exe -ArgumentList '--model-report' -Wait -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/model-report.json"
-          if ($process.ExitCode -ne 0) { throw 'Model scan failed' }
       - name: Build Windows installer and portable ZIP
         if: runner.os == 'Windows'
         run: ./support/package-windows.ps1

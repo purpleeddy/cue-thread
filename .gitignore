@@ -45,6 +45,9 @@ __pycache__/
 !/docs/design/
 /docs/design/*
 !/docs/design/ARCHITECTURE.md
+!/docs/design/DEVICE_RECOMMENDATIONS.md
+!/docs/design/RUST_INFERENCE.md
+!/docs/design/TRANSLATION_TRIAL.md
 /tests/test_asr_score.py
 /tests/test_meeting_score.py
 /tests/test_compare_runs.py

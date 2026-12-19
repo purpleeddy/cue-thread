@@ -1,14 +1,18 @@
 //! Session state is mutated only on the event loop. Workers return tagged results.
+mod drain;
+pub(crate) mod ptt;
+
 use crate::{
     Event, TranslationCommand,
     captions::{AudioEvent, Captions},
     capture::Capture,
     live::{self, AsrCommand, AsrEvent, AudioFeed, InputSource},
     sentences::{Piece, SentenceAssembler},
-    speaker_engine, speakers, translation,
+    speaker_engine, speakers,
 };
 use serde::Serialize;
 use std::{
+    collections::VecDeque,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -64,6 +68,17 @@ pub(super) enum InputSignal {
     Stalled,
 }
 
+// Times are relative to each physical input, even before Ready provides
+// its session offset. A pending device cutoff can only become more strict
+// than the last PCM notification seen at opt-in.
+#[cfg(feature = "private-cli")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AudioConsent {
+    Unrestricted,
+    Through(i64),
+    Device { minimum_ms: i64 },
+}
+
 #[derive(Serialize)]
 pub(super) struct InputLane {
     pub(super) enabled: bool,
@@ -75,6 +90,9 @@ pub(super) struct InputLane {
     pub(super) epoch: u64,
     #[serde(skip)]
     pub(super) offset_ms: i64,
+    #[cfg(feature = "private-cli")]
+    #[serde(skip)]
+    pub(super) consent: AudioConsent,
     #[serde(skip)]
     pub(super) feed: Option<Arc<AudioFeed>>,
     #[serde(skip)]
@@ -109,6 +127,8 @@ impl InputLane {
             last_pcm: None,
             epoch: 0,
             offset_ms: 0,
+            #[cfg(feature = "private-cli")]
+            consent: AudioConsent::Unrestricted,
             feed: None,
             speaker: SpeakerCursor::default(),
             awaiting_asr_drain: false,
@@ -132,10 +152,13 @@ pub(super) struct Pipeline {
     pub(super) phase: Phase,
     pub(super) status: String,
     pub(super) capture_issue: Option<(&'static str, String)>,
-    pub(super) translation_error: Option<String>,
+    translation_warm_error: Option<String>,
     pub(super) session: u64,
     pub(super) captions: Captions,
     pub(super) inputs: [InputLane; 2],
+    pub(crate) ptt: ptt::Controller,
+    pub(crate) drains: [VecDeque<InputLane>; 2],
+    pub(crate) chooser: crate::chooser::Chooser,
     capture_epoch: u64,
     pub(super) active: Arc<AtomicU64>,
     pub(super) asr: Sender<AsrCommand>,
@@ -170,10 +193,13 @@ impl Pipeline {
             phase: Phase::Idle,
             status: String::new(),
             capture_issue: None,
-            translation_error: None,
+            translation_warm_error: None,
             session: 0,
             captions: Captions::default(),
             inputs: [InputLane::new(true), InputLane::new(false)],
+            ptt: ptt::Controller::default(),
+            drains: Default::default(),
+            chooser: crate::chooser::Chooser::default(),
             capture_epoch: 0,
             active,
             asr,
@@ -233,6 +259,14 @@ impl Pipeline {
                             InputSignal::Quiet
                         };
                     }
+                    AsrEvent::PreviewPause { source, epoch, id }
+                        if self.input_active(source, epoch) =>
+                    {
+                        let sentences = &self.inputs[source.index()].sentences;
+                        if let Some(preview) = sentences.preview_id((epoch << 32) | id) {
+                            self.captions.preview_pause(source, preview);
+                        }
+                    }
                     AsrEvent::Transcript {
                         source,
                         epoch,
@@ -241,22 +275,44 @@ impl Pipeline {
                         end_ms,
                         is_final,
                         text,
-                    } if self.phase.processes_audio() && self.input_active(source, epoch) => {
-                        let lane = &mut self.inputs[source.index()];
+                    } if self.phase.processes_audio() => {
+                        let Some(lane) = self.transcript_lane(source, epoch) else {
+                            return;
+                        };
                         let piece = Piece {
                             id: (epoch << 32) | id,
                             start_ms: lane.offset_ms + start_ms,
                             end_ms: lane.offset_ms + end_ms,
-                            is_final,
+                            finality: crate::sentences::Finality::from_asr(is_final),
                             text,
                         };
                         let pieces = lane.sentences.push(piece, now);
                         if pieces.is_empty() {
+                            if let Some(id) = lane.sentences.invalidated_preview() {
+                                self.captions.invalidate_preview(source, id);
+                            }
                             return;
                         }
                         for piece in pieces {
                             self.add_caption(source, piece, now);
                         }
+                    }
+                    AsrEvent::Withdraw { source, epoch, id } if self.phase.processes_audio() => {
+                        let Some(lane) = self.transcript_lane(source, epoch) else {
+                            return;
+                        };
+                        let Some(withdrawal) = lane.sentences.withdraw((epoch << 32) | id) else {
+                            return;
+                        };
+                        if !self.captions.withdraw(source, &withdrawal, now) {
+                            return;
+                        }
+                        if let Some(piece) = withdrawal.replacement {
+                            self.add_caption(source, piece, now);
+                        }
+                    }
+                    AsrEvent::Drained { source, epoch, .. } if self.draining(source, epoch) => {
+                        self.complete_drain(source, now);
                     }
                     AsrEvent::Drained { source, epoch, .. }
                         if self.phase == Phase::Finishing && self.input_active(source, epoch) =>
@@ -268,8 +324,26 @@ impl Pipeline {
                         source: Some(source),
                         epoch,
                         message,
+                    } if self.draining(source, epoch) => {
+                        if source == InputSource::Microphone {
+                            self.ptt.notice = message;
+                        } else {
+                            self.capture_issue = Some(("", message));
+                        }
+                        self.complete_drain(source, now);
+                    }
+                    AsrEvent::Error {
+                        source: Some(source),
+                        epoch,
+                        message,
                     } if self.input_active(source, epoch) => {
-                        self.fail_input(source, "", message, now);
+                        if self.holding_input(source) {
+                            self.flush_sentence(source, now);
+                            self.inputs[source.index()] = InputLane::new(false);
+                            self.ptt_failure(message, "");
+                        } else {
+                            self.fail_input(source, "", message, now);
+                        }
                     }
                     AsrEvent::Error {
                         source: None,
@@ -278,6 +352,11 @@ impl Pipeline {
                     } => self.fail("", message, now),
                     _ => return,
                 }
+            }
+            Event::LocalFallback { session, profile }
+                if session == self.session && self.phase.session_active() =>
+            {
+                self.chooser.fallback(&profile);
             }
             Event::Translation {
                 session,
@@ -291,17 +370,10 @@ impl Pipeline {
                     return;
                 }
                 if let Some(work) = work {
-                    let error = result
-                        .as_ref()
-                        .err()
-                        .filter(|error| !translation::is_caption_review(error))
-                        .cloned();
-                    if self.captions.translated(&work, result) {
-                        self.translation_error = error;
-                    }
+                    self.captions.translated(&work, result);
                 } else {
                     self.translation_warm = result.is_ok();
-                    self.translation_error = result.err();
+                    self.translation_warm_error = result.err();
                 }
             }
             Event::Speaker {
@@ -370,18 +442,92 @@ impl Pipeline {
         self.changed = true;
     }
 
+    pub(super) fn choose_translation(
+        &mut self,
+        selection: crate::chooser::Selection,
+        now: Instant,
+    ) {
+        // Include buffered audio from every closed input in the consent boundary.
+        let boundary = if self.phase.session_active() {
+            self.inputs
+                .iter()
+                .chain(self.drains.iter().flatten())
+                .filter_map(|lane| lane.feed.as_ref().map(|f| lane.offset_ms + f.end()))
+                .fold(self.elapsed(now) as i64, i64::max)
+                .saturating_add(1)
+        } else {
+            0
+        };
+        #[cfg(feature = "private-cli")]
+        if selection.automatic && self.phase.session_active() {
+            if self.chooser.select(selection, boundary) {
+                self.exclude_buffered_audio();
+            }
+            return;
+        }
+        self.chooser.select(selection, boundary);
+    }
+
+    #[cfg(feature = "private-cli")]
+    fn exclude_buffered_audio(&mut self) {
+        // PCM can already be in the native ring before Ready or between feed
+        // notifications. Keep that prefix local even if Ready arrives much later.
+        for source in InputSource::ALL {
+            let lane = &self.inputs[source.index()];
+            if !matches!(lane.state, InputPhase::Starting | InputPhase::Active) {
+                continue;
+            }
+            let minimum_ms = lane.feed.as_ref().map_or(0, |feed| feed.end());
+            self.inputs[source.index()].consent = match self.consent_ms(source, lane, true) {
+                Some(ms) => AudioConsent::Through(minimum_ms.max(ms)),
+                None => AudioConsent::Device { minimum_ms },
+            };
+        }
+    }
+
+    #[cfg(feature = "private-cli")]
+    fn consent_ms(&self, source: InputSource, lane: &InputLane, begin: bool) -> Option<i64> {
+        let cutoff = if self.holding_input(source) {
+            self.press_cutoff(begin)
+        } else {
+            self.capture
+                .consent_cutoff(self.session, source, lane.epoch, begin)
+        };
+        cutoff.filter(|&n| n >= 0).map(|n| n / 16)
+    }
+
+    #[cfg(feature = "private-cli")]
+    fn local_through(&self, source: InputSource, lane: &InputLane) -> Option<i64> {
+        match lane.consent {
+            AudioConsent::Unrestricted => None,
+            AudioConsent::Through(ms) => Some(ms),
+            // No trustworthy timestamp yet, or a late device callback has
+            // invalidated it. Keep the whole utterance on this device.
+            AudioConsent::Device { minimum_ms } => Some(
+                self.consent_ms(source, lane, false)
+                    .map_or(i64::MAX, |ms| ms.max(minimum_ms)),
+            ),
+        }
+    }
+
     pub(super) fn start(&mut self, now: Instant, bilingual: bool) {
+        #[cfg(feature = "private-cli")]
+        if self.phase != Phase::Idle {
+            // A review in a stopped or failed meeting belongs only to that meeting.
+            self.chooser.external.reset_session();
+        }
+        self.chooser.start();
         self.lag_started = None;
         self.sustained_lag = false;
         self.session += 1;
         self.active.store(self.session, Ordering::Release);
         self.captions = Captions::default();
         self.elapsed_ms = 0;
-        self.started_at = Some(now);
+        self.started_at = Some(self.capture.media_time(now));
         self.translation_warm = false;
         self.speaker_notice.clear();
         self.speaker_timeline = speaker_engine::timeline_models().is_some();
-        self.translation_error = None;
+        self.translation_warm_error = None;
         self.capture_issue = None;
         self.phase = Phase::Starting;
         self.status = "음성 인식 모델을 불러오는 중입니다.".into();
@@ -391,6 +537,7 @@ impl Pipeline {
         });
         let _ = self.translator.send(TranslationCommand::Run {
             session: self.session,
+            profile: self.chooser.profile_at(0),
             work: None,
         });
         for source in InputSource::ALL {
@@ -408,6 +555,9 @@ impl Pipeline {
         now: Instant,
         meter: impl FnOnce(InputSource, u16),
     ) -> bool {
+        if self.holding_input(source) {
+            return self.hold_audio(epoch, event, now, meter);
+        }
         let offset_ms = self.elapsed(now) as i64;
         let lane = &mut self.inputs[source.index()];
         let Some(feed) = &lane.feed else {
@@ -421,12 +571,9 @@ impl Pipeline {
                 lane.offset_ms = offset_ms;
                 lane.state = InputPhase::Active;
                 lane.last_pcm = Some(now);
-                let _ = self.asr.send(AsrCommand::Enable {
-                    session: self.session,
-                    source,
-                    epoch,
-                    feed: Arc::clone(feed),
-                });
+                if self.drains[source.index()].is_empty() {
+                    self.enable_recognition(source);
+                }
                 if self.phase == Phase::Live {
                     self.update_input_status();
                 }
@@ -475,6 +622,16 @@ impl Pipeline {
         lane.state == InputPhase::Active && lane.epoch == epoch
     }
 
+    fn transcript_lane(&mut self, source: InputSource, epoch: u64) -> Option<&mut InputLane> {
+        if self.draining(source, epoch) {
+            self.drains[source.index()].front_mut()
+        } else if self.input_active(source, epoch) {
+            Some(&mut self.inputs[source.index()])
+        } else {
+            None
+        }
+    }
+
     // A delayed second click must never turn off an already recovered input.
     pub(super) fn retry_input(&mut self, source: InputSource) {
         if matches!(self.phase, Phase::Starting | Phase::Live)
@@ -489,9 +646,13 @@ impl Pipeline {
         if self.phase == Phase::Finishing {
             return;
         }
+        if source == InputSource::Microphone {
+            self.toggle_mic(now);
+            return;
+        }
         let lane = &mut self.inputs[source.index()];
         if lane.enabled {
-            self.disable_input(source, Some(now));
+            self.stop_input(source, now);
         } else if matches!(self.phase, Phase::Starting | Phase::Live) {
             self.enable_input(source);
         } else {
@@ -505,6 +666,17 @@ impl Pipeline {
     }
 
     fn enable_input(&mut self, source: InputSource) {
+        if self.holding_input(source) {
+            self.arm_ptt();
+            return;
+        }
+        if self.drains[source.index()].len() >= drain::MAX_DRAINS {
+            let lane = &mut self.inputs[source.index()];
+            *lane = InputLane::new(false);
+            lane.state = InputPhase::Error;
+            lane.issue = Some(("", "이전 음성을 처리 중입니다. 잠시 후 다시 켜세요.".into()));
+            return;
+        }
         self.capture_epoch += 1;
         let lane = &mut self.inputs[source.index()];
         *lane = InputLane {
@@ -523,9 +695,16 @@ impl Pipeline {
         {
             self.add_caption(source, piece, now);
         }
+        let virtual_press = self.holding_input(source);
         let lane = std::mem::replace(&mut self.inputs[source.index()], InputLane::new(false));
         if lane.feed.is_some() {
-            self.capture.stop_audio(self.session, source, lane.epoch);
+            if !virtual_press {
+                self.capture.stop_audio(self.session, source, lane.epoch);
+            }
+            // A newer lane waiting for its turn has never owned the ASR stream.
+            if !self.drains[source.index()].is_empty() {
+                return;
+            }
             let _ = self.asr.send(AsrCommand::Disable {
                 session: self.session,
                 source,
@@ -555,6 +734,16 @@ impl Pipeline {
             .map(|lane| lane.state == InputPhase::Active);
         self.status = match active {
             [true, true] => "시스템 소리와 마이크를 듣고 있습니다.",
+            [system, false]
+                if self.holding_input(InputSource::Microphone)
+                    && self.inputs[1].state == InputPhase::Ready =>
+            {
+                if system {
+                    "시스템 소리를 듣고 있습니다. 마이크는 대기 중입니다."
+                } else {
+                    "마이크가 대기 중입니다. 단축키나 마이크 버튼을 누른 채 말하세요."
+                }
+            }
             [true, false] => "시스템 소리를 듣고 있습니다.",
             [false, true] => "마이크를 듣고 있습니다.",
             [false, false]
@@ -606,6 +795,7 @@ impl Pipeline {
         if let Some(deadline) = self.stop_deadline {
             let (translations, speakers) = self.captions.evaluation_pending();
             let settled = self.inputs.iter().all(|lane| !lane.awaiting_asr_drain)
+                && !self.has_drains()
                 && translations == 0
                 && self.translating.is_none()
                 && speakers == 0
@@ -616,22 +806,39 @@ impl Pipeline {
             }
         }
         for source in InputSource::ALL {
+            if let Some(piece) = self.drains[source.index()]
+                .front_mut()
+                .and_then(|lane| lane.sentences.flush_due(now))
+            {
+                self.add_caption(source, piece, now);
+            }
             if let Some(piece) = self.inputs[source.index()].sentences.flush_due(now) {
                 self.add_caption(source, piece, now);
             }
-            if self.speaker_timeline {
+            if self.speaker_timeline && !self.holding_input(source) {
                 self.pump_speaker_timeline(source);
             }
+        }
+        #[cfg(feature = "private-cli")]
+        {
+            self.changed |= self
+                .chooser
+                .external
+                .route_local_work(&mut self.captions, now);
         }
         if !self.translation_warm || self.translating.is_some() {
             return None;
         }
-        let capture_catching_up = self.input_lag_ms() > ASR_BACKLOG_MS;
-        let work = self.captions.next_translation_with_previews(
-            now,
-            !capture_catching_up,
-            self.coalesce_previews,
-        )?;
+        let previews = self.inputs.each_ref().map(|lane| {
+            lane.state != InputPhase::Active
+                || lane
+                    .feed
+                    .as_ref()
+                    .is_none_or(|feed| feed.processing_lag_ms() <= ASR_BACKLOG_MS)
+        });
+        let work = self
+            .captions
+            .next_for_inputs(now, previews, self.coalesce_previews)?;
         let dispatched = TranslationDispatch {
             id: work.id,
             revision: work.revision,
@@ -641,6 +848,7 @@ impl Pipeline {
         };
         if let Err(error) = self.translator.send(TranslationCommand::Run {
             session: self.session,
+            profile: self.chooser.profile_at(work.onset_ms),
             work: Some(work),
         }) {
             // Taking work reserves the caption. Release it even if the queue closed.
@@ -650,7 +858,6 @@ impl Pipeline {
             {
                 let message = "번역 작업이 중단되었습니다. 기록을 저장한 뒤 앱을 다시 실행하세요.";
                 self.captions.translated(&work, Err(message.into()));
-                self.translation_error = Some(message.into());
                 self.changed = true;
             }
             return None;
@@ -661,12 +868,20 @@ impl Pipeline {
     }
 
     pub(super) fn begin_finish(&mut self, now: Instant) {
+        #[cfg(feature = "private-cli")]
+        self.chooser.external.reset_session();
         self.stop_timed_out = false;
         let waiting_for_asr = self.phase == Phase::Starting;
+        if self.holding_input(InputSource::Microphone) {
+            self.disarm_ptt();
+        }
         if self
             .inputs
             .iter()
             .all(|lane| lane.state != InputPhase::Active)
+            && !self.has_drains()
+            && self.captions.evaluation_pending() == (0, 0)
+            && self.translating.is_none()
         {
             self.finish(now, true);
             return;
@@ -687,6 +902,11 @@ impl Pipeline {
             if let Some(feed) = &lane.feed {
                 feed.advance(self.capture.freeze_audio(self.session, source, lane.epoch));
                 if lane.state == InputPhase::Active {
+                    if !self.drains[source.index()].is_empty() {
+                        lane.awaiting_asr_drain = true;
+                        lane.speaker.eof = true;
+                        continue;
+                    }
                     lane.awaiting_asr_drain = self
                         .asr
                         .send(AsrCommand::Finish {
@@ -711,7 +931,7 @@ impl Pipeline {
         }
         .into();
         self.capture_issue = None;
-        self.translation_error = None;
+        self.translation_warm_error = None;
         self.changed = true;
     }
 
@@ -782,20 +1002,28 @@ impl Pipeline {
     }
 
     pub(super) fn add_caption(&mut self, source: InputSource, piece: Piece, now: Instant) {
-        self.captions.ingest_from(
-            source,
-            piece.id,
-            piece.start_ms,
-            piece.end_ms,
-            piece.is_final,
-            &piece.text,
-            Vec::new(),
-            false,
-            now,
-        );
+        self.captions
+            .ingest_piece(source, &piece, Vec::new(), false, now);
         let length = piece.end_ms - piece.start_ms;
-        let lane = &self.inputs[source.index()];
-        if self.speaker_timeline && !self.speaker_corroboration {
+        let lane = self.drains[source.index()]
+            .front()
+            .filter(|lane| lane.epoch == piece.id >> 32)
+            .unwrap_or(&self.inputs[source.index()]);
+        #[cfg(feature = "private-cli")]
+        if self
+            .local_through(source, lane)
+            .is_some_and(|through| piece.start_ms <= lane.offset_ms.saturating_add(through))
+        {
+            self.captions.exclude_automatic(piece.id);
+        } else if piece.finality == crate::sentences::Finality::Confirmed
+            && self.phase == Phase::Live
+        {
+            self.chooser.external.on_final(&mut self.captions, piece.id);
+        }
+        let timeline = self.speaker_timeline
+            && !self.holding_input(source)
+            && !self.draining(source, lane.epoch);
+        if timeline && !self.speaker_corroboration {
             self.captions.apply_speaker_timeline(
                 source,
                 lane.offset_ms,
@@ -807,21 +1035,24 @@ impl Pipeline {
             && self.active.load(Ordering::Acquire) == self.session
             && self.speaker_notice.is_empty()
             && length >= speakers::minimum_utterance_ms()
-            && (piece.is_final || length >= speakers::PREVIEW_UTTERANCE_MS)
+            && (piece.finality.is_final() || length >= speakers::PREVIEW_UTTERANCE_MS)
         {
-            let stage = if piece.is_final {
+            let stage = if piece.finality.is_final() {
                 speakers::Stage::Final
             } else {
                 speakers::Stage::Preview
             };
             self.captions.queue_speaker(piece.id, stage, || {
-                let pcm = self.capture.read_audio(
-                    self.session,
-                    source,
-                    lane.epoch,
-                    (piece.start_ms - lane.offset_ms).max(0),
-                    piece.end_ms - lane.offset_ms,
-                );
+                let start = (piece.start_ms - lane.offset_ms).max(0);
+                let end = piece.end_ms - lane.offset_ms;
+                let read = || {
+                    self.capture
+                        .read_audio(self.session, source, lane.epoch, start, end)
+                };
+                let pcm = lane
+                    .feed
+                    .as_ref()
+                    .map_or_else(read, |feed| feed.read(start, end, read));
                 if pcm.is_empty() {
                     return false;
                 }
@@ -839,7 +1070,7 @@ impl Pipeline {
                     .is_ok()
             });
         }
-        if self.speaker_timeline && self.speaker_corroboration && piece.is_final {
+        if timeline && self.speaker_corroboration && piece.finality.is_final() {
             self.fill_missing_speakers(source);
         }
         self.changed = true;
@@ -863,9 +1094,24 @@ impl Pipeline {
 
     pub(super) fn end(&mut self, phase: Phase, now: Instant) {
         self.stop_deadline = None;
+        self.close_ptt();
+        self.chooser.reset_session();
         self.active.store(0, Ordering::Release);
-        let flush_at = (phase == Phase::Stopped).then_some(now);
+        // A shared recognizer failure can interrupt either lane while a
+        // confirmed phrase is waiting for its complement. The external
+        // route has already been closed. Only a reset discards these words.
+        let flush_at = matches!(phase, Phase::Stopped | Phase::Error).then_some(now);
         for source in InputSource::ALL {
+            // Only the front of a queue has begun recognition. Preserve
+            // its last words even if the final drain missed the deadline.
+            if flush_at.is_some()
+                && let Some(piece) = self.drains[source.index()]
+                    .front_mut()
+                    .and_then(|lane| lane.sentences.flush())
+            {
+                self.add_caption(source, piece, now);
+            }
+            self.drains[source.index()].clear();
             let enabled = self.inputs[source.index()].enabled;
             self.disable_input(source, flush_at);
             self.inputs[source.index()] = InputLane::new(enabled);
@@ -887,20 +1133,36 @@ impl Pipeline {
         self.captions = Captions::default();
         self.status.clear();
         self.capture_issue = None;
-        self.translation_error = None;
+        self.translation_warm_error = None;
         self.speaker_notice.clear();
         self.elapsed_ms = 0;
     }
 
-    pub(super) fn retry_translations(&mut self) {
-        if self.phase.session_active() && !self.translation_warm && self.translation_error.is_some()
-        {
-            let _ = self.translator.send(TranslationCommand::Run {
-                session: self.session,
-                work: None,
-            });
+    pub(super) fn translation_error(&self) -> Option<&str> {
+        if !self.phase.session_active() {
+            return None;
         }
-        self.translation_error = None;
+        self.translation_warm_error
+            .as_deref()
+            .or_else(|| self.captions.translation_error())
+    }
+
+    pub(super) fn retry_translations(&mut self) {
+        // Refresh is also used to recheck permissions after the session ends.
+        if !self.phase.session_active() {
+            return;
+        }
+        if self.translation_warm_error.is_some() {
+            let warm = TranslationCommand::Run {
+                session: self.session,
+                profile: self.chooser.profile_at(i64::MAX),
+                work: None,
+            };
+            if self.translator.send(warm).is_err() {
+                return;
+            }
+            self.translation_warm_error = None;
+        }
         self.captions.retry_failed_translations();
     }
 
@@ -924,7 +1186,10 @@ impl Pipeline {
 
     pub(super) fn elapsed(&self, now: Instant) -> u64 {
         self.started_at.map_or(self.elapsed_ms, |start| {
-            now.duration_since(start).as_millis() as u64
+            self.capture
+                .media_time(now)
+                .duration_since(start)
+                .as_millis() as u64
         })
     }
 }

@@ -1,15 +1,57 @@
-//! Client for the installer protocol. A scan never creates files or accesses the network.
+//! The app re-enters its own binary for each model operation. A stuck network
+//! read or a long hash can be interrupted without leaving a writer running.
 use crate::{catalog::catalog, runtime_process};
-use serde_json::Value;
+use cue_model_store::Request;
+use serde_json::{Value, json};
 use std::{
-    io::Write,
+    env,
+    io::{self, Write},
     path::Path,
     process::Stdio,
     sync::mpsc,
     time::{Duration, Instant},
 };
 
-const INSTALLER: &str = include_str!("../../support/model_install.py");
+fn emit(value: Value) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{value}")?;
+    stdout.flush()
+}
+
+fn execute() -> Result<Value, String> {
+    let mut args = env::args_os().skip(2);
+    let root = args.next().ok_or("모델 보관 위치를 확인하세요.")?;
+    let arguments = args
+        .map(|s| s.into_string().map_err(|_| "모델 작업을 확인하세요."))
+        .collect::<Result<Vec<_>, _>>()?;
+    let action = arguments.first().ok_or("모델 작업을 확인하세요.")?.as_str();
+    let id = arguments.get(1).map(String::as_str).unwrap_or_default();
+    let token = arguments.get(2).map(String::as_str);
+    let protected: Vec<_> = arguments.iter().skip(3).map(String::as_str).collect();
+    let request = Request {
+        action,
+        id,
+        token,
+        protected: &protected,
+    };
+    // The worker accepts identifiers only. Arbitrary URLs, file pins and
+    // catalog overrides cannot be supplied through the command line or stdin.
+    cue_model_store::run(Path::new(&root), catalog()?, request, emit)
+}
+
+/// Hidden worker entry point. The normal application and UI never initialize.
+pub(crate) fn worker() -> i32 {
+    match execute() {
+        Ok(scan) => i32::from(emit(scan).is_err()),
+        Err(message) => {
+            let _ = emit(json!({
+                "stage":"error", "message":message,
+                "received":0, "total":0, "speed":0, "eta":0
+            }));
+            1
+        }
+    }
+}
 
 pub(crate) fn run(
     root: &Path,
@@ -18,27 +60,57 @@ pub(crate) fn run(
     interrupted: impl Fn() -> bool,
     progress: impl Fn(Value),
 ) -> Result<Value, String> {
-    let python = runtime_process::runtime_python();
-    let mut command = if matches!(action, "install" | "download" | "stage") {
-        runtime_process::download_command(&python)
-    } else {
-        runtime_process::local_command(&python)
+    run_with_token(root, action, id, None, interrupted, progress)
+}
+
+pub(crate) fn run_with_token(
+    root: &Path,
+    action: &str,
+    id: &str,
+    removal_token: Option<&str>,
+    interrupted: impl Fn() -> bool,
+    progress: impl Fn(Value),
+) -> Result<Value, String> {
+    let request = Request {
+        action,
+        id,
+        token: removal_token,
+        protected: &[],
     };
+    let cancelled = || {
+        !matches!(
+            action,
+            "cancel" | "scan" | "remove" | "remove_current" | "clear"
+        ) && interrupted()
+    };
+    if cancelled() {
+        return Err("작업 중단".into());
+    }
+    // The unit test executable runs libtest instead of the app's main.
+    if cfg!(test) {
+        return cue_model_store::run(root, catalog()?, request, |value| {
+            if cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            progress(value);
+            Ok(())
+        });
+    }
+    let executable = env::current_exe().map_err(|_| "설치기를 찾을 수 없습니다.")?;
+    let mut command = if request.transfers() {
+        runtime_process::download_command(&executable)
+    } else {
+        runtime_process::local_command(&executable)
+    };
+    command.arg("--model-store").arg(root).args([action, id]);
+    if matches!(action, "remove" | "remove_current") {
+        command.arg(removal_token.ok_or("삭제할 파일을 다시 확인하세요.")?);
+    }
     command
-        .args(["-I", "-B", "-u", "-c", INSTALLER])
-        .arg(root)
-        .args([action, id]);
-    command
-        .stdin(Stdio::piped())
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut process = runtime_process::Process::spawn(&mut command)?;
-    let catalog = catalog()?;
-    writeln!(
-        process.child.stdin.take().ok_or("설치기 입력 연결 실패")?,
-        "{catalog}"
-    )
-    .map_err(|_| "설치기에 연결할 수 없습니다.")?;
     let lines =
         runtime_process::line_channel(process.child.stdout.take().ok_or("설치기 출력 연결 실패")?);
     let start = Instant::now();
@@ -46,11 +118,7 @@ pub(crate) fn run(
     let mut stage = String::new();
     let mut result = None;
     loop {
-        if !matches!(
-            action,
-            "cancel" | "scan" | "remove" | "remove_current" | "clear"
-        ) && interrupted()
-        {
+        if cancelled() {
             return Err("작업 중단".into());
         }
         if start.elapsed() > Duration::from_secs(if action == "scan" { 10 } else { 7200 }) {

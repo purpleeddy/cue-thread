@@ -1,0 +1,15 @@
+[package]
+name = "cue-qwen-cpu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+rayon = "1.11"
+rten-gemm = "0.24.0"
+rten-simd = "0.24.0"
+rten-tensor = "0.24.0"
+rten-vecmath = "0.24.0"
+cue-qwen-core = { path = "../qwen-core" }

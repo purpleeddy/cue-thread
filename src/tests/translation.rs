@@ -5,10 +5,101 @@ use super::validation::{
 use super::*;
 use crate::eval_replay;
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeetingCase {
+    text: String,
+    #[serde(default)]
+    context: Vec<ContextTurn>,
+    expect: String,
+    reject: Option<String>,
+}
+
+fn meeting_cases() -> Vec<MeetingCase> {
+    serde_json::from_str(include_str!("../../tests/fixtures/meeting.json")).unwrap()
+}
+
+#[test]
+fn synthetic_meeting_checks_have_distinct_sources_and_valid_patterns() {
+    let mut seen = std::collections::HashSet::new();
+    for case in meeting_cases() {
+        assert!(!case.text.trim().is_empty() && seen.insert(case.text));
+        assert!(
+            case.context
+                .iter()
+                .all(|turn| !turn.english.is_empty() && !turn.korean.is_empty())
+        );
+        for rule in std::iter::once(case.expect).chain(case.reject) {
+            assert!(!regex::Regex::new(&rule).unwrap().is_match(""));
+        }
+    }
+    assert!(!seen.is_empty());
+}
+
+// Check specific semantics, not a single reference string. The positive
+// and negative patterns can both matter, e.g. mute vs unmute.
+#[test]
+#[ignore = "requires an installed profile, local llama-server and CUETHREAD_TEST_GGUF (1.8B Q8)"]
+fn installed_meeting_semantics() {
+    let file = std::env::var_os("CUETHREAD_TEST_GGUF").unwrap();
+    let mut models = Models::new()
+        .with_translation_evaluation_model(Some(file.as_ref()))
+        .unwrap();
+    let mut failed = Vec::new();
+    for case in meeting_cases() {
+        let (result, checks) = translate_checked(&mut models, &case.text, &case.context, true);
+        let text = result.expect("installed translator");
+        let matches = |pattern: &str| regex::Regex::new(pattern).unwrap().is_match(&text);
+        if checks.review(&case.text, &text).is_some()
+            || !matches(&case.expect)
+            || case.reject.as_deref().is_some_and(matches)
+        {
+            failed.push((case.text, text));
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "Review these synthetic translations: {failed:?}"
+    );
+}
+
 #[test]
 fn english_passthrough_cannot_pass_the_korean_readiness_test() {
     assert!(korean(Ok(SAMPLE.into())).is_err());
     assert!(korean(Ok("진정한 사랑을 발견했습니다.".into())).is_ok());
+}
+
+#[test]
+fn an_article_can_be_dropped_only_for_an_exact_unregistered_initialism() {
+    for final_input in [false, true] {
+        let translate = |source, text: &str, terms: &[(String, String)]| {
+            retry::translate_excluding(
+                source,
+                &[],
+                final_input,
+                Experiment::Default,
+                &[],
+                terms,
+                |_, _, _| Ok(text.into()),
+            )
+            .0
+        };
+        assert_eq!(translate("The API.", "API.", &[]).unwrap(), "API.");
+        assert_eq!(translate("the QXRT", "QXRT", &[]).unwrap(), "QXRT");
+        assert_eq!(translate("The BANK.", "은행.", &[]).unwrap(), "은행.");
+        assert!(translate("The API.", "API.", &[("API".into(), "인터페이스".into())]).is_err());
+        for (source, text) in [
+            ("The API.", "The API."),
+            ("The API.", "APK."),
+            ("The API.", "api."),
+            ("The API?", "API."),
+            ("The book.", "book."),
+            ("The API is down.", "API."),
+            ("Use API.", "API."),
+        ] {
+            assert!(translate(source, text, &[]).is_err(), "{source}: {text}");
+        }
+    }
 }
 
 #[test]
@@ -454,6 +545,93 @@ fn unrelated_translations_repeating_a_previous_korean_passage_are_rechecked() {
     ));
 }
 
+#[test]
+fn two_prior_turns_or_a_copied_paragraph_get_one_source_only_retry() {
+    let history = [
+        ContextTurn {
+            english: "Lunch has been moved to the roof.".into(),
+            korean: "점심 식사 장소가 옥상으로 바뀌었습니다.".into(),
+        },
+        ContextTurn {
+            english: "The client expects a delivery on Thursday.".into(),
+            korean: "고객은 목요일까지 물건이 도착할 것으로 예상합니다.".into(),
+        },
+    ];
+    for (source, leaked, correction) in [
+        (
+            "And now?",
+            "점심 식사 장소, 고객은 목요일까지 물건이 도착할까요?",
+            "이제는요?",
+        ),
+        (
+            "Could you check the updated train timetable when you get to the station?",
+            "점심 식사 장소가 옥상으로\n고객은 목요일까지 물건이",
+            "역에 도착하면 바뀐 열차 시간표를 확인해 주시겠어요?",
+        ),
+        (
+            "But is that correct?",
+            "맞나요?\n고객은 목요일까지 물건이 도착할 것으로 예상합니다.",
+            "그런데 그게 맞나요?",
+        ),
+    ] {
+        let mut calls = 0;
+        let (result, trace) = translate_checked_with(
+            source,
+            &history,
+            true,
+            Experiment::Default,
+            |_, supplied, _| {
+                calls += 1;
+                if calls == 1 {
+                    assert_eq!(supplied.len(), 2);
+                    Ok(leaked.into())
+                } else {
+                    assert!(supplied.is_empty());
+                    Ok(correction.into())
+                }
+            },
+        );
+        assert_eq!(calls, 2, "{source}");
+        assert_eq!(result.unwrap(), correction);
+        assert!(trace.echo_detected && trace.no_context_correction_used);
+    }
+}
+
+#[test]
+fn ordinary_endings_shared_words_and_deliberate_repetition_are_not_leaks() {
+    let history = [
+        ContextTurn {
+            english: "We verified the address.".into(),
+            korean: "주소를 확인했습니다.".into(),
+        },
+        ContextTurn {
+            english: "Please sign by Monday.".into(),
+            korean: "월요일까지 서명 부탁드립니다.".into(),
+        },
+    ];
+    for (source, text) in [
+        (
+            "I checked the map. Please return the forms.",
+            "지도를 확인했습니다.\n서류 반납 부탁드립니다.",
+        ),
+        ("Both?", "지도를 확인했습니다. 서류 반납 부탁드립니다."),
+        (
+            "Both?",
+            "월요일까지 서명 부탁드립니다. 주소를 확인했습니다.",
+        ),
+        ("Both?", "주소를 확인했습니다. 부탁드립니다."),
+        (
+            "We verified the address! Please sign by Monday.",
+            "주소를 확인했습니다.\n월요일까지 서명 부탁드립니다.",
+        ),
+    ] {
+        assert!(
+            !leaked_background(source, text, &history),
+            "{source} → {text}"
+        );
+    }
+}
+
 fn turns(texts: &[&str]) -> Vec<ContextTurn> {
     texts
         .iter()
@@ -593,10 +771,26 @@ fn context_respects_topic_boundaries_and_substantive_answers() {
 #[test]
 fn replay_expires_each_context_candidate_at_fifteen_seconds() {
     let mut history = eval_replay::TranslationHistory::default();
-    history.push(1000, turns(&["Old."]).remove(0));
-    history.push(9000, turns(&["Recent."]).remove(0));
+    history.push(1000, "Old.", None, None);
+    history.push(9000, "Recent.", None, None);
     assert_eq!(history.recent(16000).len(), 2);
     assert_eq!(history.recent(16001), turns(&["Recent."]));
+}
+
+#[test]
+fn replay_uses_only_verified_translations_as_echo_references() {
+    let mut history = eval_replay::TranslationHistory::default();
+    history.push(
+        1000,
+        "The limit is 50.",
+        Some("한도는 15입니다.".into()),
+        Some("number mismatch"),
+    );
+    history.push(2000, "Please wait.", Some("기다려 주세요.".into()), None);
+    let context = history.recent(3000);
+    assert_eq!(context[0].english, "The limit is 50.");
+    assert!(context[0].korean.is_empty());
+    assert_eq!(context[1].korean, "기다려 주세요.");
 }
 
 #[test]
@@ -698,6 +892,58 @@ fn spoken_durations_retry_once_only_when_the_contextual_final_omits_the_unit() {
 }
 
 #[test]
+fn spoken_days_include_native_korean_forms_and_protect_the_unit() {
+    for (source, correct, wrong) in [
+        (
+            "Keep backups for two days.",
+            "백업을 이틀간 보관하세요.",
+            "백업을 2주간 보관하세요.",
+        ),
+        (
+            "Keep the recordings for three days.",
+            "녹화본은 사흘간 보관하세요.",
+            "녹화본은 3년간 보관하세요.",
+        ),
+        ("For four days.", "나흘 동안.", "4시간 동안."),
+        ("For ten days.", "열흘 동안.", "10개월 동안."),
+        ("For twelve days.", "열이틀 동안.", "12주 동안."),
+        ("For fifteen days.", "보름 동안.", "15분 동안."),
+        ("For three weeks.", "3주 동안.", "3일 동안."),
+    ] {
+        assert_eq!(missing_duration(source, correct), None, "{correct}");
+        assert_eq!(translation_review(source, correct), None);
+        assert_eq!(
+            translation_review(source, wrong),
+            Some(Review::UnitMismatch),
+            "{wrong}"
+        );
+    }
+    assert!(missing_duration("Two days.", "열이틀입니다.").is_some());
+    assert!(missing_duration("Two days.", "열 이틀입니다.").is_some());
+    assert_eq!(missing_duration("Twenty two days.", "22일"), None);
+    assert_eq!(translation_review("Two days.", "48시간."), None);
+    let mut passes = vec![];
+    let (result, trace) = translate_checked_with(
+        "Keep the recordings for three days.",
+        &[],
+        true,
+        Experiment::Default,
+        |_, _, pass| {
+            passes.push(pass);
+            Ok(if passes.len() == 1 {
+                "녹화본을 3년간 보관하세요."
+            } else {
+                "녹화본을 사흘간 보관하세요."
+            }
+            .into())
+        },
+    );
+    assert_eq!(passes, [TranslationPass::Standard, TranslationPass::Review]);
+    assert_eq!(trace.retry_reason, Some(Review::UnitMismatch));
+    assert_eq!(result.unwrap(), "녹화본을 사흘간 보관하세요.");
+}
+
+#[test]
 fn duration_checks_bind_the_whole_count_to_the_unit() {
     for wrong in ["해결했습니다.", "16년", "1.6년", "십육 년", "열여섯 해"] {
         assert_eq!(missing_duration("For six years.", wrong), Some((6, "년")));
@@ -771,6 +1017,102 @@ fn a_retry_must_preserve_all_durations_even_when_the_first_is_restored() {
     assert_eq!(result.unwrap(), original);
     assert!(!trace.no_context_correction_used);
     assert!(trace.review(source, original).is_some());
+}
+
+#[test]
+fn prompt_headings_without_history_get_one_distinct_final_pass_only() {
+    let source = "Try sharing just the tab with the video in it.";
+    let leaked = concat!(
+        "목록에 있는 용어가 원본에 나타나면 해당 번역을 사용하십시오:\n",
+        "tab = 브라우저 탭\n[원본 텍스트]\n그 안에 비디오만을 탭으로 공유해 보세요."
+    );
+    let clean = "동영상이 있는 브라우저 탭만 공유해 보세요.";
+    for final_input in [false, true] {
+        let mut passes = Vec::new();
+        let (result, trace) = retry::translate_excluding(
+            source,
+            &[],
+            final_input,
+            Experiment::Default,
+            &[],
+            &[("tab".into(), "브라우저 탭".into())],
+            |_, context, pass| {
+                assert!(context.is_empty());
+                passes.push(pass);
+                Ok(if passes.len() == 1 { leaked } else { clean }.into())
+            },
+        );
+        assert!(trace.echo_detected);
+        assert_eq!(trace.no_context_retry_attempted, final_input);
+        assert_eq!(trace.no_context_correction_used, final_input);
+        assert_eq!(trace.unresolved_echo, !final_input);
+        if final_input {
+            assert_eq!(passes, [TranslationPass::Standard, TranslationPass::Review]);
+            assert_eq!(trace.retry_reason, Some(Review::ContextEcho));
+            assert_eq!(result.unwrap(), clean);
+        } else {
+            assert_eq!(passes, [TranslationPass::Standard]);
+            assert_eq!(trace.retry_reason, None);
+            assert_eq!(result.unwrap_err(), CONTEXT_ECHO_REVIEW);
+        }
+    }
+}
+
+#[test]
+fn failed_heading_correction_never_falls_back_to_the_prompt() {
+    for correction in [
+        "[Source Text]",
+        "  [원본 텍스트]\n5분 기다리세요.",
+        "10분 기다리세요.",
+    ] {
+        let mut passes = Vec::new();
+        let (result, trace) = translate_checked_with(
+            "Wait 5 minutes.",
+            &[],
+            true,
+            Experiment::Default,
+            |_, _, pass| {
+                passes.push(pass);
+                Ok(if passes.len() == 1 {
+                    "[Source Text]"
+                } else {
+                    correction
+                }
+                .into())
+            },
+        );
+        assert_eq!(passes, [TranslationPass::Standard, TranslationPass::Review]);
+        assert_eq!(result.unwrap_err(), CONTEXT_ECHO_REVIEW);
+        assert!(trace.unresolved_echo && !trace.no_context_correction_used);
+    }
+}
+
+#[test]
+fn quoted_heading_and_ordinary_speech_are_preserved_without_history() {
+    for (source, text) in [
+        (
+            "Read the '[Source Text]' label.",
+            "[원본 텍스트] 라벨을 읽으세요.",
+        ),
+        ("Say '[원본 텍스트]'.", "[원본 텍스트]"),
+        ("‘원문’을 읽어 주세요.", "[원문]을 읽어 주세요."),
+        ("Use the original text.", "원본 텍스트를 사용하세요."),
+        ("Open the tab.", "[브라우저 탭]을 여세요."),
+    ] {
+        assert!(!echoes_previous_translation(source, text, &[]), "{source}");
+    }
+    assert!(echoes_previous_translation(
+        "Read the background information.",
+        "[원본 텍스트]\n배경 정보를 읽으세요.",
+        &[]
+    ));
+    for source in ["Check the resource text.", "Read this original textbook."] {
+        assert!(echoes_previous_translation(
+            source,
+            "[Source Text]\n확인해 주세요.",
+            &[]
+        ));
+    }
 }
 
 #[test]
@@ -859,6 +1201,242 @@ fn review_preserves_the_first_warning_and_distinguishes_unit_mismatches() {
         translation_review("Wait 20 ms.", "20밀리초 기다리세요."),
         None
     );
+}
+
+#[test]
+fn prohibitions_are_not_satisfied_by_the_last_syllable_of_a_noun() {
+    for (source, target) in [
+        ("Please do not restart.", "다시 시작하세요."),
+        ("Please, don’t share the key.", "키를 공유하세요."),
+        ("Do not share the security key.", "보안 키를 공개하세요."),
+        ("Don't take the coastal road.", "해안 도로로 가세요."),
+        ("Never discuss the proposal.", "방안 내용을 논의하세요."),
+        ("Do not restart.", "하지만 다시 시작하세요."),
+    ] {
+        assert_eq!(
+            translation_review(source, target),
+            Some(Review::MissingNegation),
+            "{source} → {target}"
+        );
+    }
+}
+
+#[test]
+fn prohibition_review_respects_korean_forms_and_ambiguous_english() {
+    for target in [
+        "보안 키를 공유하지 마세요.",
+        "공유하지마십시오.",
+        "공유하지 말아 주세요.",
+        "공유하지말고 보관하세요.",
+        "공유하지 맙시다.",
+        "공유하지 않도록 해 주세요.",
+        "공유하지않습니다.",
+        "공유하면 안 됩니다.",
+        "공유해선 안돼요.",
+        "안 보이게 해 주세요.",
+        "보안 키 공유 금지.",
+        "보안 키 공유는 불가합니다.",
+        "공유를 삼가 주세요.",
+        "공유를 자제해 주세요.",
+        "공유를 피하세요.",
+        "공유를 피해 주세요.",
+        "공유할 수 없습니다.",
+    ] {
+        assert_eq!(
+            translation_review("Do not share the key.", target),
+            None,
+            "{target}"
+        );
+    }
+    for (source, target) in [
+        (
+            "If it fails, please do not restart.",
+            "실패하면 그대로 두세요.",
+        ),
+        (
+            "Please do not restart unless asked.",
+            "요청한 경우에만 다시 시작하세요.",
+        ),
+        ("Please don't forget to save.", "꼭 저장하세요."),
+        ("Do not fail to save.", "반드시 저장하세요."),
+        ("Please do not hesitate to ask.", "편하게 질문하세요."),
+        (
+            "Please do not go without a badge.",
+            "출입증을 꼭 지참하세요.",
+        ),
+        ("Please do not not call.", "꼭 전화하세요."),
+        ("Don't you remember?", "기억하시나요?"),
+        ("Never mind.", "괜찮아요."),
+        (
+            "She said ‘please do not restart’.",
+            "그녀는 그대로 두라고 했어요.",
+        ),
+    ] {
+        assert_eq!(translation_review(source, target), None, "{source}");
+    }
+}
+
+#[test]
+fn a_prohibition_cannot_be_relaxed_to_an_optional_action() {
+    for target in [
+        "보안 키를 공유하지 않으셔도 됩니다.",
+        "공유하지 않아도 돼요.",
+        "공유하지않아도 괜찮습니다.",
+        "공유를 안 해도 됩니다.",
+        "안 하셔도 돼요.",
+        "보안 키 공유는 금지되지 않습니다.",
+        "그 키는 공유 금지가 아닙니다.",
+        "공유가 금지된 건 아니에요.",
+        "공유가 금지되어 있지 않습니다.",
+        "키 공유를 금지할 수 없습니다.",
+        "키 공유는 불가능하지 않습니다.",
+        "키 공유가 불가피합니다.",
+    ] {
+        assert_eq!(
+            translation_review("Please don't share the security key.", target),
+            Some(Review::MissingNegation),
+            "{target}"
+        );
+    }
+    for (source, target) in [
+        (
+            "We don't have to finish this today.",
+            "오늘 끝내지 않아도 됩니다.",
+        ),
+        ("Don't have to share it.", "공유할 필요는 없습니다."),
+        ("Do not need to pay.", "결제할 필요가 없어요."),
+        ("Don't skip the test.", "테스트를 건너뛰면 안 됩니다."),
+        ("Do not share the key.", "공유하지 않으셔야 합니다."),
+        (
+            "Do not share the key. Sharing the link is allowed.",
+            "보안 키는 공유 금지입니다. 링크 공유는 금지되지 않습니다.",
+        ),
+        (
+            "Do not share the key. You can skip registration.",
+            "키를 공유하지 마세요. 등록은 안 해도 됩니다.",
+        ),
+    ] {
+        assert_eq!(
+            translation_review(source, target),
+            None,
+            "{source} → {target}"
+        );
+    }
+}
+
+#[test]
+fn a_single_numeric_identifier_cannot_be_lost_or_gain_an_alternative() {
+    for (source, target) in [
+        ("The code is 123.", "코드는 123 또는 456입니다."),
+        (
+            "Your verification code is 0078.",
+            "인증 코드는 0078 혹은 0079예요.",
+        ),
+        ("PIN: 1200", "비밀번호는 3456, 1200입니다."),
+        ("The ticket number is 775.", "티켓 번호는 775와 776입니다."),
+        ("The code is 0078.", "코드는 78입니다."),
+        ("Your PIN is 0123.", "비밀번호를 확인하세요."),
+        ("The ID is 123.", "ID는 1234입니다."),
+        ("The code is 120.", "코드를 120초 이내에 입력하세요."),
+        ("The code is 120.", "코드는 456입니다. 120초간 유효합니다."),
+    ] {
+        assert_eq!(
+            translation_review(source, target),
+            Some(Review::NumberMismatch),
+            "{source} → {target}"
+        );
+    }
+    for (source, target) in [
+        ("Your PIN is 0123.", "비밀번호는 0123입니다."),
+        ("The code is 123.", "코드는 123, 다시 한 번 123입니다."),
+        ("The code is 123.", "3자리 인증 코드는 123입니다."),
+        ("The code is 123.", "코드는 123입니다. 120초간 유효합니다."),
+        ("The code is 120.", "코드는 120입니다. 120초간 유효합니다."),
+        ("The code is 123.", "코드는 123, 120초간 유효합니다."),
+        ("The code is 123.", "코드는 123, 120 秒 이내에 입력하세요."),
+        ("The code is 123.", "코드는 123입니다. 오후 1시까지입니다."),
+        ("The code is 123.", "코드는 123입니다. v2.0 빌드입니다."),
+        ("The code is 123 or 456.", "코드는 123 또는 456입니다."),
+        ("The code is １２３.", "코드는 １２３입니다."),
+        ("验证码是一二三。", "인증 코드는 123입니다."),
+        ("Version 1.2.3.", "버전은 1.2.3입니다."),
+        ("Wait 120 seconds.", "120초(2분) 기다리세요."),
+        ("The price is 2 million dollars.", "200만 달러입니다."),
+    ] {
+        assert_eq!(
+            translation_review(source, target),
+            None,
+            "{source} → {target}"
+        );
+    }
+}
+
+#[test]
+fn final_review_asks_for_one_correction_of_a_factual_mismatch() {
+    for (source, wrong, corrected, reason) in [
+        (
+            "Please do not share the key.",
+            "보안 키를 공유하세요.",
+            "보안 키를 공유하지 마세요.",
+            Review::MissingNegation,
+        ),
+        (
+            "The code is 123.",
+            "코드는 123 또는 456입니다.",
+            "코드는 123입니다.",
+            Review::NumberMismatch,
+        ),
+        (
+            "Please don't share the security key.",
+            "보안 키를 공유하지 않으셔도 됩니다.",
+            "보안 키는 공유하지 마세요.",
+            Review::MissingNegation,
+        ),
+        (
+            "Temperatures fell from 5 to minus 12 degrees Celsius.",
+            "기온은 섭씨 5도에서 12도로 떨어졌습니다.",
+            "기온은 섭씨 5도에서 영하 12도로 떨어졌습니다.",
+            Review::NumberMismatch,
+        ),
+        (
+            "The delay went from 700 milliseconds to 230 milliseconds.",
+            "지연 시간이 230밀리초에서 700밀리초로 바뀌었습니다.",
+            "지연 시간이 700밀리초에서 230밀리초로 줄었습니다.",
+            Review::NumberMismatch,
+        ),
+        (
+            "Wait 10 seconds, then record for 10 seconds.",
+            "10초 기다리세요.",
+            "10초 기다린 다음 10초 동안 녹음하세요.",
+            Review::NumberMismatch,
+        ),
+    ] {
+        for experiment in [
+            Experiment::Default,
+            Experiment::SelectiveContext,
+            Experiment::SemanticFidelity,
+            Experiment::SourceOnly,
+            Experiment::ContextBaseline,
+            Experiment::RecentTwo,
+        ] {
+            let mut passes = Vec::new();
+            let (result, trace) =
+                translate_checked_with(source, &[], true, experiment, |input, _, pass| {
+                    assert_eq!(input, source);
+                    passes.push(pass);
+                    Ok(if pass == TranslationPass::Standard {
+                        wrong
+                    } else {
+                        corrected
+                    }
+                    .into())
+                });
+            assert_eq!(passes, [TranslationPass::Standard, TranslationPass::Review]);
+            assert_eq!(trace.retry_reason, Some(reason));
+            assert_eq!(result.unwrap(), corrected);
+            assert_eq!(trace.review(source, corrected), None);
+        }
+    }
 }
 
 #[test]
@@ -952,6 +1530,28 @@ fn withheld_context_still_requires_duration_review() {
         assert!(trace.context_omits_duration(source, &text));
         assert_eq!(trace.review(source, &text).is_some(), final_input);
     }
+}
+
+#[test]
+fn heading_leak_takes_priority_over_missing_duration_with_withheld_history() {
+    let history = turns(&["Return the parcel to the front desk."]);
+    let mut passes = Vec::new();
+    let (result, trace) = retry::translate_excluding(
+        "Wait for two minutes.",
+        &history,
+        true,
+        Experiment::Default,
+        &[history[0].english.clone()],
+        &[],
+        |_, context, pass| {
+            assert!(context.is_empty());
+            passes.push(pass);
+            Ok("[원본 텍스트]\n기다리세요.".into())
+        },
+    );
+    assert_eq!(passes, [TranslationPass::Standard, TranslationPass::Review]);
+    assert_eq!(result.unwrap_err(), CONTEXT_ECHO_REVIEW);
+    assert!(trace.unresolved_echo && trace.unresolved_duration);
 }
 
 #[test]
@@ -1116,6 +1716,227 @@ fn scaled_amounts_must_retain_their_sign_currency_and_magnitude() {
 }
 
 #[test]
+fn a_correct_negative_reading_must_not_be_retried_as_positive() {
+    let source = "Temperatures fell from 5 to minus 12 degrees Celsius.";
+    let correct = "기온은 섭씨 5도에서 -12도로 떨어졌습니다.";
+    let (result, diagnostics) =
+        translate_checked_with(source, &[], true, Experiment::Default, |_, _, pass| {
+            Ok(if pass == TranslationPass::Standard {
+                correct
+            } else {
+                "기온은 섭씨 5도에서 12도로 떨어졌습니다."
+            }
+            .into())
+        });
+    assert_eq!(result.unwrap(), correct);
+    assert_eq!(diagnostics.retry_reason, None);
+    assert_eq!(diagnostics.review(source, correct), None);
+}
+
+#[test]
+fn spoken_signs_are_unary_and_keep_their_units() {
+    for (source, right, wrong) in [
+        ("Minus 12 degrees.", "영하 12도입니다.", "영상 12도입니다."),
+        ("It is negative 2.5.", "마이너스 2.5입니다.", "2.5입니다."),
+        ("The temperature is -10.", "영하10도입니다.", "10도입니다."),
+        (
+            "We have a reading of negative 20 volts.",
+            "측정값은 음수 20볼트입니다.",
+            "측정값은 양수 20볼트입니다.",
+        ),
+        (
+            "From minus 7 to 3 degrees.",
+            "영하 7도에서 3도까지.",
+            "7도에서 3도까지.",
+        ),
+        (
+            "At minus 20 percent.",
+            "마이너스 20퍼센트입니다.",
+            "20퍼센트입니다.",
+        ),
+        ("It was 5 degrees.", "영상 5도입니다.", "영하 5도입니다."),
+        (
+            "The balance was minus $5.",
+            "잔액은 -5달러였습니다.",
+            "잔액은 5달러였습니다.",
+        ),
+        (
+            "At negative € 2.50.",
+            "마이너스 2.50유로에서.",
+            "2.50유로에서.",
+        ),
+        ("Minus ₩50,000.", "마이너스 5만 원입니다.", "5만 원입니다."),
+        ("Negative £30.", "마이너스 30파운드.", "30파운드."),
+    ] {
+        assert_eq!(
+            translation_review(source, right),
+            None,
+            "{source} → {right}"
+        );
+        assert_eq!(
+            translation_review(source, wrong),
+            Some(Review::NumberMismatch),
+            "{source} → {wrong}"
+        );
+    }
+    for (source, target) in [
+        ("20 minus 5 is 15.", "20에서 5를 빼면 15입니다."),
+        ("$20 minus $5.", "20달러에서 5달러를 뺍니다."),
+        ("Profit minus $4.", "수익에서 4달러를 뺍니다."),
+        ("We need 5 bottles of water.", "음용수 5병이 필요합니다."),
+        ("20 minus 5 is 15.", "20 마이너스 5는 15입니다."),
+        (
+            "20 dollars minus 5 dollars.",
+            "20달러 마이너스 5달러입니다.",
+        ),
+        ("From 5 to minus 2 degrees.", "5도에서 마이너스 2도로."),
+        (
+            "Profit minus 4 million dollars.",
+            "수익에서 400만 달러를 뺍니다.",
+        ),
+        ("Ten minus 4.", "십에서 4를 뺍니다."),
+        (
+            "The test was negative 3 weeks ago.",
+            "검사 결과는 3주 전에 음성이었습니다.",
+        ),
+        (
+            "We tested negative 3 days ago.",
+            "3일 전에 음성 판정을 받았습니다.",
+        ),
+    ] {
+        assert_eq!(
+            translation_review(source, target),
+            None,
+            "{source} → {target}"
+        );
+    }
+}
+
+#[test]
+fn calendar_durations_cannot_switch_explicit_units() {
+    for (source, correct, wrong) in [
+        (
+            "Keep the backups for 2 days.",
+            "백업을 2일간 보관하세요.",
+            "백업을 2년간 보관하세요.",
+        ),
+        (
+            "The trial lasts 3 weeks.",
+            "체험 기간은 3주입니다.",
+            "체험 기간은 3개월입니다.",
+        ),
+        (
+            "Try it for 1 month.",
+            "1개월 동안 사용해 보세요.",
+            "1주일 동안 사용해 보세요.",
+        ),
+        ("It takes 6 months.", "6달이 걸립니다.", "6일이 걸립니다."),
+        (
+            "Wait for 2 years.",
+            "2년간 기다리세요.",
+            "2시간 기다리세요.",
+        ),
+    ] {
+        assert_eq!(translation_review(source, correct), None, "{source}");
+        assert_eq!(
+            translation_review(source, wrong),
+            Some(Review::UnitMismatch),
+            "{wrong}"
+        );
+    }
+    for (source, target) in [
+        ("We signed in 2025.", "2025년에 서명했습니다."),
+        ("The bill is 2 dollars.", "청구액은 2달러입니다."),
+        ("The trial lasts 3 weeks.", "체험 기간은 3주일입니다."),
+        ("Save it for 2 days.", "2일 동안 보관하세요."),
+    ] {
+        assert_eq!(translation_review(source, target), None, "{source}");
+    }
+}
+
+#[test]
+fn only_explicit_changes_bind_the_order_of_both_endpoints() {
+    for (source, target) in [
+        (
+            "The delay changed from 700 ms to 230 ms.",
+            "지연이 230ms에서 700ms로 바뀌었습니다.",
+        ),
+        ("From 2 hours to 3 hours.", "3시간에서 2시간으로."),
+        ("From 5 to minus 12 degrees.", "영하 12도에서 5도로."),
+    ] {
+        assert_eq!(
+            translation_review(source, target),
+            Some(Review::NumberMismatch),
+            "{source} → {target}"
+        );
+    }
+    for (source, target) in [
+        (
+            "From 700 ms to 230 ms.",
+            "230밀리초로 줄었습니다. 원래는 700밀리초였습니다.",
+        ),
+        (
+            "From 700 ms to 230 ms.",
+            "230밀리초로, 기존 700밀리초에서 줄었습니다.",
+        ),
+        (
+            "230 ms instead of 700 ms.",
+            "700밀리초에서 230밀리초로 줄었습니다.",
+        ),
+        ("Between 3 and 5 seconds.", "5초와 3초 사이입니다."),
+        (
+            "From 700 ms to 230 ms.",
+            "700밀리초에서 230밀리초로 줄었습니다.",
+        ),
+    ] {
+        assert_eq!(
+            translation_review(source, target),
+            None,
+            "{source} → {target}"
+        );
+    }
+}
+
+#[test]
+fn repeated_durations_can_be_shared_but_separate_steps_still_need_a_duration() {
+    let source = "Wait 10 seconds, then record for 10 seconds.";
+    assert_eq!(
+        translation_review(source, "10초 기다렸다가 20초 녹음하세요."),
+        Some(Review::NumberMismatch)
+    );
+    assert_eq!(
+        translation_review(
+            "Analyze for 5 minutes, then discuss for 5 minutes.",
+            "5분간 분석하세요."
+        ),
+        Some(Review::NumberMismatch)
+    );
+    assert_eq!(
+        translation_review(source, "10초 기다리세요."),
+        Some(Review::NumberMismatch)
+    );
+    for (english, target) in [
+        (source, "10초 기다렸다가 10초 녹음하세요."),
+        (source, "대기와 녹음을 각각 10초씩 하세요."),
+        (source, "10초씩 기다리고 녹음하면 총 20초입니다."),
+        (source, "10초 기다렸다가 같은 시간 동안 녹음하세요."),
+        (source, "10초 기다린 뒤 십 초 녹음하세요."),
+        (
+            "The first run took 10 seconds and the second took 10 seconds.",
+            "두 번 다 10초 걸렸습니다.",
+        ),
+        ("I said 10 seconds, 10 seconds!", "10초라고 했어요!"),
+        ("The code is 555, I repeat, 555.", "코드는 555입니다."),
+    ] {
+        assert_eq!(
+            translation_review(english, target),
+            None,
+            "{english} → {target}"
+        );
+    }
+}
+
+#[test]
 fn quantities_reject_explicit_swaps_and_allow_unmarked_abbreviations() {
     for (source, correct, incorrect) in [
         ("1 hour", "1시간", "1초"),
@@ -1192,6 +2013,256 @@ fn implicit_prices_and_repeated_values_are_not_conflated() {
         translation_review(source, "5번 검문소에서 5분 기다리세요."),
         None
     );
+}
+
+#[test]
+fn isolated_cardinals_keep_both_digits_and_terminal_punctuation() {
+    let tens = [
+        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    let digits = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    ];
+    for (decade, tens) in (2..=9).zip(tens) {
+        for (digit, ones) in (1..=9).zip(digits) {
+            let source = format!("{tens}-{ones}");
+            assert_eq!(
+                measurements::standalone_cardinal(&source),
+                Some(format!("{decade}{digit}"))
+            );
+            let price = format!("The fee is two hundred {source} dollars.");
+            assert_eq!(
+                measurements::normalized_price(&price),
+                Some(format!("The fee is 2{decade}{digit} dollars."))
+            );
+        }
+    }
+    for (source, expected) in [
+        ("Forty-seven.", "47."),
+        ("  EIGHTY-THREE! ", "83!"),
+        ("Sixty-Two?", "62?"),
+    ] {
+        let (result, _) = translate_checked_with(
+            source,
+            &[],
+            true,
+            Experiment::Default,
+            |_, _, _| unreachable!(),
+        );
+        assert_eq!(result.unwrap(), expected);
+    }
+}
+
+#[test]
+fn registered_names_and_longer_phrases_are_not_isolated_cardinals() {
+    for source in [
+        "Forty seven.",
+        "Forty-zero.",
+        "Forty-seventh.",
+        "Twenty-ten.",
+        "Seventeen-one.",
+        "Forty--seven.",
+        "Forty – seven.",
+        "Forty-seven to fifty-three.",
+        "Forty-seven-five.",
+        "Nineteen forty-seven.",
+        "In twenty twenty-seven.",
+        "B forty-seven.",
+        "Q Z four seven.",
+        "Route forty-seven.",
+        "Forty-seven dollars.",
+        "Forty-seven million.",
+        "Forty-seven percent.",
+        "Forty-seven and a half.",
+        "Minus forty-seven.",
+        "Forty-seven, please.",
+        "“Forty-seven.”",
+    ] {
+        assert!(
+            measurements::standalone_cardinal(source).is_none(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn glossary_names_with_numbers_are_preserved_through_retry_and_final_review() {
+    for (source, term, target, expected_review) in [
+        ("Forty-seven.", "Forty-seven", "포티세븐.", false),
+        (
+            "The Forty-Seven Dollar Club.",
+            "forty-seven dollar club",
+            "포티세븐 달러 클럽.",
+            false,
+        ),
+        (
+            "The fee is forty-seven dollars.",
+            "fee",
+            "수수료는 40달러입니다.",
+            true,
+        ),
+        (
+            "The fee is 47 dollars.",
+            "fee",
+            "수수료는 40달러입니다.",
+            true,
+        ),
+    ] {
+        let mut attempts = 0;
+        let (result, trace) = retry::translate_excluding(
+            source,
+            &[],
+            true,
+            Experiment::Default,
+            &[],
+            &[(term.into(), target.into())],
+            |_, _, _| {
+                attempts += 1;
+                Ok(target.into())
+            },
+        );
+        assert_eq!(result.unwrap(), target);
+        assert_eq!(attempts, if expected_review { 2 } else { 1 });
+        assert_eq!(trace.review(source, target).is_some(), expected_review);
+    }
+}
+
+#[test]
+fn spoken_dollar_prices_keep_ones_and_bind_the_currency() {
+    for (source, expected, amount) in [
+        (
+            "The fee is two hundred forty-seven dollars.",
+            "The fee is 247 dollars.",
+            247,
+        ),
+        (
+            "The total was nine hundred and ninety-nine dollars!",
+            "The total was 999 dollars!",
+            999,
+        ),
+        ("I paid twenty-one dollars.", "I paid 21 dollars.", 21),
+        ("Thirty-eight DOLLARS?", "38 DOLLARS?", 38),
+        (
+            "Taking two hundred forty-seven dollar package.",
+            "Taking 247 dollar package.",
+            247,
+        ),
+        (
+            "Choosing a three hundred and fifty-four dollar membership.",
+            "Choosing a 354 dollar membership.",
+            354,
+        ),
+        ("A twenty-nine dollar fee.", "A 29 dollar fee.", 29),
+        ("Forty-six dollar ticket.", "46 dollar ticket.", 46),
+        (
+            "It costs one hundred seventy six dollars.",
+            "It costs 176 dollars.",
+            176,
+        ),
+    ] {
+        assert_eq!(
+            measurements::normalized_price(source).as_deref(),
+            Some(expected),
+            "{source}"
+        );
+        assert_eq!(
+            translation_review(source, &format!("{amount}달러입니다.")),
+            None
+        );
+        for wrong in [
+            format!("{}달러", amount / 10 * 10),
+            format!("{amount}만 달러"),
+            format!("-{amount}달러"),
+        ] {
+            assert_eq!(
+                translation_review(source, &wrong),
+                Some(Review::NumberMismatch),
+                "{source} → {wrong}"
+            );
+        }
+        assert_eq!(
+            translation_review(source, &format!("{amount}유로")),
+            Some(Review::UnitMismatch)
+        );
+    }
+}
+
+#[test]
+fn a_dropped_ones_digit_in_a_spoken_fee_gets_one_verified_retry() {
+    let source = "The fee is two hundred forty-seven dollars.";
+    for (candidate, passed) in [
+        ("수수료는 247달러입니다.", true),
+        ("수수료는 247유로입니다.", false),
+        ("수수료는 24달러입니다.", false),
+    ] {
+        let original = "수수료는 240달러입니다.";
+        let mut passes = Vec::new();
+        let (text, trace) =
+            translate_checked_with(source, &[], true, Experiment::Default, |input, _, pass| {
+                assert_eq!(input, source);
+                passes.push(pass);
+                Ok(if pass == TranslationPass::Standard {
+                    original
+                } else {
+                    candidate
+                }
+                .to_owned())
+            });
+        let text = text.unwrap();
+        assert_eq!(passes, [TranslationPass::Standard, TranslationPass::Review]);
+        assert_eq!(trace.retry_reason, Some(Review::NumberMismatch));
+        assert_eq!(text, if passed { candidate } else { original });
+        assert_eq!(trace.review(source, &text).is_none(), passed);
+    }
+}
+
+#[test]
+fn ambiguous_spoken_prices_never_normalize_a_trailing_number() {
+    for source in [
+        "Between forty-seven and fifty-three dollars.",
+        "From twenty-one to forty-seven dollars.",
+        "It costs forty-seven or fifty-three dollars.",
+        "It was minus forty-seven dollars.",
+        "It was -forty-seven dollars.",
+        "The fee is two thousand two hundred forty-seven dollars.",
+        "The fee is forty-seven million dollars.",
+        "The fee is a million and forty-seven dollars.",
+        "The fee is two hundred hundred forty-seven dollars.",
+        "The fee is zero hundred forty-seven dollars.",
+        "The fee is nineteen forty-seven dollars.",
+        "The fee is twenty-one hundred forty-seven dollars.",
+        "The fee is forty-seven dollars and twenty cents.",
+        "The fee is forty-seven and a half dollars.",
+        "The fee is two point forty-seven dollars.",
+        "The fee is 2 hundred forty-seven dollars.",
+        "The fee is forty-seven dollars per 2 users.",
+        "I paid forty-seven pounds.",
+        "The fee is “forty-seven dollars”.",
+        "Version X forty-seven dollars.",
+        "The fee is twenty-first dollars.",
+        "The fee is forty-seven-dollar bonds.",
+        "Taking two thousand two hundred forty-seven dollar package.",
+        "Taking two hundred forty-seven million dollar package.",
+        "Taking a million and forty-seven dollar package.",
+        "Taking between twenty-one and forty-seven dollar packages.",
+        "Taking a forty-seven to fifty-three dollar package.",
+        "Taking a forty-seven or fifty-three dollar package.",
+        "Taking a half million forty-seven dollar package.",
+        "Taking a negative forty-seven dollar balance.",
+        "Taking a fifty-five dollar ticket and forty-seven dollar package.",
+        "Taking a forty-seven dollar package and fifty cents.",
+        "Taking a forty-seven dollar million.",
+        "Taking a forty-seven dollar.",
+        "Taking a forty-seven dollar-based package.",
+        "Choosing a nine hundred and forty-seven dollars package.",
+        "Choosing a forty-seven dollar package for 2 users.",
+        "Taking a 3.5 and forty-seven dollar package.",
+        "The version is X forty-seven dollar package.",
+        "I bought twenty five dollar tickets.",
+        "Twenty two dollar coins.",
+    ] {
+        assert!(measurements::normalized_price(source).is_none(), "{source}");
+    }
 }
 
 #[test]
@@ -1297,10 +2368,78 @@ fn shared_currency_ranges_require_each_magnitude_and_unit() {
     ] {
         assert!(translation_review(source, wrong).is_some(), "{wrong}");
     }
+    let users = "Between 7 and 8 million users";
+    assert_eq!(translation_review(users, "700만~800만 명"), None);
+    assert!(translation_review(users, "7에서 8 사이").is_some());
+}
+
+#[test]
+fn magnitude_checks_keep_currency_counts_and_units_separate() {
+    for (source, correct, wrong) in [
+        ("1.2 billion won", "12억 원", "1.2원"),
+        ("1.2 billion KRW", "1,200,000,000원", "12억 달러"),
+        ("2 million Korean won", "200만 원입니다.", "2억 원입니다."),
+        (
+            "The budget is 45 million won per year.",
+            "연간 예산은 4,500만 원입니다.",
+            "연간 예산은 45원입니다.",
+        ),
+        ("2 million users", "200만 명", "2명"),
+        ("2 million users", "2,000,000명", "200만 달러"),
+        ("123 million customers", "1억 2,300만 명", "1억 230만 명"),
+        ("15 million tokens", "1,500만 토큰", "1,500만 건"),
+        ("1.5 million requests", "150만 건", "150건"),
+        ("2 million seconds", "200만 초", "2초"),
+        ("1,234,567 dollars", "1,234,567달러", "1,234달러"),
+        (
+            "Enable flags 1,2,3.",
+            "플래그 1, 2, 3을 켜세요.",
+            "플래그 123을 켜세요.",
+        ),
+        (
+            "Below minus 12 degrees.",
+            "영하 12도 아래",
+            "영상 12도 아래",
+        ),
+        (
+            "Warmer than negative 1.5 degrees.",
+            "영하 1.5도보다 따뜻함",
+            "1.5도보다 따뜻함",
+        ),
+    ] {
+        assert_eq!(
+            translation_review(source, correct),
+            None,
+            "{source} → {correct}"
+        );
+        assert!(
+            translation_review(source, wrong).is_some(),
+            "{source} → {wrong}"
+        );
+    }
+    for (source, target) in [
+        ("Only 2", "2만"),
+        ("2 won the vote.", "2명이 투표에서 이겼습니다."),
+        ("2 won't work.", "2는 작동하지 않습니다."),
+        ("Only 2 of 7 users.", "사용자 7명 중 2명만."),
+        ("7 and 8 million users.", "7과 사용자 800만 명."),
+        ("20 minus 12 is 8.", "20에서 12를 빼면 8입니다."),
+    ] {
+        assert_eq!(
+            translation_review(source, target),
+            None,
+            "{source} → {target}"
+        );
+    }
     assert_eq!(
-        translation_review("Between 7 and 8 million users", "7에서 8 사이"),
-        None
+        important_numbers("1,2,3, 01,02,03"),
+        ["1", "2", "3", "01", "02", "03"]
     );
+    assert_eq!(
+        important_numbers("-12,345,678.90,1234"),
+        ["-12345678.90", "1234"]
+    );
+    assert_eq!(important_numbers("1,234.56,789"), ["1234.56", "789"]);
 }
 
 #[test]

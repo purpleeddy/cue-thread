@@ -1,6 +1,6 @@
 //! Local session archives and recoverable recording drafts.
 
-use crate::storage::{private_dir, private_file_options};
+use crate::storage::{FILE_MANAGER, private_dir, private_file_options};
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, BufWriter, Write},
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event,
-    captions::{ArchivedCaption, HISTORY_PAGE, HISTORY_STEP, HistoryAction},
+    captions::{ArchivedCaption, CaptionStatus, HISTORY_PAGE, HISTORY_STEP, HistoryAction},
     platform,
 };
 
@@ -72,10 +72,12 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
+    #[cfg(any(test, target_os = "macos"))]
     pub fn captions(&self) -> &[ArchivedCaption] {
         &self.captions
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     pub fn seek(&mut self, ms: u64) {
         let index = self
             .captions
@@ -118,6 +120,7 @@ pub(crate) enum Command {
     Open(String),
     Reveal(String),
     Trash(String),
+    #[cfg(target_os = "macos")]
     TrashAudio(String),
 }
 
@@ -127,6 +130,7 @@ pub(crate) enum Change {
     Opened(Result<Opened, String>),
     Revealed(Result<(), String>),
     Trashed(Result<String, String>),
+    #[cfg(target_os = "macos")]
     AudioTrashed(Result<SessionMeta, String>),
 }
 
@@ -162,8 +166,9 @@ pub(crate) fn start(events: Sender<Event>) -> (Sender<Command>, thread::JoinHand
                     locate(&id)
                         .ok_or_else(|| "선택한 번역 기록을 찾을 수 없습니다.".to_string())
                         .and_then(|(meta, path)| {
-                            read_record(meta.clone(), path)
-                                .map_err(|_| "저장된 자막 파일을 읽지 못했습니다.".into())
+                            read_record(meta.clone(), path).map_err(|_| {
+                                format!("저장된 자막 파일 ‘{CAPTIONS}’을 읽지 못했습니다.")
+                            })
                         }),
                 ),
                 Command::Reveal(id) => Change::Revealed(
@@ -172,6 +177,7 @@ pub(crate) fn start(events: Sender<Event>) -> (Sender<Command>, thread::JoinHand
                         .ok_or_else(|| "선택한 기록의 폴더를 찾을 수 없습니다.".to_string())
                         .map(|(_, path)| platform::reveal_record(path)),
                 ),
+                #[cfg(target_os = "macos")]
                 Command::TrashAudio(id) => {
                     Change::AudioTrashed(root.as_ref().map_err(Clone::clone).and_then(|root| {
                         trash_audio(root, &mut records, &id, platform::trash_record)
@@ -200,10 +206,9 @@ fn trash_record(
 ) -> Result<(), String> {
     let (index, resolved) = checked_record(root, records, id)?;
     if !move_to_trash(&resolved) {
-        return Err(
-            "기록을 휴지통으로 옮기지 못했습니다. 폴더 접근 권한을 확인한 뒤 다시 시도하세요."
-                .into(),
-        );
+        return Err(format!(
+            "번역 기록을 휴지통으로 옮기지 못했습니다. {FILE_MANAGER}에서 기록 폴더의 접근 권한을 확인하세요."
+        ));
     }
     records.remove(index);
     Ok(())
@@ -235,6 +240,7 @@ fn checked_record(
     Ok((index, resolved))
 }
 
+#[cfg(any(test, target_os = "macos"))]
 fn trash_audio(
     root: &Path,
     records: &mut [(SessionMeta, PathBuf)],
@@ -261,7 +267,13 @@ fn trash_audio(
     })();
     if result.is_err() {
         let _ = fs::remove_file(pending);
-        return Err("녹음 삭제를 완료하지 못했습니다. 폴더 접근 권한을 확인하세요.".into());
+        return Err(if records[index].0.audio_bytes == 0 {
+            "녹음은 휴지통으로 옮겼지만 기록 정보를 갱신하지 못했습니다.".into()
+        } else {
+            format!(
+                "녹음을 휴지통으로 옮기지 못했습니다. {FILE_MANAGER}에서 기록 폴더의 접근 권한을 확인하세요."
+            )
+        });
     }
     Ok(meta)
 }
@@ -296,6 +308,7 @@ fn draft_path(root: &Path, id: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn draft_dir(id: &str) -> io::Result<PathBuf> {
     let path = draft_path(&archive_root().map_err(io::Error::other)?, id)?;
     private_dir().recursive(true).create(&path)?;
@@ -309,20 +322,17 @@ fn remove_draft(root: &Path, id: &str) -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn discard_draft(id: &str) -> io::Result<()> {
     remove_draft(&archive_root().map_err(io::Error::other)?, id)
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn audio_dir(id: &str) -> Option<PathBuf> {
     let root = archive_root().ok()?;
     let records = read_index(&root).ok()?;
     let (index, folder) = checked_record(&root, &records, id).ok()?;
     (records[index].0.audio_bytes > 0).then(|| folder.join(AUDIO))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn recoverable() -> Vec<Draft> {
-    Vec::new()
 }
 
 #[cfg(target_os = "macos")]
@@ -613,6 +623,9 @@ fn write_markdown(
             escape(speaker)
         )?;
         if !row.korean.is_empty() {
+            if row.status != CaptionStatus::Final {
+                writeln!(out, "\n**확인 필요**")?;
+            }
             writeln!(out, "\n{}", escape(&row.korean))?;
         }
         writeln!(out)?;

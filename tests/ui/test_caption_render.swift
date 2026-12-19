@@ -16,7 +16,10 @@ let page = try source("index.html")
   .replacingOccurrences(of: "/*__CUE_TOKENS__*/", with: source("tokens.css"))
   .replacingOccurrences(of: "/*__CUE_STYLE__*/", with: source("style.css"))
   .replacingOccurrences(of: "<!--__CUE_SPEAKER_AVATARS__-->", with: source("speaker-avatars.svg"))
-  .replacingOccurrences(of: "/*__CUE_SCRIPT__*/", with: source("app.js"))
+  .replacingOccurrences(
+    of: "/*__CUE_SCRIPT__*/",
+    with: source("shortcuts.js") + "\n" + source("caption-models.js") + "\n"
+      + source("translation-picker.js") + "\n" + source("app.js"))
 
 @MainActor
 final class RenderTest: NSObject, WKNavigationDelegate {
@@ -95,7 +98,10 @@ MainActor.assumeIsolated {
   let test = RenderTest()
   test.run()
   DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
-    print("No WebKit frames")
+    print("Timed out waiting for WebKit frames")
+    if !test.window.occlusionState.contains(.visible) {
+      print("WebKit window is occluded. Run on an unlocked desktop with the test window visible.")
+    }
     exit(1)
   }
   withExtendedLifetime(test) { app.run() }

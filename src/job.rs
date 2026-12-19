@@ -1,5 +1,5 @@
-//! A worker can spawn a local inference server. Closing our last job handle
-//! reaps both even on an abnormal app exit.
+//! Closing the last job handle reaps the worker or local inference server
+//! and its descendants even on an abnormal app exit.
 use std::{
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},

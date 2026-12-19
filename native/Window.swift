@@ -9,18 +9,22 @@ private func builtInMicrophoneCovered() -> Bool {
   let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
   guard root != IO_OBJECT_NULL else { return false }
   defer { IOObjectRelease(root) }
-  guard IORegistryEntryCreateCFProperty(
-    root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0
-  )?.takeRetainedValue() as? Bool == true else { return false }
+  guard
+    IORegistryEntryCreateCFProperty(
+      root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0
+    )?.takeRetainedValue() as? Bool == true
+  else { return false }
 
   var address = AudioObjectPropertyAddress(
     mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal,
     mElement: kAudioObjectPropertyElementMain)
   var input = AudioDeviceID(kAudioObjectUnknown)
   var size = UInt32(MemoryLayout<AudioDeviceID>.size)
-  guard AudioObjectGetPropertyData(
-    AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &input
-  ) == noErr, input != kAudioObjectUnknown else { return false }
+  guard
+    AudioObjectGetPropertyData(
+      AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &input
+    ) == noErr, input != kAudioObjectUnknown
+  else { return false }
   address.mSelector = kAudioDevicePropertyTransportType
   var transport: UInt32 = 0
   size = UInt32(MemoryLayout<UInt32>.size)
@@ -30,6 +34,118 @@ private func builtInMicrophoneCovered() -> Bool {
 
 private typealias CueCallback = @convention(c) (UnsafePointer<CChar>?) -> Void
 private var cueWindowController: CueWindowController?
+
+// Rebuild WebKit messages field by field. In particular, only the registered
+// native shortcut may announce its scope or send a hold with origin "native".
+enum CueMeetingCommand {
+  case request([String: Any])
+  case hold(UInt64, String, Bool)
+  case permission
+
+  init?(_ payload: [String: Any]) {
+    func boolean(_ field: String) -> Bool? {
+      // NSNumber also casts 0 and 1 to Bool. Require actual JSON booleans.
+      guard let number = payload[field] as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID()
+      else { return nil }
+      return number.boolValue
+    }
+    func counter(_ field: String) -> UInt64? {
+      guard let number = payload[field] as? NSNumber,
+        CFGetTypeID(number) == CFNumberGetTypeID(),
+        let value = number as? UInt64, value <= 9_007_199_254_740_991
+      else { return nil }
+      return value
+    }
+    guard let type = payload["type"] as? String else { return nil }
+    var request: [String: Any] = ["type": type]
+    switch type {
+    case "set_microphone_mode":
+      guard let mode = payload["mode"] as? String, ["off", "always", "hold"].contains(mode)
+      else { return nil }
+      request["mode"] = mode
+    case "edit_ptt":
+      guard let editing = boolean("editing") else { return nil }
+      request["editing"] = editing
+    case "set_ptt":
+      guard let fast = boolean("fast"), let name = payload["key"] as? String,
+        CueShortcutKey(name) != nil
+      else { return nil }
+      request["fast"] = fast
+      request["key"] = name
+    case "ptt_held":
+      guard let session = counter("session"), session > 0,
+        let held = boolean("held"), let origin = payload["origin"] as? String,
+        ["window", "button"].contains(origin)
+      else { return nil }
+      self = .hold(session, origin, held)
+      return
+    case "ptt_permission":
+      self = .permission
+      return
+    case "remove_profile", "remove_current_profile", "clear_models":
+      guard let token = payload["token"] as? String,
+        token.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+      else { return nil }
+      request["token"] = token
+      if type == "clear_models" { break }
+      fallthrough
+    case "install_models", "download_models", "pause_install", "resume_install", "cancel_install",
+      "verify_models", "benchmark_models", "activate_profile":
+      guard let id = payload["id"] as? String,
+        id.utf8.count <= 64,
+        id.range(of: #"\A[a-z][a-z0-9_-]*\z"#, options: .regularExpression) != nil
+      else { return nil }
+      request["id"] = id
+    case "refresh_translation_providers":
+      break
+    case "connect_translation":
+      guard let provider = payload["provider"] as? String,
+        ["codex", "claude", "antigravity"].contains(provider),
+        let enabled = boolean("enabled")
+      else { return nil }
+      request["provider"] = provider
+      request["enabled"] = enabled
+    case "select_translation", "pin_translation", "review_translation":
+      guard let id = payload["id"] as? String, id.utf8.count <= 160,
+        id.range(of: #"\A[A-Za-z0-9._:/+-]+\z"#, options: .regularExpression) != nil
+      else { return nil }
+      request["id"] = id
+      if type != "pin_translation" {
+        guard let confirmed = boolean("confirmed") else { return nil }
+        request["confirmed"] = confirmed
+      }
+      if type == "select_translation" {
+        if payload["consent_version"] != nil {
+          guard let version = counter("consent_version") else { return nil }
+          request["consent_version"] = version
+        }
+        if payload["effort"] != nil {
+          guard let effort = payload["effort"] as? String, effort.utf8.count <= 32,
+            effort.isEmpty
+              || effort.range(
+                of: #"\A[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*\z"#, options: .regularExpression) != nil
+          else { return nil }
+          request["effort"] = effort
+        }
+        if payload["automatic"] != nil {
+          guard let automatic = boolean("automatic") else { return nil }
+          request["automatic"] = automatic
+        }
+      }
+      if type == "review_translation" {
+        for key in ["caption", "version"] {
+          guard let value = payload[key] as? String, value.utf8.count <= 20,
+            value.utf8.allSatisfy({ (48...57).contains($0) }), UInt64(value) != nil
+          else { return nil }
+          request[key] = value
+        }
+      }
+    default:
+      return nil
+    }
+    self = .request(request)
+  }
+}
 
 final class CueTitleDragView: NSView {
   private static let windowButtons: [NSWindow.ButtonType] = [
@@ -89,15 +205,23 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
 {
   private let html: String
   private let callback: CueCallback
+  private lazy var shortcut = CueShortcut(
+    preview: { [weak self] session, key, down in
+      guard let self, self.interfaceReady else { return }
+      self.webView?.callAsyncJavaScript(
+        "window.cueShortcutPreview?.(session, key, down);",
+        arguments: ["session": session, "key": key, "down": down], in: nil, in: .page,
+        completionHandler: nil)
+    },
+    send: { [weak self] in self?.post($0) })
   private var window: NSWindow?
   private var webView: WKWebView?
+  private var interfaceReady = false
   private var titleDragView: CueTitleDragView?
   private let acceptedMessages: Set<String> = [
     "ready", "start", "stop", "cancel_to_home", "toggle_system", "toggle_microphone",
     "load_older_captions", "load_newer_captions", "pause_caption_follow", "show_latest_captions",
-    "install_models", "download_models", "pause_install", "resume_install", "cancel_install",
-    "verify_models", "benchmark_models", "activate_profile", "remove_profile",
-    "remove_current_profile", "clear_models", "analyze_device", "reveal_models", "set_theme",
+    "analyze_device", "reveal_models", "set_theme",
     "choose_model_folder", "restore_model_folder",
     "open_permissions", "open_microphone_permissions", "refresh", "retry_system",
     "retry_microphone",
@@ -122,7 +246,8 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
 
   private func loadInterface() {
     let source = html.replacingOccurrences(
-      of: #"<html lang="ko" data-theme="system""#, with: "<html lang=\"ko\" data-theme=\"\(theme)\"")
+      of: #"<html lang="ko" data-theme="system""#, with: "<html lang=\"ko\" data-theme=\"\(theme)\""
+    )
     webView?.loadHTMLString(source, baseURL: nil)
   }
 
@@ -240,8 +365,23 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
       return
     }
     guard message.name == "cue", let payload = message.body as? [String: Any],
-      let type = payload["type"] as? String, acceptedMessages.contains(type)
+      let type = payload["type"] as? String
     else { return }
+    if let command = CueMeetingCommand(payload) {
+      switch command {
+      case .request(let request):
+        post(request)
+      case .hold(let session, let origin, let down):
+        guard !down || (NSApp.isActive && window?.isKeyWindow == true) else { return }
+        shortcut.webHeld(session: session, origin: origin, down: down)
+      case .permission:
+        guard NSApp.isActive, window?.isKeyWindow == true else { return }
+        shortcut.requestPermission()
+      }
+      return
+    }
+    guard acceptedMessages.contains(type) else { return }
+    if type == "ready" { interfaceReady = true }
     if type == "ready" || type == "refresh" { updateMicrophoneAccess() }
     var request: [String: Any] = ["type": type]
     switch type {
@@ -262,19 +402,6 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
       UserDefaults.standard.set(value, forKey: "CueThread.theme")
       applyTheme(value)
       return
-    case "install_models", "download_models", "pause_install", "resume_install", "cancel_install",
-      "verify_models", "benchmark_models", "activate_profile", "remove_profile",
-      "remove_current_profile":
-      guard let id = payload["id"] as? String,
-        id.utf8.count <= 64,
-        id.range(of: #"\A[a-z][a-z0-9_-]*\z"#, options: .regularExpression) != nil
-      else { return }
-      request["id"] = id
-    case "clear_models":
-      guard let token = payload["token"] as? String,
-        token.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
-      else { return }
-      request["token"] = token
     case "open_session", "trash_session":
       guard let id = payload["id"] as? String, id.utf8.count <= 64 else { return }
       request["id"] = id
@@ -286,7 +413,8 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
       for key in ["position_ms", "speed", "mask", "caption_id", "captions_only"] {
         request[key] = payload[key]
       }
-    case "set_bilingual", "set_recording", "set_recording_default", "set_audio_included", "follow_audio":
+    case "set_bilingual", "set_recording", "set_recording_default", "set_audio_included",
+      "follow_audio":
       guard let enabled = payload["enabled"] as? Bool else { return }
       request["enabled"] = enabled
     case "save_vocabulary":
@@ -302,6 +430,10 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
     default:
       break
     }
+    post(request)
+  }
+
+  private func post(_ request: [String: Any]) {
     guard let encoded = try? JSONSerialization.data(withJSONObject: request),
       let string = String(data: encoded, encoding: .utf8)
     else { return }
@@ -319,7 +451,8 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
       microphoneMonitor = nil
     } else if microphoneMonitor == nil {
       // Closing the lid with an external screen can leave the audio route unchanged.
-      microphoneMonitor = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+      microphoneMonitor = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) {
+        [weak self] _ in
         self?.updateMicrophoneAccess(onlyIfChanged: true)
       }
       microphoneMonitor?.tolerance = 0.25
@@ -345,6 +478,15 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
 
   func applicationDidBecomeActive(_ notification: Notification) {
     updateMicrophoneAccess()
+    shortcut.refresh()
+  }
+
+  func windowDidResignKey(_ notification: Notification) {
+    shortcut.releaseWindow()
+  }
+
+  func applicationDidResignActive(_ notification: Notification) {
+    shortcut.releaseWindow()
   }
 
   func send(_ json: String) {
@@ -352,6 +494,7 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
       let object = try? JSONSerialization.jsonObject(with: data),
       let snapshot = object as? [String: Any]
     else { return }
+    if interfaceReady, let ptt = snapshot["ptt"] as? [String: Any] { shortcut.configure(ptt) }
     if let inputs = snapshot["inputs"] as? [String: Any],
       let mic = inputs["microphone"] as? [String: Any],
       let state = mic["state"] as? String, state != lastMicrophoneState
@@ -384,6 +527,9 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
   ) -> WKWebView? { nil }
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    // Live snapshots can still arrive before the replacement page is ready.
+    interfaceReady = false
+    shortcut.configure([:])
     titleDragView?.update(NSNull())
     loadInterface()
   }
@@ -409,6 +555,7 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
   }
 
   func close() {
+    shortcut.close()
     webView?.configuration.userContentController.removeScriptMessageHandler(forName: "cue")
     webView?.configuration.userContentController.removeScriptMessageHandler(forName: "cueTitleBar")
     webView?.navigationDelegate = nil

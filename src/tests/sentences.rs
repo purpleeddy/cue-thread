@@ -5,8 +5,77 @@ fn piece(id: u64, start: i64, end: i64, final_input: bool, text: &str) -> Piece 
         id,
         start_ms: start,
         end_ms: end,
-        is_final: final_input,
+        finality: Finality::from_asr(final_input),
         text: text.into(),
+    }
+}
+
+#[test]
+fn pauses_apply_to_the_published_tail_only_even_after_a_join() {
+    let now = Instant::now();
+    let mut assembler = SentenceAssembler::default();
+    assert!(
+        assembler
+            .push(piece(1, 0, 500, true, "My name is."), now)
+            .is_empty()
+    );
+    assert_eq!(assembler.preview_id(1), None);
+    assert_eq!(
+        assembler.push(piece(2, 550, 900, false, "Teresa."), now)[0].id,
+        1
+    );
+    assert_eq!(assembler.preview_id(1), None);
+    assert_eq!(assembler.preview_id(2), Some(1));
+    assert!(
+        assembler
+            .push(piece(2, 550, 1_100, false, "Teresa and."), now)
+            .is_empty()
+    );
+    assert_eq!(assembler.preview_id(2), None);
+    assembler.push(piece(2, 550, 1_400, true, "Teresa."), now);
+    assert_eq!(assembler.preview_id(2), None);
+}
+
+#[test]
+fn withdraw_only_cancels_the_current_draft_and_never_revives_it_on_flush() {
+    let now = Instant::now();
+    let mut assembler = SentenceAssembler::default();
+    let confirmed = piece(1, 0, 500, true, "First sentence.");
+    assert_eq!(assembler.push(confirmed.clone(), now), [confirmed]);
+    let draft = piece(2, 600, 900, false, "Rejected draft.");
+    assert_eq!(assembler.push(draft.clone(), now), [draft]);
+    assert!(assembler.withdraw(1).is_none());
+    assert!(assembler.withdraw(3).is_none());
+    let withdrawn = assembler.withdraw(2).unwrap();
+    assert_eq!(withdrawn.id, 2);
+    assert!(withdrawn.replacement.is_none());
+    assert!(assembler.withdraw(2).is_none());
+    assert!(assembler.flush().is_none());
+    assert_eq!(assembler.history.len(), 1);
+    assert_eq!(assembler.history[0].id, 1);
+}
+
+#[test]
+fn withdraw_restores_confirmed_prefix_without_committing_an_unconfirmed_prefix() {
+    let now = Instant::now();
+    for confirmed in [true, false] {
+        let mut assembler = SentenceAssembler::default();
+        let prefix = piece(1, 0, 500, confirmed, "My name is.");
+        assert!(assembler.push(prefix.clone(), now).is_empty());
+        if confirmed {
+            assert!(assembler.withdraw(1).is_none());
+        }
+        assert_eq!(
+            assembler.push(piece(2, 550, 900, false, "Teresa"), now),
+            [piece(1, 0, 900, false, "My name is Teresa")]
+        );
+        let withdrawn = assembler.withdraw(2).unwrap();
+        assert_eq!(withdrawn.id, 1);
+        assert_eq!(withdrawn.replacement, confirmed.then_some(prefix));
+        if !confirmed {
+            assert!(assembler.withdraw(1).is_some());
+        }
+        assert!(assembler.flush().is_none());
     }
 }
 
@@ -177,6 +246,74 @@ fn complete_clauses_keep_streaming_and_their_final_is_not_duplicated() {
     );
     assert!(assembler.push(final_piece, now).is_empty());
     assert!(assembler.flush().is_none());
+}
+
+#[test]
+fn opening_preview_is_reversible_and_never_changes_the_confirmed_text() {
+    let mut assembler = SentenceAssembler::default();
+    let now = Instant::now();
+    assert_eq!(
+        assembler.push(piece(9, 0, 1200, false, "Look at the map of the."), now),
+        [piece(9, 0, 1200, false, "Look at the map")]
+    );
+    // Subsequent unfinished results must not trigger repeated draft translations.
+    for confirmed in [false, true] {
+        assert!(
+            assembler
+                .push(
+                    piece(9, 0, 1700, confirmed, "Look at the map of the city and."),
+                    now
+                )
+                .is_empty()
+        );
+    }
+    let update = assembler.push(piece(10, 1750, 2200, true, "find the airport."), now);
+    assert_eq!(
+        update,
+        [piece(
+            9,
+            0,
+            2200,
+            true,
+            "Look at the map of the city and find the airport."
+        )]
+    );
+    assert!(assembler.flush().is_none());
+
+    assert_eq!(
+        assembler.push(piece(11, 2250, 2850, false, "We're ready for"), now),
+        [piece(11, 2250, 2850, false, "We're ready")]
+    );
+    assert!(assembler.withdraw(11).unwrap().replacement.is_none());
+    assert!(assembler.flush().is_none());
+}
+
+#[test]
+fn incomplete_names_amounts_and_qualifiers_are_not_opening_previews() {
+    for text in [
+        "My name is",
+        "The amount due is",
+        "We have a ton",
+        "Look at",
+        "It is more than",
+        "Never ship without the",
+        "We cannot proceed unless",
+        "The meeting might",
+        "The support team must",
+        "I think we have a",
+    ] {
+        let mut assembler = SentenceAssembler::default();
+        let now = Instant::now();
+        assert!(
+            assembler
+                .push(piece(1, 0, 1000, false, text), now)
+                .is_empty(),
+            "{text}"
+        );
+        let mut local = piece(1, 0, 1000, true, text);
+        local.finality = Finality::LocalOnly;
+        assert_eq!(assembler.flush().unwrap(), local);
+    }
 }
 
 #[test]
@@ -373,7 +510,70 @@ fn long_multi_sentence_turn_cannot_absorb_another_window() {
     let next = piece(2, 10500, 12600, true, "Teresa.");
     let output = assembler.push(next, now);
     assert_eq!(output.iter().map(|p| p.id).collect::<Vec<_>>(), [1, 2]);
-    assert!(output.iter().all(|p| p.is_final));
+    assert!(output.iter().all(|p| p.finality.is_final()));
+}
+
+#[test]
+fn a_long_chain_closes_at_a_confirmed_conjunction_without_losing_words() {
+    let now = Instant::now();
+    let mut assembler = SentenceAssembler::default();
+    assert!(
+        assembler
+            .push(piece(1, 0, 6_000, true, "Today we discussed the."), now)
+            .is_empty()
+    );
+    let mut continuation = piece(2, 6_100, 12_000, false, "new schedule and.");
+    assert_eq!(
+        assembler.push(continuation.clone(), now),
+        [piece(
+            1,
+            0,
+            12_000,
+            false,
+            "Today we discussed the new schedule"
+        )]
+    );
+    continuation.finality = Finality::Confirmed;
+    let first = assembler.push(continuation.clone(), now);
+    assert_eq!(
+        first,
+        [piece(
+            1,
+            0,
+            12_000,
+            true,
+            "Today we discussed the new schedule and."
+        )]
+    );
+    assert!(assembler.push(continuation, now).is_empty());
+    let next = piece(3, 12_000, 14_000, true, "the launch budget.");
+    assert_eq!(assembler.push(next.clone(), now), [next]);
+    assert!(assembler.flush().is_none());
+}
+
+#[test]
+fn short_chains_and_required_complements_still_join() {
+    for (end, middle, last) in [
+        (11_999, "schedule and.", "budget."),
+        (12_300, "schedule for.", "tomorrow."),
+        (14_000, "schedule without.", "approval."),
+    ] {
+        let now = Instant::now();
+        let mut assembler = SentenceAssembler::default();
+        assert!(
+            assembler
+                .push(piece(1, 0, 6_000, true, "Review the."), now)
+                .is_empty()
+        );
+        assert!(
+            assembler
+                .push(piece(2, 6_000, end, true, middle), now)
+                .is_empty()
+        );
+        let result = assembler.push(piece(3, end, end + 1_000, true, last), now);
+        let text = format!("Review the {} {last}", middle.trim_end_matches('.'));
+        assert_eq!(result, [piece(1, 0, end + 1_000, true, &text)]);
+    }
 }
 
 #[test]
@@ -447,7 +647,7 @@ fn identical_audio_gap_can_straddle_the_complement_deadline() {
         emitted.extend(assembler.flush());
         let ids: Vec<_> = emitted
             .iter()
-            .filter(|p| p.is_final)
+            .filter(|p| p.finality.is_final())
             .map(|p| p.id)
             .collect();
         assert_eq!(ids, expected_ids);

@@ -2,13 +2,59 @@ use std::cell::RefCell;
 
 use super::*;
 
+#[test]
+fn detached_ring_preserves_exactly_sixty_seconds_and_retries_a_partial_edge() {
+    for oldest in [0, 1] {
+        let feed = AudioFeed::default();
+        feed.advance(PCM_WINDOW_MS);
+        feed.processed_ms.store(oldest * 80, Ordering::Release);
+        feed.retain_tail(|start, end| {
+            if start < oldest {
+                Vec::new()
+            } else {
+                vec![42; (end - start) as usize * SAMPLES_PER_MS]
+            }
+        });
+        let read = |start| feed.read(start, start + 1, || unreachable!());
+        assert_eq!(read(oldest), [42; SAMPLES_PER_MS]);
+        assert_eq!(read(PCM_WINDOW_MS - 1), [42; SAMPLES_PER_MS]);
+        assert!(read(oldest - 1).is_empty());
+    }
+}
+
+#[test]
+fn detached_capture_keeps_unread_pcm_across_native_ring_replacement() {
+    let feed = AudioFeed::default();
+    feed.advance(86_000);
+    feed.processed_ms.store(50_000, Ordering::Release);
+    let reads = RefCell::new(Vec::new());
+    // The registry was replaced during the ASR worker's first read.
+    let samples = feed.read(50_000, 50_080, || {
+        feed.retain_tail(|start, end| {
+            reads.borrow_mut().push((start, end));
+            vec![end as i16; (end - start) as usize * SAMPLES_PER_MS]
+        });
+        Vec::new()
+    });
+    assert_eq!(
+        *reads.borrow(),
+        [(38_000, 58_000), (58_000, 78_000), (78_000, 86_000)]
+    );
+    assert_eq!(samples, [58_000_i64 as i16; 80 * SAMPLES_PER_MS]);
+    let saved = |start, end| feed.read(start, end, || panic!("read from the next epoch"));
+    assert_eq!(saved(85_999, 86_000), [86_000_i64 as i16; SAMPLES_PER_MS]);
+    assert!(saved(37_999, 38_001).is_empty());
+    assert!(saved(86_000, 86_001).is_empty());
+    assert!(saved(40_000, 39_990).is_empty());
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires the packaged speaker runtime"]
 fn isolated_speech_checks_reset_between_system_responses() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut vad = crate::models::MicVad::load(
-        root.join("target/runtime-resources/runtime/bin/speaker-python3"),
+        crate::runtime_process::worker_path().expect("local worker executable"),
         root.join("support/silero_vad.onnx"),
     )
     .expect("load local speech detector");
@@ -29,7 +75,7 @@ fn isolated_speech_checks_reset_between_system_responses() {
 fn microphone_rejects_click_and_hum_then_accepts_speech() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let vad = crate::models::MicVad::load(
-        root.join("target/runtime-resources/runtime/bin/speaker-python3"),
+        crate::runtime_process::worker_path().expect("local worker executable"),
         root.join("support/silero_vad.onnx"),
     )
     .expect("load local speech detector");
@@ -71,6 +117,7 @@ struct MockModel {
     appends: Vec<(InputSource, Vec<i16>, bool)>,
     streams: [bool; 2],
     next_decode: Option<(u64, usize)>,
+    reject_final: bool,
     stops: usize,
     fail_append: bool,
     cancel_on_start: bool,
@@ -120,8 +167,14 @@ impl StreamingModel for MockModel {
         self.appends.push((source, pcm.to_vec(), finish));
         self.streams[source.index()] = !finish;
         let (decoded_chunks, pending_samples) = self.next_decode.take().unwrap_or((1, 0));
+        let rejected = self.reject_final && finish;
         Ok(StreamTranscript {
-            text: format!("{source:?}"),
+            text: if rejected {
+                String::new()
+            } else {
+                format!("{source:?}")
+            },
+            rejected,
             stable_text: String::new(),
             is_final: finish,
             decoded_chunks,
@@ -193,6 +246,42 @@ fn buffered_audio_keeps_caption_times_tied_to_decoded_samples() {
         published.into_inner(),
         [(500, false), (1250, false), (1500, true)]
     );
+}
+
+#[test]
+fn rejected_final_withdraws_the_preview_without_feeding_the_next_turn() {
+    let source = InputSource::Microphone;
+    let mut model = MockModel {
+        reject_final: true,
+        ..Default::default()
+    };
+    model.start(source).unwrap();
+    let mut decoder = Decoder::new(source, 3);
+    let published = RefCell::new(Vec::new());
+    let emit = |event| {
+        published.borrow_mut().push(event);
+        true
+    };
+    decoder.gate.pending.resize(8000, 500);
+    decoder.send_result(&mut model, 500, false, &emit).unwrap();
+    decoder.send_result(&mut model, 500, true, &emit).unwrap();
+    assert!(matches!(
+        &published.into_inner()[..],
+        [
+            AsrEvent::Transcript {
+                is_final: false,
+                id: 1,
+                ..
+            },
+            AsrEvent::Withdraw {
+                source: InputSource::Microphone,
+                epoch: 3,
+                id: 1
+            }
+        ]
+    ));
+    assert!(decoder.hypothesis.is_empty());
+    assert!(decoder.recent.is_empty());
 }
 
 fn enable(
@@ -268,6 +357,40 @@ fn event_driven_worker_only_sets_a_timer_for_open_speech() {
     assert!(worker.step(&active, now + PAUSE, &source_pcm, &|_, _| true));
     assert_eq!(system.processing_lag_ms(), 0);
     assert_eq!(worker.wait_duration(now + PAUSE, true), Some(later - now));
+}
+
+#[test]
+fn paused_capture_counts_only_quiet_frames_already_consumed() {
+    for tail in [0, 17] {
+        let active = Arc::new(AtomicU64::new(7));
+        let mut worker = AsrWorker::new(MockModel::default());
+        let now = Instant::now();
+        let feed = enable(&mut worker, &active, InputSource::System, 1, 560 + tail);
+        let read = |session, source, epoch, start, end| {
+            if start == 0 || start >= 560 {
+                source_pcm(session, source, epoch, start, end)
+            } else {
+                vec![0; (end - start) as usize * SAMPLES_PER_MS]
+            }
+        };
+        let step = |worker: &mut AsrWorker<_>, t| worker.step(&active, t, &read, &|_, _| true);
+        for _ in 0..7 {
+            assert!(step(&mut worker, now));
+        }
+        let expected = if tail == 0 {
+            Duration::from_millis(80)
+        } else {
+            PAUSE
+        };
+        assert_eq!(worker.wait_duration(now, true), Some(expected));
+        assert!(!step(
+            &mut worker,
+            now + expected - Duration::from_millis(1)
+        ));
+        assert!(step(&mut worker, now + expected));
+        assert_eq!(feed.processing_lag_ms(), 0);
+        assert_eq!(worker.wait_duration(now + expected, true), None);
+    }
 }
 
 #[test]
@@ -1167,5 +1290,73 @@ fn short_dip_requires_strong_system_audio_and_a_complete_sentence() {
         ] {
             assert!(!gate.ends_clause(8160, text));
         }
+    }
+}
+
+#[test]
+fn a_pause_only_nudges_a_current_draft_and_does_not_close_the_gate() {
+    let source = InputSource::System;
+    for (through, behind, text, hints) in [
+        (1_040, false, "We agree on the date.", 1),
+        (1_040, false, "We agree on the", 0),
+        (1_040, true, "We agree on the date.", 0),
+        (1_000, false, "We agree on the date.", 0),
+        (500, false, "We agree on the date.", 0),
+    ] {
+        let mut model = MockModel::default();
+        let mut decoder = Decoder::new(source, 7);
+        decoder.gate.open = true;
+        decoder.gate.vad = None;
+        decoder.gate.settings = GateSettings::default();
+        decoder.speaking = true;
+        decoder.hypothesis = text.into();
+        decoder.preview_through_ms = through;
+        decoder.behind = behind;
+        let events = RefCell::new(Vec::new());
+        for i in 0..5 {
+            decoder
+                .push(&mut model, 1_000 + i * FRAME_MS, &[0; 1280], &|event| {
+                    assert!(matches!(
+                        event,
+                        AsrEvent::PreviewPause {
+                            source: InputSource::System,
+                            epoch: 7,
+                            id: 1
+                        }
+                    ));
+                    events.borrow_mut().push(i);
+                    true
+                })
+                .unwrap();
+        }
+        assert_eq!(events.borrow().len(), hints);
+        if hints != 0 {
+            assert_eq!((events.borrow()[0] + 1) * FRAME_MS, PREVIEW_PAUSE_MS);
+        }
+        assert!(decoder.gate.open && decoder.speaking && model.appends.is_empty());
+    }
+}
+
+#[test]
+fn punctuation_on_a_stale_decode_cannot_split_the_current_clause() {
+    for (through, expected_close) in [(6_000, false), (7_500, true), (8_000, true)] {
+        let source = InputSource::System;
+        let mut model = MockModel::default();
+        model.streams[source.index()] = true;
+        let mut decoder = Decoder::new(source, 1);
+        decoder.gate.settings = GateSettings::default();
+        decoder.gate.vad = None;
+        decoder.gate.open = true;
+        decoder.gate.recent_voice_level = 3_000.;
+        decoder.gate.strong_until_ms = 12_000;
+        decoder.hypothesis = "We agree.".into();
+        decoder.preview_through_ms = through;
+        for time in [8_000, 8_080] {
+            decoder
+                .push(&mut model, time, &[0; 1280], &|_| true)
+                .unwrap();
+        }
+        assert_eq!(!decoder.gate.open, expected_close);
+        assert_eq!(model.appends.len(), usize::from(expected_close));
     }
 }

@@ -132,24 +132,30 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         let events = RefCell::new(Vec::new());
         let start = Instant::now();
         live::replay_input(&pcm, &mut models, lane, |e| {
-            if let AsrEvent::Transcript {
-                start_ms,
-                end_ms,
-                text,
-                is_final,
-                ..
-            } = e
-            {
-                events.borrow_mut().push((start_ms, end_ms, text, is_final));
+            if matches!(e, AsrEvent::Transcript { .. } | AsrEvent::Withdraw { .. }) {
+                events.borrow_mut().push(e);
             }
             true
         })?;
         let elapsed = start.elapsed().as_millis();
         let mut results = Vec::new();
         let mut risk = Risk::default();
-        for (a, b, text, done) in events.into_inner() {
+        for event in events.into_inner() {
+            let AsrEvent::Transcript {
+                start_ms: a,
+                end_ms: b,
+                text,
+                is_final,
+                ..
+            } = event
+            else {
+                // This probe replays a single lane. A withdrawn draft must
+                // not increase the risk score of the following utterance.
+                risk = Risk::default();
+                continue;
+            };
             risk.observe(&text);
-            if !done {
+            if !is_final {
                 continue;
             }
             let signal = &pcm[a.max(0) as usize * 16..(b.max(0) as usize * 16).min(pcm.len())];

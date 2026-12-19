@@ -1,5 +1,7 @@
 //! Paced, headless replay through the production App and its three workers.
 //! This adapter is installed only by --eval-meeting; normal capture is native.
+mod latency;
+
 use crate::storage::{private_dir, private_file_options};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -81,7 +83,20 @@ impl TranslationHistory {
             .collect()
     }
 
-    pub(super) fn push(&mut self, end: i64, turn: ContextTurn) {
+    pub(super) fn push(
+        &mut self,
+        end: i64,
+        english: &str,
+        translation: Option<String>,
+        review: Option<&str>,
+    ) {
+        // Live captions keep the original for reference even when a
+        // translation fails validation. Don't use suspect Korean as an
+        // echo reference for the next translation.
+        let turn = ContextTurn {
+            english: english.to_owned(),
+            korean: translation.filter(|_| review.is_none()).unwrap_or_default(),
+        };
         self.0.push((end, turn));
         if self.0.len() > crate::translation::CONTEXT_CANDIDATES {
             self.0.remove(0);
@@ -123,19 +138,17 @@ pub fn translate_reference(args: Vec<String>) -> Result<(), String> {
         let context = history.recent(start as i64);
         let started = Instant::now();
         let (result, diagnostics) = translate_checked(&mut models, english, &context, true);
+        let review = result
+            .as_ref()
+            .ok()
+            .and_then(|text| diagnostics.review(english, text));
         let item = json!({"start_ms":start, "end_ms":end, "korean":result.as_ref().ok(),
-            "review":result.as_ref().ok().and_then(|text| diagnostics.review(english, text)),
+            "review":review,
             "error":result.as_ref().err(), "translation_ms":started.elapsed().as_millis(),
             "input":translation_input(english, &diagnostics)});
         serde_json::to_writer(&mut writer, &item).map_err(|error| error.to_string())?;
         writeln!(writer).map_err(|error| error.to_string())?;
-        history.push(
-            end as i64,
-            ContextTurn {
-                english: english.to_owned(),
-                korean: result.unwrap_or_default(),
-            },
-        );
+        history.push(end as i64, english, result.ok(), review);
     }
     writer.flush().map_err(|error| error.to_string())
 }
@@ -366,7 +379,8 @@ struct Journal {
     source_start_ms: u64,
     latest: BTreeMap<u64, EvaluationCaption<'static>>,
     visible: HashSet<u64>,
-    times: HashMap<u64, Value>,
+    times: HashMap<u64, latency::Timing>,
+    quiet_at_end_ms: HashMap<(usize, i64), i64>,
 }
 
 impl Journal {
@@ -379,6 +393,7 @@ impl Journal {
             latest: BTreeMap::new(),
             visible: HashSet::new(),
             times: HashMap::new(),
+            quiet_at_end_ms: HashMap::new(),
         })
     }
 
@@ -417,20 +432,10 @@ impl Journal {
             if self.latest.get(&id) == Some(&caption) {
                 continue;
             }
-            let timing = self
-                .times
+            self.times
                 .entry(id)
-                .or_insert_with(|| json!({"first_seen_wall_ms": wall}));
-            let timing = timing.as_object_mut().unwrap();
-            if !caption.english.is_empty() {
-                timing.entry("first_english_wall_ms").or_insert(json!(wall));
-            }
-            if !caption.korean.is_empty() {
-                timing.entry("first_korean_wall_ms").or_insert(json!(wall));
-            }
-            if caption.status == CaptionStatus::Final {
-                timing.entry("first_final_wall_ms").or_insert(json!(wall));
-            }
+                .or_insert_with(|| latency::Timing::new(wall))
+                .observe(self.latest.get(&id), &caption, wall);
             let start = caption.start_ms.max(0) as u64;
             let end = caption.end_ms.max(0) as u64;
             let mut state = caption.json();
@@ -445,7 +450,7 @@ impl Journal {
                 "visibility".into(),
                 json!(if final_scan { "drain" } else { "ui_tick" }),
             );
-            object.insert("timing".into(), self.times[&id].clone());
+            object.insert("timing".into(), json!(self.times[&id]));
             self.write(state, source_ms)?;
             self.latest.insert(id, caption.into_owned());
         }
@@ -455,8 +460,15 @@ impl Journal {
             .copied()
             .collect::<Vec<_>>();
         for id in removed {
+            // Retain the last state of captions that aged out of the buffer.
+            // A rejected draft must not survive in the final transcript.
+            let withdrawn = !self.latest[&id].final_input && !captions.was_evicted(id);
+            if withdrawn {
+                self.latest.remove(&id);
+                self.times.remove(&id);
+            }
             self.write(
-                json!({"event":"caption_removed", "id": id.to_string()}),
+                json!({"event":"caption_removed", "id": id.to_string(), "withdrawn": withdrawn}),
                 source_ms,
             )?;
         }
@@ -479,7 +491,7 @@ impl Journal {
                 json!(self.source_start_ms + start),
             );
             object.insert("source_end_ms".into(), json!(self.source_start_ms + end));
-            object.insert("timing".into(), self.times[&caption.id].clone());
+            object.insert("timing".into(), json!(self.times[&caption.id]));
             serde_json::to_writer(&mut output, &entry).map_err(|error| error.to_string())?;
             output.write_all(b"\n").map_err(|error| error.to_string())?;
         }
@@ -505,7 +517,14 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
     let assembler = std::cell::RefCell::new(SentenceAssembler::default());
     let finals = std::cell::RefCell::new(Vec::<Piece>::new());
     live::replay_pcm(&pcm, &mut models, |event| {
-        if let AsrEvent::Transcript {
+        if let AsrEvent::Withdraw { id, .. } = event {
+            if let Some(withdrawal) = assembler.borrow_mut().withdraw(id)
+                && let Some(replacement) = withdrawal.replacement
+                && replacement.finality.is_final()
+            {
+                finals.borrow_mut().push(replacement);
+            }
+        } else if let AsrEvent::Transcript {
             id,
             start_ms,
             end_ms,
@@ -524,14 +543,14 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
                 id,
                 start_ms,
                 end_ms,
-                is_final,
+                finality: crate::sentences::Finality::from_asr(is_final),
                 text,
             };
             finals.extend(
                 assembler
                     .push(piece, time)
                     .into_iter()
-                    .filter(|piece| piece.is_final),
+                    .filter(|piece| piece.finality.is_final()),
             );
         }
         true
@@ -574,13 +593,7 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
                 "speaker": speaker,
             })
         );
-        history.push(
-            piece.end_ms,
-            ContextTurn {
-                english: piece.text.clone(),
-                korean: translated.unwrap_or_default(),
-            },
-        );
+        history.push(piece.end_ms, &piece.text, translated.ok(), review);
     }
     println!(
         "{}",
@@ -908,7 +921,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         journal.captions(&app.pipeline.captions, source_ms, true)?;
         journal.final_captions(&options.out.join("captions.jsonl"))?;
         let (pending_translations, pending_speakers) = app.pipeline.captions.evaluation_pending();
-        let summary = json!({"event":"summary", "completed":completed && decode_error.is_none() && !error_seen
+        let mut summary = json!({"event":"summary", "completed":completed && decode_error.is_none() && !error_seen
                 && decoded_samples > 0 && (!two_inputs || microphone_samples > 0),
             "asr_drained":drained.iter().all(|&ended| ended),"decode_error":decode_error,"asr_error":error_seen,
             "stop_timed_out": app.pipeline.stop_timed_out,
@@ -923,6 +936,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             "speaker_notice":app.pipeline.speaker_notice,"audio":ring.lock().unwrap().stats()});
         journal.write(summary.clone(), source_ms)?;
         journal.flush()?;
+        // Aggregate only after pacing and event logging have finished.
+        summary["caption_latency"] = journal.caption_latency();
         let mut summary_file = private_file(&options.out.join("summary.json"))?;
         serde_json::to_writer_pretty(&mut summary_file, &summary)
             .map_err(|error| error.to_string())?;
@@ -1108,6 +1123,18 @@ fn record_event(journal: &mut Journal, event: &Event, source_ms: u64) -> Result<
             "start_ms":start_ms,"end_ms":end_ms,"source_start_ms":journal.source_start_ms+(*start_ms).max(0) as u64,
             "source_end_ms":journal.source_start_ms+(*end_ms).max(0) as u64,"is_final":is_final,"english":text}),
         Event::Asr {
+            event: AsrEvent::PreviewPause { source, epoch, id },
+            ..
+        } => json!({
+            "event":"preview_pause","source":source,"epoch":epoch,"source_id":((epoch<<32)|id).to_string()
+        }),
+        Event::Asr {
+            event: AsrEvent::Withdraw { source, epoch, id },
+            ..
+        } => json!({
+            "event":"asr_withdraw","source":source,"epoch":epoch,"source_id":((epoch<<32)|id).to_string()
+        }),
+        Event::Asr {
             event:
                 AsrEvent::DecodeTiming {
                     source,
@@ -1115,16 +1142,27 @@ fn record_event(journal: &mut Journal, event: &Event, source_ms: u64) -> Result<
                     id,
                     end_ms,
                     samples,
+                    trailing_quiet_ms,
                     finalizing,
                     decoded_chunks,
                     elapsed,
                 },
             ..
-        } => json!({
-            "event":"asr_decode","source":source,"epoch":epoch,"source_id":((epoch<<32)|id).to_string(),
-            "source_end_ms":journal.source_start_ms+(*end_ms).max(0) as u64,
-            "samples":samples,"finalizing":finalizing,"decoded_chunks":decoded_chunks,"decode_us":elapsed.as_micros()
-        }),
+        } => {
+            if let Some(quiet) = *trailing_quiet_ms
+                && quiet > 0
+            {
+                journal
+                    .quiet_at_end_ms
+                    .insert((source.index(), *end_ms), quiet);
+            }
+            json!({
+                "event":"asr_decode","source":source,"epoch":epoch,"source_id":((epoch<<32)|id).to_string(),
+                "source_end_ms":journal.source_start_ms+(*end_ms).max(0) as u64,
+                "samples":samples,"finalizing":finalizing,"decoded_chunks":decoded_chunks,"decode_us":elapsed.as_micros(),
+                "trailing_quiet_ms":trailing_quiet_ms
+            })
+        }
         Event::Asr {
             event: AsrEvent::Warm,
             ..
@@ -1212,6 +1250,41 @@ fn private_file(path: &Path) -> Result<File, String> {
         .create_new(true)
         .open(path)
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn withdraw_removes_only_the_rejected_draft_from_the_final_replay() {
+    let out = tempfile::tempdir().unwrap();
+    let options = Options::parse(vec![
+        "fixture.wav".into(),
+        "--out".into(),
+        out.path().to_str().unwrap().into(),
+    ])
+    .unwrap();
+    let now = Instant::now();
+    let mut journal = Journal::open(&options, now).unwrap();
+    let mut captions = Captions::default();
+    captions.ingest(1, 0, 600, true, "Confirmed.", vec![], false, now);
+    captions.ingest(2, 700, 1_200, false, "Rejected.", vec![], false, now);
+    journal.captions(&captions, 1_200, false).unwrap();
+    let withdrawal = crate::sentences::Withdrawal {
+        id: 2,
+        replacement: None,
+    };
+    assert!(captions.withdraw(InputSource::System, &withdrawal, now));
+    journal.captions(&captions, 1_300, false).unwrap();
+    journal.captions(&Captions::default(), 1_400, true).unwrap();
+    let saved = out.path().join("captions.jsonl");
+    journal.final_captions(&saved).unwrap();
+    let entry: Value = serde_json::from_str(&std::fs::read_to_string(saved).unwrap()).unwrap();
+    assert_eq!(entry["english"], "Confirmed.");
+    assert!(!journal.times.contains_key(&2));
+    let latency = journal.caption_latency();
+    assert_eq!(latency["first_english"]["count"], 1);
+    assert_eq!(latency["first_korean"]["count"], 0);
+    assert_eq!(latency["final_korean"]["count"], 0);
+    assert!(!latency.to_string().contains("Confirmed"));
 }
 
 #[cfg(test)]

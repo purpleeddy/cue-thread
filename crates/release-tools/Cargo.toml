@@ -1,0 +1,19 @@
+[package]
+name = "cue-release-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+anyhow = "1"
+atlas-dsstore = "=26.1.1-a"
+alias_record = "0.3"
+plist = { version = "1.9", default-features = false }
+regex = "1.12"
+serde_json = "1"
+sha2 = "0.10.9"
+similar = "3.3"
+tempfile = "3"
+toml = { version = "1", default-features = false, features = ["parse", "std", "serde"] }

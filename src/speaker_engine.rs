@@ -2,6 +2,13 @@
 //! Open once on the speaker background lane, reuse for all utterances, and drop
 //! at session end. No downloads, persisted audio, network, or transcript logs.
 
+#[cfg(test)]
+mod benchmark;
+mod inference;
+mod native;
+mod timeline;
+pub(crate) use inference::worker;
+
 use crate::speakers::TimelineWork;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -15,7 +22,6 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const WORKER: &str = include_str!("../support/speaker_worker.py");
 const MODEL_NAME: &str = "wespeaker_en_voxceleb_resnet34.onnx";
 const MODEL_BYTES: u64 = 26_534_404;
 const MODEL_SHA: &str = "6928c40c3b5c695352998c261cb6f2250c4e52a991e324c0f63c2e10fe7c31f8";
@@ -25,12 +31,6 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(25);
 const EMBED_TIMEOUT: Duration = Duration::from_secs(5);
 const SPEECH_TIMEOUT: Duration = Duration::from_millis(500);
 const SPEECH_VAD_SHA: &str = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6";
-
-#[derive(Clone)]
-struct Runtime {
-    python: PathBuf,
-    model: PathBuf,
-}
 
 pub struct SpeakerEngine {
     child: Child,
@@ -43,7 +43,7 @@ pub struct SpeakerEngine {
     speech_available: bool,
     timeline_available: bool,
     restart_base: bool,
-    runtime: Option<Runtime>,
+    model: Option<PathBuf>,
 }
 
 impl SpeakerEngine {
@@ -66,35 +66,20 @@ impl SpeakerEngine {
         timeline: Option<(PathBuf, PathBuf)>,
         store: PathBuf,
     ) -> Result<Self, String> {
-        let runtime = if let Some(resources) = crate::runtime_process::resources() {
-            let python = if cfg!(target_os = "macos") {
-                resources.join("runtime/bin/speaker-python3")
-            } else {
-                crate::runtime_process::runtime_python()
-            };
-            let component = store.join("components/speaker").join(MODEL_NAME);
-            let model = if !store.join("speaker.invalid").exists()
-                && fs::metadata(&component).is_ok_and(|m| m.len() == MODEL_BYTES)
-            {
-                component
-            } else if store.join(".cuethread-store").exists()
-                || store.join("speaker.legacy.invalid").exists()
-            {
-                return Err("화자 모델을 다시 설치하세요.".into());
-            } else {
-                Self::legacy_release()?.join(MODEL_NAME)
-            };
-            Runtime { python, model }
-        } else {
-            let release = Self::legacy_release()?;
-            Runtime {
-                python: release.join("runtime/bin/python3"),
-                model: release.join(MODEL_NAME),
-            }
-        };
-        if (runtime.python.is_absolute() && !runtime.python.is_file())
-            || fs::metadata(&runtime.model).map(|m| m.len()).ok() != Some(MODEL_BYTES)
+        let component = store.join("components/speaker").join(MODEL_NAME);
+        let model = if timeline.is_some()
+            || (!store.join("speaker.invalid").exists()
+                && fs::metadata(&component).is_ok_and(|m| m.len() == MODEL_BYTES))
         {
+            component
+        } else if store.join(".cuethread-store").exists()
+            || store.join("speaker.legacy.invalid").exists()
+        {
+            return Err("화자 모델을 다시 설치하세요.".into());
+        } else {
+            Self::legacy_release()?.join(MODEL_NAME)
+        };
+        if timeline.is_none() && fs::metadata(&model).map(|m| m.len()).ok() != Some(MODEL_BYTES) {
             return Err("화자 모델을 사용할 수 없습니다.".into());
         }
         let speech_model = crate::experiments::OPTIONS
@@ -102,7 +87,7 @@ impl SpeakerEngine {
             .as_ref()
             .filter(|_| timeline.is_none())
             .cloned();
-        Self::launch(runtime, speech_model, timeline)
+        Self::launch(model, speech_model, timeline)
     }
 
     fn legacy_release() -> Result<PathBuf, String> {
@@ -131,18 +116,27 @@ impl SpeakerEngine {
     }
 
     fn launch(
-        runtime: Runtime,
+        model: PathBuf,
         speech_model: Option<PathBuf>,
         timeline: Option<(PathBuf, PathBuf)>,
     ) -> Result<Self, String> {
-        let mut command = crate::runtime_process::local_command(&runtime.python);
+        let executable = crate::runtime_process::worker_path()?;
+        let mut command = crate::runtime_process::local_command(&executable);
         #[cfg(target_os = "macos")]
         command
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        for key in [
+            "OMP_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "VECLIB_MAXIMUM_THREADS",
+        ] {
+            command.env(key, "1");
+        }
         command
-            .args(["-I", "-u", "-c", WORKER, "--model"])
-            .arg(&runtime.model)
+            .args(["--speaker-worker", "--model"])
+            .arg(&model)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -161,7 +155,7 @@ impl SpeakerEngine {
             .spawn()
             .map_err(|_| "화자 분석기를 시작하지 못했습니다.".to_string())?;
         let mut engine = Self::connect(child, LOAD_TIMEOUT, timeline_only)?;
-        engine.runtime = Some(runtime);
+        engine.model = Some(model);
         Ok(engine)
     }
 
@@ -213,7 +207,7 @@ impl SpeakerEngine {
             speech_available: false,
             timeline_available: false,
             restart_base: false,
-            runtime: None,
+            model: None,
         };
         let hello = engine.read(timeout)?;
         let model_ready = if timeline_only {
@@ -313,11 +307,11 @@ impl SpeakerEngine {
     }
 
     fn reconnect_base(&mut self) -> Result<(), String> {
-        let runtime = self
-            .runtime
+        let model = self
+            .model
             .clone()
             .ok_or("화자 분석기를 다시 시작해야 합니다.")?;
-        let replacement = Self::launch(runtime, None, None)?;
+        let replacement = Self::launch(model, None, None)?;
         *self = replacement;
         Ok(())
     }

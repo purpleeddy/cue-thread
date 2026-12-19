@@ -49,7 +49,8 @@ public func ctPlayerAppend(
 public func ctPlayerPosition(_ handle: UnsafeMutableRawPointer) -> Int64 {
   let player = Unmanaged<LocalPlayer>.fromOpaque(handle).takeUnretainedValue()
   guard player.engine.isRunning else { return -1 }
-  guard let time = player.node.lastRenderTime, let played = player.node.playerTime(forNodeTime: time)
+  guard let time = player.node.lastRenderTime,
+    let played = player.node.playerTime(forNodeTime: time)
   else { return 0 }
   return min(player.scheduled, max(0, played.sampleTime)) / 16
 }

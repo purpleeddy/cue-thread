@@ -1,11 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::{
     live::InputSource,
-    sentences::{has_question_ending, with_question_mark},
+    sentences::{Finality, Piece, Withdrawal, has_question_ending, with_question_mark},
     speakers::{Profile, Stage},
     translation::{
         CONTEXT_CANDIDATES, CONTEXT_ECHO_REVIEW, ContextTurn, MAX_CONTEXT_GAP_MS,
@@ -62,9 +63,17 @@ pub struct CaptionView<'a> {
     end_ms: i64,
     english: &'a str,
     korean: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    clear_translation: bool,
     status: CaptionStatus,
     revised: bool,
     reason: &'a str,
+    #[cfg(feature = "private-cli")]
+    can_review: bool,
+    #[cfg(feature = "private-cli")]
+    review_version: String,
+    #[cfg(feature = "private-cli")]
+    reviewed_by: &'a str,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -83,12 +92,13 @@ pub(crate) struct ArchivedCaption {
 #[derive(PartialEq, Eq)]
 pub(crate) struct EvaluationCaption<'a> {
     pub id: u64,
-    source: InputSource,
+    pub source: InputSource,
     speaker: Option<Cow<'a, Profile>>,
     pub start_ms: i64,
     pub end_ms: i64,
     source_ids: Cow<'a, [u64]>,
-    final_input: bool,
+    pub(crate) final_input: bool,
+    pub(crate) local_only_input: bool,
     revision: u64,
     has_translation_source: bool,
     translation_was_final: Option<bool>,
@@ -105,7 +115,8 @@ impl EvaluationCaption<'_> {
             "id": self.id.to_string(), "source": self.source, "speaker": self.speaker,
             "start_ms": self.start_ms, "end_ms": self.end_ms,
             "source_ids": self.source_ids.iter().map(u64::to_string).collect::<Vec<_>>(),
-            "final_input": self.final_input, "revision": self.revision,
+            "final_input": self.final_input, "local_only_input": self.local_only_input,
+            "revision": self.revision,
             "has_translation_source": self.has_translation_source,
             "translation_was_final": self.translation_was_final,
             "translating": self.translating, "status": self.status,
@@ -128,6 +139,7 @@ impl EvaluationCaption<'_> {
 #[derive(Clone)]
 pub struct Work {
     pub id: u64,
+    pub onset_ms: i64,
     pub revision: u64,
     pub text: String,
     pub is_final: bool,
@@ -148,7 +160,58 @@ enum Check {
     Unresolved,
 }
 
+#[cfg(feature = "private-cli")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SourceRevision {
+    id: u64,
+    version: u64,
+    onset_ms: i64,
+}
+
+#[cfg(feature = "private-cli")]
+pub(crate) struct ReviewLine {
+    source: SourceRevision,
+    pub english: String,
+}
+
+#[cfg(feature = "private-cli")]
+impl ReviewLine {
+    pub(crate) fn id(&self) -> u64 {
+        self.source.id
+    }
+}
+
+// Only the live, consented route holds work back from the device translator.
+// The queue never owns a second copy of the English line or a CLI job.
+#[cfg(feature = "private-cli")]
+#[derive(PartialEq, Eq)]
+struct AutomaticRoute {
+    from_ms: i64,
+    pending: Option<SourceRevision>,
+}
+
+#[cfg(feature = "private-cli")]
+impl AutomaticRoute {
+    fn handles(&self, caption: &Caption) -> bool {
+        if caption.finality.is_final() {
+            self.pending == Some(caption.source_revision())
+        } else {
+            // Wait for the recognizer to finish. Never send a draft to the CLI.
+            !caption.automatic_closed
+                && caption.onset_ms >= self.from_ms
+                && caption.external_english()
+        }
+    }
+}
+
 struct Caption {
+    #[cfg(feature = "private-cli")]
+    review_version: u64,
+    #[cfg(feature = "private-cli")]
+    reviewed_by: String,
+    #[cfg(feature = "private-cli")]
+    // This line either predates consent or has already had its one automatic attempt.
+    automatic_closed: bool,
     id: u64,
     source: InputSource,
     source_ids: Vec<u64>,
@@ -156,20 +219,24 @@ struct Caption {
     speaker_stage: Option<Stage>,
     speaker_pending: bool,
     speaker_filled: bool,
+    // Corrections can move the visible start later. Consent and model boundaries cannot.
+    onset_ms: i64,
     start_ms: i64,
     end_ms: i64,
     english: String,
     alternatives: Vec<String>,
     korean: String,
+    restored_prefix: bool,
     translated_source: String,
     translated_as_final: bool,
+    pause_after_preview: bool,
     preview_omits_duration: bool,
     rejected_context: Vec<String>,
     preview_text: String,
     next_preview: Instant,
     ready_after: Instant,
     unchanged_since: Instant,
-    final_input: bool,
+    finality: Finality,
     revised: bool,
     risk_changed: bool,
     revision: u64,
@@ -187,8 +254,67 @@ struct Caption {
 }
 
 impl Caption {
+    fn draft(
+        source: InputSource,
+        id: u64,
+        start_ms: i64,
+        end_ms: i64,
+        qwen_available: bool,
+        now: Instant,
+    ) -> Self {
+        Self {
+            #[cfg(feature = "private-cli")]
+            review_version: 0,
+            #[cfg(feature = "private-cli")]
+            reviewed_by: String::new(),
+            #[cfg(feature = "private-cli")]
+            automatic_closed: false,
+            id,
+            source,
+            source_ids: vec![id],
+            speaker: None,
+            speaker_stage: None,
+            speaker_pending: false,
+            speaker_filled: false,
+            onset_ms: start_ms,
+            start_ms,
+            end_ms,
+            english: String::new(),
+            alternatives: Vec::new(),
+            korean: String::new(),
+            restored_prefix: false,
+            translated_source: String::new(),
+            translated_as_final: false,
+            pause_after_preview: false,
+            preview_omits_duration: false,
+            rejected_context: Vec::new(),
+            preview_text: String::new(),
+            next_preview: now + Duration::from_millis(160),
+            ready_after: now,
+            unchanged_since: now,
+            finality: Finality::Draft,
+            revised: false,
+            risk_changed: false,
+            revision: 0,
+            translating: false,
+            in_flight_source: String::new(),
+            retry_requested: false,
+            failed: false,
+            failure_reason: String::new(),
+            needs_review: false,
+            check: Check::None,
+            check_source: String::new(),
+            check_reason: String::new(),
+            joined_fragment: false,
+            qwen_available,
+        }
+    }
+
     fn archive(&self) -> ArchivedCaption {
         let view = self.view();
+        // The live view keeps the previous Korean while a correction is pending.
+        // Only pair it with the exact English it translated in saved records.
+        let current = self.finality.is_final() && self.translated_source == self.english;
         ArchivedCaption {
             id: view.id,
             source: self.source,
@@ -196,8 +322,12 @@ impl Caption {
             at_ms: self.start_ms,
             end_ms: self.end_ms,
             english: self.english.clone(),
-            korean: self.korean.clone(),
-            status: if self.final_input {
+            korean: if current {
+                self.korean.clone()
+            } else {
+                String::new()
+            },
+            status: if current {
                 view.status
             } else {
                 CaptionStatus::Untranslated
@@ -211,7 +341,7 @@ impl Caption {
     }
 
     fn translation_ready(&self, now: Instant) -> bool {
-        now >= self.ready_after && (self.final_input || now >= self.next_preview)
+        now >= self.ready_after && (self.finality.is_final() || now >= self.next_preview)
     }
 
     fn awaits_translation(&self) -> bool {
@@ -223,7 +353,7 @@ impl Caption {
     }
 
     fn candidate(&self) -> &str {
-        if self.final_input {
+        if self.finality.is_final() {
             &self.english
         } else {
             &self.preview_text
@@ -231,20 +361,52 @@ impl Caption {
     }
 
     fn is_confirmed_question(&self, source: &str) -> bool {
-        self.final_input && self.english == source && has_question_ending(source)
+        self.finality.is_final() && self.english == source && has_question_ending(source)
+    }
+
+    fn discard_stale_review(&mut self, next: &str) {
+        // Keep the last readable text, but don't certify a rejected
+        // translation if ASR retracts an edit, even a hidden one.
+        if (self.needs_review || self.retry_requested)
+            && self.translated_source == self.candidate()
+            && next != self.candidate()
+        {
+            self.translated_source.clear();
+        }
+    }
+
+    fn cancel_superseded(&mut self) {
+        self.translating = false;
+        self.in_flight_source.clear();
+        self.retry_requested = false;
+        self.rejected_context.clear();
+        self.revision += 1;
+        self.failed = false;
+        self.needs_review = false;
+        self.failure_reason.clear();
+        self.check = Check::None;
+        self.check_source.clear();
+        self.check_reason.clear();
     }
 
     fn coalesce_preview(&self, now: Instant) -> bool {
-        if self.final_input
+        if self.finality.is_final()
             || self.korean.is_empty()
+            || self.pause_after_preview
             || now >= self.next_preview + UPDATE_INTERVAL
             || !source_prefix(&self.translated_source, &self.preview_text)
         {
             return false;
         }
         let translated_words = self.translated_source.split_whitespace().count();
-        let long = translated_words >= LONG_DRAFT_WORDS;
-        if !long && now >= self.next_preview + PREVIEW_INTERVAL {
+        // A second sentence after a short translated clause may refresh
+        // sooner. An early full stop that disappears as speech continues
+        // is not a new sentence.
+        if translated_words < LONG_DRAFT_WORDS
+            && self.translated_source.ends_with(['.', '?', '!'])
+            && self.preview_text.starts_with(&self.translated_source)
+            && now >= self.next_preview + PREVIEW_INTERVAL
+        {
             return false;
         }
         // Refresh a long prefix less often. Do not defer a new number,
@@ -275,7 +437,7 @@ impl Caption {
             self.check_reason.clear();
             return;
         }
-        let isolated_fragment = self.final_input
+        let isolated_fragment = self.finality.is_final()
             && !self.joined_fragment
             && self.english.split_whitespace().count() == 1
             && self.english.chars().next().is_some_and(char::is_lowercase);
@@ -325,13 +487,13 @@ impl Caption {
             Check::Unresolved => CaptionStatus::Uncertain,
             Check::Waiting | Check::Active if !self.korean.is_empty() => CaptionStatus::Checking,
             _ if self.translating => CaptionStatus::Translating,
-            _ if self.final_input
+            _ if self.finality.is_final()
                 && self.english == self.translated_source
                 && !self.retry_requested =>
             {
                 CaptionStatus::Final
             }
-            _ if self.final_input => CaptionStatus::Translating,
+            _ if self.finality.is_final() => CaptionStatus::Translating,
             _ => CaptionStatus::Partial,
         }
     }
@@ -344,6 +506,56 @@ impl Caption {
         }
     }
 
+    #[cfg(feature = "private-cli")]
+    fn source_changed(&mut self) {
+        // A caption ID may recur in another meeting, and an extension of
+        // the same sentence need not invalidate local translation previews.
+        // Give each displayed source a distinct process-wide review token.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.review_version = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.reviewed_by.clear();
+    }
+
+    #[cfg(feature = "private-cli")]
+    fn can_review(&self) -> bool {
+        self.finality == Finality::Confirmed && self.external_english()
+    }
+
+    #[cfg(feature = "private-cli")]
+    fn external_english(&self) -> bool {
+        self.english.len() <= 4096
+            && self.english.bytes().any(|c| c.is_ascii_alphabetic())
+            && !self
+                .english
+                .chars()
+                .any(|c| c.is_alphabetic() && !c.is_ascii())
+    }
+
+    #[cfg(feature = "private-cli")]
+    fn source_revision(&self) -> SourceRevision {
+        // Local retries have their own generation. They can race with a
+        // manual review without changing the English the user approved.
+        SourceRevision {
+            id: self.id,
+            version: self.review_version,
+            onset_ms: self.onset_ms,
+        }
+    }
+
+    #[cfg(feature = "private-cli")]
+    fn review_line(&self) -> ReviewLine {
+        ReviewLine {
+            source: self.source_revision(),
+            english: self.english.clone(),
+        }
+    }
+
+    #[cfg(feature = "private-cli")]
+    fn matches_review(&self, line: &ReviewLine) -> bool {
+        self.source_revision() == line.source && self.can_review() && self.english == line.english
+    }
+
     fn view(&self) -> CaptionView<'_> {
         CaptionView {
             id: self.id.to_string(),
@@ -353,9 +565,18 @@ impl Caption {
             end_ms: self.end_ms,
             english: &self.english,
             korean: &self.korean,
+            // A rejected complement leaves its prefix under the same display ID.
+            // Keep clearing the cached draft even if the first UI update is skipped.
+            clear_translation: self.restored_prefix && self.korean.is_empty(),
             status: self.status(),
             revised: self.revised,
             reason: self.reason(),
+            #[cfg(feature = "private-cli")]
+            can_review: self.can_review(),
+            #[cfg(feature = "private-cli")]
+            review_version: self.review_version.to_string(),
+            #[cfg(feature = "private-cli")]
+            reviewed_by: &self.reviewed_by,
         }
     }
 }
@@ -363,7 +584,12 @@ impl Caption {
 #[derive(Default)]
 pub struct Captions {
     entries: Vec<Caption>,
-    translation_queue_empty: bool,
+    history_order: OnceCell<Vec<usize>>,
+    // Lower bound for local work. A correction or retry can move this back.
+    translation_start: usize,
+    service_failure: Cell<Option<usize>>,
+    #[cfg(feature = "private-cli")]
+    automatic_route: Option<AutomaticRoute>,
     evicted_archive: Vec<ArchivedCaption>,
     page_anchor: Option<u64>,
     evicted: u32,
@@ -390,6 +616,68 @@ pub enum HistoryAction {
 }
 
 impl Captions {
+    pub(crate) fn was_evicted(&self, id: u64) -> bool {
+        let id = id.to_string();
+        self.evicted_archive.iter().any(|row| row.id == id)
+    }
+
+    pub(crate) fn withdraw(
+        &mut self,
+        source: InputSource,
+        withdrawal: &Withdrawal,
+        now: Instant,
+    ) -> bool {
+        let id = withdrawal.id;
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|caption| caption.source_ids.contains(&id))
+        else {
+            // An unfinished prefix may never have been published.
+            return withdrawal.replacement.is_some();
+        };
+        let caption = &mut self.entries[index];
+        if caption.source != source || caption.finality.is_final() || caption.id != id {
+            return false;
+        }
+        self.history_order.take();
+        if let Some(piece) = &withdrawal.replacement {
+            // Keep its position and consent boundary, but discard all work
+            // derived from the rejected text or its longer audio range.
+            *caption = Caption {
+                revision: caption.revision + 1,
+                onset_ms: caption.onset_ms,
+                #[cfg(feature = "private-cli")]
+                automatic_closed: caption.automatic_closed,
+                restored_prefix: true,
+                ..Caption::draft(
+                    source,
+                    id,
+                    piece.start_ms,
+                    piece.end_ms,
+                    caption.qwen_available,
+                    now,
+                )
+            };
+        } else {
+            if self.page_anchor == Some(id) {
+                let key = (caption.start_ms, id);
+                self.page_anchor = self
+                    .entries
+                    .iter()
+                    .map(|row| (row.start_ms, row.id))
+                    .filter(|&candidate| candidate < key)
+                    .max()
+                    .map(|(_, id)| id);
+            }
+            self.entries.remove(index);
+            if index < self.translation_start {
+                self.translation_start -= 1;
+            }
+        }
+        true
+    }
+
     pub fn has_archive_content(&self) -> bool {
         !self.entries.is_empty() || !self.evicted_archive.is_empty()
     }
@@ -401,18 +689,27 @@ impl Captions {
         saved
     }
 
-    fn ordered(&self) -> Vec<&Caption> {
-        let mut entries: Vec<_> = self.entries.iter().collect();
-        entries.sort_unstable_by_key(|caption| (caption.start_ms, caption.id));
-        entries
+    // The view reads fresh caption text, status and speakers on every update.
+    // Cache only the permutation. Invalidate it on membership or timing changes.
+    fn ordered_indices(&self) -> &[usize] {
+        self.history_order.get_or_init(|| {
+            let mut order: Vec<_> = (0..self.entries.len()).collect();
+            order.sort_unstable_by_key(|&i| self.order_key(i));
+            order
+        })
     }
 
-    fn page_end(&self, ordered: &[&Caption]) -> usize {
-        self.page_anchor.map_or(ordered.len(), |anchor| {
-            ordered
+    fn order_key(&self, index: usize) -> (i64, u64) {
+        let caption = &self.entries[index];
+        (caption.start_ms, caption.id)
+    }
+
+    fn page_end(&self, order: &[usize]) -> usize {
+        self.page_anchor.map_or(order.len(), |anchor| {
+            order
                 .iter()
-                .position(|caption| caption.id == anchor)
-                .map_or_else(|| ordered.len().min(HISTORY_PAGE), |position| position + 1)
+                .rposition(|&i| self.entries[i].id == anchor)
+                .map_or_else(|| order.len().min(HISTORY_PAGE), |position| position + 1)
         })
     }
 
@@ -421,67 +718,51 @@ impl Captions {
             self.page_anchor = None;
             return;
         }
-        let ordered = self.ordered();
-        let end = self.page_end(&ordered);
+        let order = self.ordered_indices();
+        let end = self.page_end(order);
         let end = match action {
             HistoryAction::Older => end
                 .saturating_sub(HISTORY_STEP)
-                .max(ordered.len().min(HISTORY_PAGE)),
-            HistoryAction::Newer => (end + HISTORY_STEP).min(ordered.len()),
+                .max(order.len().min(HISTORY_PAGE)),
+            HistoryAction::Newer => (end + HISTORY_STEP).min(order.len()),
             _ => end,
         };
-        self.page_anchor = end.checked_sub(1).map(|index| ordered[index].id);
+        self.page_anchor = end.checked_sub(1).map(|i| self.entries[order[i]].id);
     }
 
+    #[cfg(target_os = "macos")]
     pub fn seek(&mut self, ms: u64) {
         if self.entries.len() <= HISTORY_PAGE {
             return;
         }
-        let rows = self.ordered();
-        let index = rows
-            .partition_point(|c| c.start_ms <= ms as i64)
+        let order = self.ordered_indices();
+        let index = order
+            .partition_point(|&i| self.entries[i].start_ms <= ms as i64)
             .saturating_sub(1);
-        let end = self.page_end(&rows);
+        let end = self.page_end(order);
         if index < end.saturating_sub(HISTORY_PAGE) || index >= end {
-            let next = (index + HISTORY_STEP).clamp(HISTORY_PAGE, rows.len());
-            self.page_anchor = Some(rows[next - 1].id);
+            let next = (index + HISTORY_STEP).clamp(HISTORY_PAGE, order.len());
+            self.page_anchor = Some(self.entries[order[next - 1]].id);
         }
     }
 
     pub fn history_page(&self) -> (Vec<CaptionView<'_>>, HistoryView) {
-        let mut entries: Vec<_> = self.entries.iter().collect();
-        let count = entries.len();
-        let key = |caption: &&Caption| (caption.start_ms, caption.id);
-        let end = self.page_anchor.map_or(count, |anchor| {
-            let Some(boundary) = entries.iter().find(|caption| caption.id == anchor) else {
-                return count.min(HISTORY_PAGE);
-            };
-            let boundary = key(boundary);
-            entries
-                .iter()
-                .filter(|caption| key(caption) <= boundary)
-                .count()
-        });
+        let order = self.ordered_indices();
+        let end = self.page_end(order);
         let start = end.saturating_sub(HISTORY_PAGE);
-        // Partition around the selected range, then sort only the visible page.
-        if end < count {
-            entries.select_nth_unstable_by_key(end, key);
-        }
-        let entries = &mut entries[..end];
-        if start > 0 {
-            entries.select_nth_unstable_by_key(start, key);
-        }
-        let page = &mut entries[start..];
-        page.sort_unstable_by_key(key);
+        let page = order[start..end]
+            .iter()
+            .map(|&i| self.entries[i].view())
+            .collect();
         let summary = HistoryView {
             older_count: start,
-            newer_count: count - end,
+            newer_count: order.len() - end,
             evicted: self.evicted,
             translation_omitted: self.translation_omitted,
             preview_skipped: self.preview_skipped,
             following: self.page_anchor.is_none(),
         };
-        (page.iter().map(|caption| caption.view()).collect(), summary)
+        (page, summary)
     }
 
     #[cfg(test)]
@@ -499,7 +780,8 @@ impl Captions {
             start_ms: caption.start_ms,
             end_ms: caption.end_ms,
             source_ids: Cow::Borrowed(&caption.source_ids),
-            final_input: caption.final_input,
+            final_input: caption.finality.is_final(),
+            local_only_input: caption.finality == Finality::LocalOnly,
             revision: caption.revision,
             has_translation_source: !caption.candidate().is_empty(),
             translation_was_final: (!caption.korean.is_empty())
@@ -553,6 +835,7 @@ impl Captions {
         );
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn ingest_from(
         &mut self,
@@ -566,14 +849,39 @@ impl Captions {
         qwen_available: bool,
         now: Instant,
     ) {
-        let text = text.trim();
+        self.ingest_piece(
+            source,
+            &Piece {
+                id,
+                start_ms,
+                end_ms,
+                finality: Finality::from_asr(is_final),
+                text: text.to_owned(),
+            },
+            alternatives,
+            qwen_available,
+            now,
+        );
+    }
+
+    pub fn ingest_piece(
+        &mut self,
+        source: InputSource,
+        piece: &Piece,
+        alternatives: Vec<String>,
+        qwen_available: bool,
+        now: Instant,
+    ) {
+        let (id, start_ms, end_ms) = (piece.id, piece.start_ms, piece.end_ms);
+        let is_final = piece.finality.is_final();
+        let text = piece.text.trim();
         if text.is_empty() || end_ms < start_ms {
             return;
         }
         let mut index = self
             .entries
             .iter()
-            .position(|caption| caption.source_ids.contains(&id));
+            .rposition(|caption| caption.source_ids.contains(&id));
         // Some recognizers finalize only a suffix. Match within the same input.
         let merged = if is_final {
             index
@@ -600,59 +908,44 @@ impl Captions {
         if index.is_none() {
             if self.entries.len() >= MAX_CAPTIONS {
                 let evicted = self.entries.remove(0);
-                if evicted.final_input && evicted.translated_source != evicted.english {
+                self.translation_start = self.translation_start.saturating_sub(1);
+                self.history_order.take();
+                if evicted.finality.is_final() && evicted.translated_source != evicted.english {
                     self.translation_omitted += 1;
                 }
                 self.evicted_archive.push(evicted.archive());
                 self.dropped += 1;
                 self.evicted += 1;
             }
-            self.entries.push(Caption {
-                id,
+            self.entries.push(Caption::draft(
                 source,
-                source_ids: vec![id],
-                speaker: None,
-                speaker_stage: None,
-                speaker_pending: false,
-                speaker_filled: false,
+                id,
                 start_ms,
                 end_ms,
-                english: String::new(),
-                alternatives: Vec::new(),
-                korean: String::new(),
-                translated_source: String::new(),
-                translated_as_final: false,
-                preview_omits_duration: false,
-                rejected_context: Vec::new(),
-                preview_text: String::new(),
-                next_preview: now + Duration::from_millis(160),
-                ready_after: now,
-                unchanged_since: now,
-                final_input: false,
-                revised: false,
-                risk_changed: false,
-                revision: 0,
-                translating: false,
-                in_flight_source: String::new(),
-                retry_requested: false,
-                failed: false,
-                failure_reason: String::new(),
-                needs_review: false,
-                check: Check::None,
-                check_source: String::new(),
-                check_reason: String::new(),
-                joined_fragment: false,
                 qwen_available,
-            });
-            index = Some(self.entries.len() - 1);
+                now,
+            ));
+            let next = self.entries.len() - 1;
+            // Usually append. A delayed packet from the other channel can
+            // belong earlier in the same timeline.
+            if let Some(order) = self.history_order.get_mut() {
+                let at = order.partition_point(|&i| {
+                    let c = &self.entries[i];
+                    (c.start_ms, c.id) < (start_ms, id)
+                });
+                order.insert(at, next);
+            }
+            index = Some(next);
         }
-        let caption = &mut self.entries[index.unwrap()];
-        if caption.final_input
+        let index = index.unwrap();
+        let caption = &mut self.entries[index];
+        caption.onset_ms = caption.onset_ms.min(start_ms);
+        if caption.finality.is_final()
             && (!is_final || (caption.english == text && !caption.joined_fragment))
         {
             return;
         }
-        self.translation_queue_empty = false;
+        self.translation_start = self.translation_start.min(index);
         if caption.speaker_filled && (caption.start_ms != start_ms || caption.end_ms != end_ms) {
             caption.speaker = None;
             caption.speaker_filled = false;
@@ -680,6 +973,18 @@ impl Captions {
                 preview = candidate.clone();
             }
         }
+        // A full first clause needs no extra debounce. Never shorten the
+        // interval between refreshes, or the wait for a sensitive draft.
+        if !is_final
+            && caption.english.is_empty()
+            && preview.ends_with('.')
+            && preview.split_whitespace().nth(3).is_some()
+            && !risky(text)
+        {
+            caption.next_preview = now;
+        }
+        let next_candidate = if is_final { text } else { preview.as_str() };
+        caption.discard_stale_review(next_candidate);
         // Growing text does not invalidate work already sent for a usable prefix.
         // Keep that request active until its result, then schedule the longer prefix.
         // A final spelling correction over the same words supersedes that request.
@@ -688,28 +993,20 @@ impl Captions {
         if !caption.candidate().is_empty()
             && (!source_prefix(caption.candidate(), text) || same_range_correction)
         {
-            caption.translating = false;
-            caption.in_flight_source.clear();
-            caption.retry_requested = false;
-            caption.rejected_context.clear();
-            caption.revision += 1;
-            caption.failed = false;
-            caption.needs_review = false;
-            caption.failure_reason.clear();
-            caption.check = Check::None;
-            caption.check_source.clear();
-            caption.check_reason.clear();
-            if !joined_fragment {
+            caption.cancel_superseded();
+            if !joined_fragment && caption.start_ms != start_ms {
+                self.history_order.take();
                 caption.start_ms = start_ms;
             }
         }
         if caption.english != text {
+            #[cfg(feature = "private-cli")]
+            caption.source_changed();
             caption.unchanged_since = now;
         }
-        if is_final && !caption.final_input {
+        if is_final && !caption.finality.is_final() {
             if text.split_whitespace().count() <= 2
-                && !(text.ends_with(['.', '!'])
-                    && crate::translation::is_standalone_acknowledgment(text))
+                && !crate::translation::complete_short_reply(text)
             {
                 // A confirmed fragment may have already spent its grace period
                 // unchanged on screen. Corrections and sensitive words still wait.
@@ -732,9 +1029,7 @@ impl Captions {
                 caption.failure_reason.clear();
             }
         }
-        let next_candidate = if is_final { text } else { preview.as_str() };
-        if caption.failed
-            && is_caption_review(&caption.failure_reason)
+        if caption.needs_review
             && !next_candidate.is_empty()
             && next_candidate != caption.candidate()
         {
@@ -743,9 +1038,16 @@ impl Captions {
             caption.failure_reason.clear();
             caption.retry_requested = false;
         }
+        caption.pause_after_preview = false;
         caption.preview_text = preview;
         caption.english = text.to_string();
-        caption.final_input = is_final;
+        // A suffix can restore a longer visible draft. Its prefix may never
+        // have been confirmed by ASR, so keep that reconstruction local.
+        caption.finality = if joined_fragment {
+            Finality::LocalOnly
+        } else {
+            piece.finality
+        };
         caption.end_ms = end_ms;
         caption.qwen_available = qwen_available;
         if is_final {
@@ -760,7 +1062,45 @@ impl Captions {
             }
         }
         caption.refresh_check();
-        self.limit_pending(now);
+        let waiting = caption.check == Check::Waiting;
+        self.limit_pending(now, waiting);
+    }
+
+    /// A recognizer correction can be incomplete and therefore have no
+    /// replacement row yet. Ignore any late response for the old wording.
+    pub(crate) fn invalidate_preview(&mut self, source: InputSource, id: u64) {
+        if let Some(caption) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|c| c.source == source && c.source_ids.contains(&id))
+            && !caption.finality.is_final()
+            && !caption.preview_text.is_empty()
+        {
+            caption.pause_after_preview = false;
+            caption.discard_stale_review("");
+            caption.cancel_superseded();
+            caption.preview_text.clear();
+        }
+    }
+
+    /// Bring forward a local refresh only. This never finalizes an ASR
+    /// hypothesis, bypasses minimum spacing, or opts into a CLI request.
+    pub(crate) fn preview_pause(&mut self, source: InputSource, id: u64) {
+        if let Some(caption) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|c| c.source == source && c.source_ids.contains(&id))
+            && !caption.finality.is_final()
+            && !caption.failed
+            && !caption.needs_review
+            && !caption.risk_changed
+            && caption.preview_text == caption.english
+            && caption.english.ends_with(['.', '?', '!'])
+        {
+            caption.pause_after_preview = true;
+        }
     }
 
     pub fn queue_speaker(&mut self, id: u64, stage: Stage, submit: impl FnOnce() -> bool) {
@@ -791,7 +1131,7 @@ impl Captions {
 
     pub fn recover_speaker(&mut self, id: u64, profile: &Profile) {
         if let Some(caption) = self.entries.iter_mut().find(|c| c.source_ids == [id])
-            && caption.final_input
+            && caption.finality.is_final()
             && caption.speaker_stage == Some(Stage::Final)
             && !caption.speaker_pending
             && caption.speaker.is_none()
@@ -837,7 +1177,7 @@ impl Captions {
                 && caption.start_ms < through_ms
         }) {
             let observed_end = caption.end_ms.min(through_ms);
-            let profile = if caption.final_input && caption.end_ms <= through_ms {
+            let profile = if caption.finality.is_final() && caption.end_ms <= through_ms {
                 crate::speakers::dominant_profile(spans, caption.start_ms, caption.end_ms)
             } else if caption.speaker.is_none() && observed_end - caption.start_ms >= 1_000 {
                 // Give long utterances a provisional label from committed audio,
@@ -870,7 +1210,7 @@ impl Captions {
             .iter_mut()
             .filter(|caption| {
                 caption.source == source
-                    && caption.final_input
+                    && caption.finality.is_final()
                     && !caption.speaker_pending
                     && !caption.speaker_filled
                     && caption.start_ms >= evidence_start
@@ -913,19 +1253,15 @@ impl Captions {
         changed
     }
 
-    fn limit_pending(&mut self, now: Instant) {
-        let mut translations = self
-            .entries
+    fn limit_pending(&mut self, now: Instant, check_pending: bool) {
+        let candidates = &mut self.entries[self.translation_start..];
+        let mut translations = candidates
             .iter()
             .filter(|caption| caption.pending(now))
             .count();
         if translations > MAX_PENDING {
-            for caption in self
-                .entries
-                .iter_mut()
-                .filter(|caption| caption.pending(now))
-            {
-                if !caption.final_input {
+            for caption in candidates.iter_mut().filter(|caption| caption.pending(now)) {
+                if !caption.finality.is_final() {
                     caption.preview_text.clear();
                     self.dropped += 1;
                     self.preview_skipped += 1;
@@ -935,6 +1271,9 @@ impl Captions {
                     }
                 }
             }
+        }
+        if !check_pending {
+            return;
         }
         // Confirmed captions are the queue. Only previews can be discarded under
         // pressure, and the worker still owns at most one active translation.
@@ -955,33 +1294,66 @@ impl Captions {
         self.next_translation_with_previews(now, true, false)
     }
 
+    #[cfg(feature = "private-cli")]
+    pub(crate) fn route_automatic(&mut self, from_ms: Option<i64>, pending: Option<&ReviewLine>) {
+        let route = from_ms.map(|from_ms| AutomaticRoute {
+            from_ms,
+            pending: pending.map(|line| line.source),
+        });
+        if self.automatic_route != route {
+            // An empty queue can become runnable on cancellation, rejection
+            // or disconnect even if no new audio has arrived.
+            self.automatic_route = route;
+            self.translation_start = 0;
+        }
+    }
+
+    #[cfg(test)]
     pub fn next_translation_with_previews(
         &mut self,
         now: Instant,
         allow_previews: bool,
         coalesce_previews: bool,
     ) -> Option<Work> {
-        if self.translation_queue_empty {
+        self.next_for_inputs(now, [allow_previews; 2], coalesce_previews)
+    }
+
+    pub fn next_for_inputs(
+        &mut self,
+        now: Instant,
+        allow_previews: [bool; 2],
+        coalesce_previews: bool,
+    ) -> Option<Work> {
+        if self.translation_start == self.entries.len() {
             return None;
         }
         // Let a new line or final correction take precedence over refreshing a
         // visible draft. Age overdue drafts back into the same queue.
-        let mut has_waiting = false;
+        let mut first_waiting = self.entries.len();
         let index = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, caption)| {
+            .skip(self.translation_start)
+            .filter(|(i, caption)| {
                 if !caption.awaits_translation() {
                     return false;
                 }
-                has_waiting = true;
-                (caption.final_input || allow_previews)
+                #[cfg(feature = "private-cli")]
+                if self
+                    .automatic_route
+                    .as_ref()
+                    .is_some_and(|route| route.handles(caption))
+                {
+                    return false;
+                }
+                first_waiting = first_waiting.min(*i);
+                (caption.finality.is_final() || allow_previews[caption.source.index()])
                     && caption.translation_ready(now)
                     && (!coalesce_previews || !caption.coalesce_preview(now))
             })
             .min_by_key(|(_, caption)| {
-                let update = !caption.final_input && !caption.korean.is_empty();
+                let update = !caption.finality.is_final() && !caption.korean.is_empty();
                 (
                     update && now < caption.next_preview + UPDATE_INTERVAL,
                     caption.next_preview,
@@ -989,7 +1361,7 @@ impl Captions {
             })
             .map(|(index, _)| index);
         // A delayed or temporarily blocked preview can become eligible without a new event.
-        self.translation_queue_empty = !has_waiting;
+        self.translation_start = first_waiting;
         let index = index?;
         let current = &self.entries[index];
         let mut preceding: Vec<_> = self
@@ -998,7 +1370,7 @@ impl Captions {
             .filter(|caption| {
                 caption.id != current.id
                     && caption.source == current.source
-                    && caption.final_input
+                    && caption.finality.is_final()
                     && caption.start_ms < current.start_ms
                     && current.start_ms.saturating_sub(caption.end_ms) <= MAX_CONTEXT_GAP_MS
             })
@@ -1013,6 +1385,7 @@ impl Captions {
                 korean: if caption.translated_source == caption.english
                     && !caption.failed
                     && !caption.needs_review
+                    && !caption.retry_requested
                 {
                     caption.korean.clone()
                 } else {
@@ -1023,15 +1396,17 @@ impl Captions {
         let caption = &mut self.entries[index];
         caption.translating = true;
         caption.in_flight_source = caption.candidate().to_string();
+        caption.pause_after_preview = false;
         caption.next_preview = now + PREVIEW_INTERVAL;
         Some(Work {
             id: caption.id,
+            onset_ms: caption.onset_ms,
             revision: caption.revision,
             text: caption.candidate().to_string(),
-            is_final: caption.final_input,
+            is_final: caption.finality.is_final(),
             context: context.into_iter().rev().collect(),
             rejected_context: caption.rejected_context.clone(),
-            duration_draft: (caption.final_input
+            duration_draft: (caption.finality.is_final()
                 && caption.preview_omits_duration
                 && caption.translated_source == caption.english)
                 .then(|| caption.korean.clone()),
@@ -1039,24 +1414,106 @@ impl Captions {
         })
     }
 
-    pub fn translated(&mut self, work: &Work, result: Result<String, String>) -> bool {
+    #[cfg(feature = "private-cli")]
+    pub(crate) fn review_line(
+        &self,
+        id: u64,
+        version: u64,
+        model_id: &str,
+    ) -> Result<ReviewLine, &'static str> {
+        let caption = self
+            .entries
+            .iter()
+            .find(|c| c.id == id && c.review_version == version && c.can_review())
+            .ok_or("원문이 바뀌어 보내지 않았습니다. 자막을 다시 확인해 주세요.")?;
+        // Model names can overlap even when the provider or the model differs.
+        if caption.reviewed_by == model_id {
+            return Err("이 모델로 이미 재번역한 문장입니다.");
+        }
+        Ok(caption.review_line())
+    }
+
+    #[cfg(feature = "private-cli")]
+    pub(crate) fn exclude_automatic(&mut self, source_id: u64) {
+        // Later ASR revisions may move the visible start past the cutoff.
+        if let Some(caption) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|c| c.source_ids.contains(&source_id))
+        {
+            caption.automatic_closed = true;
+        }
+    }
+
+    #[cfg(feature = "private-cli")]
+    pub(crate) fn automatic_line(&mut self, source_id: u64, from_ms: i64) -> Option<ReviewLine> {
+        let caption = self
+            .entries
+            .iter_mut()
+            .rev()
+            .find(|c| c.source_ids.contains(&source_id))?;
+        if caption.automatic_closed || caption.onset_ms < from_ms || !caption.can_review() {
+            return None;
+        }
+        caption.automatic_closed = true;
+        Some(caption.review_line())
+    }
+
+    #[cfg(feature = "private-cli")]
+    pub(crate) fn review_is_current(&self, line: &ReviewLine) -> bool {
+        self.entries.iter().rev().any(|c| c.matches_review(line))
+    }
+
+    #[cfg(feature = "private-cli")]
+    pub(crate) fn apply_review(&mut self, line: &ReviewLine, text: String, model_id: &str) -> bool {
         let Some(caption) = self
             .entries
             .iter_mut()
-            .find(|caption| caption.id == work.id)
+            .rev()
+            .find(|c| c.matches_review(line))
+        else {
+            return false;
+        };
+        // Invalidate local work still running for this exact revision. The
+        // local queue and other captions continue independently.
+        caption.revision += 1;
+        caption.translating = false;
+        caption.in_flight_source.clear();
+        caption.failed = false;
+        caption.failure_reason.clear();
+        caption.needs_review = false;
+        caption.retry_requested = false;
+        caption.preview_omits_duration = false;
+        caption.rejected_context.clear();
+        caption.revised |= !caption.korean.is_empty() && caption.korean != text;
+        caption.korean = text;
+        caption.translated_source.clone_from(&line.english);
+        caption.translated_as_final = true;
+        caption.reviewed_by = model_id.to_owned();
+        true
+    }
+
+    pub fn translated(&mut self, work: &Work, result: Result<String, String>) -> bool {
+        let Some((index, caption)) = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find(|(_, caption)| caption.id == work.id)
         else {
             return false;
         };
         if caption.revision == work.revision && caption.in_flight_source == work.text {
             caption.translating = false;
             caption.in_flight_source.clear();
-            self.translation_queue_empty = false;
+            self.translation_start = self.translation_start.min(index);
         }
         if !caption.can_apply_translation(work) {
             return false;
         }
-        self.translation_queue_empty = false;
-        let retry_final = caption.final_input && !work.is_final;
+        self.translation_start = self.translation_start.min(index);
+        let retry_final = caption.finality.is_final() && !work.is_final;
         match result {
             Ok(text) if !text.trim().is_empty() => {
                 caption.retry_requested = false;
@@ -1064,7 +1521,9 @@ impl Captions {
                 caption.needs_review = false;
                 caption.failure_reason.clear();
                 if let Some(reason) = work.diagnostics.review(&work.text, &text) {
-                    if retry_final {
+                    // A review is specific to the text that was checked. Keep
+                    // the last readable translation while a newer candidate waits.
+                    if retry_final || caption.candidate() != work.text {
                         caption.retry_requested = true;
                         return true;
                     }
@@ -1087,7 +1546,7 @@ impl Captions {
                 caption.korean = text;
                 caption.translated_source = work.text.clone();
                 caption.translated_as_final = work.is_final;
-                if caption.final_input && caption.english == work.text {
+                if caption.finality.is_final() && caption.english == work.text {
                     caption.rejected_context.clear();
                 }
             }
@@ -1128,6 +1587,7 @@ impl Captions {
                     return true;
                 }
                 caption.failed = true;
+                self.service_failure.set(Some(index));
                 let message = result
                     .err()
                     .filter(|message| !message.trim().is_empty())
@@ -1148,9 +1608,23 @@ impl Captions {
             .any(|caption| caption.can_apply_translation(work))
     }
 
+    /// Only a service failure warrants a session-wide retry. A withdrawal,
+    /// correction or eviction can retire or move the last failed row.
+    pub fn translation_error(&self) -> Option<&str> {
+        let index = self.service_failure.get()?;
+        let failed = |caption: &Caption| caption.failed && !caption.needs_review;
+        if let Some(caption) = self.entries.get(index).filter(|row| failed(row)) {
+            return Some(&caption.failure_reason);
+        }
+        let next = self.entries.iter().rposition(failed);
+        self.service_failure.set(next);
+        Some(&self.entries[next?].failure_reason)
+    }
+
     /// Retry translation failures without clearing independent source uncertainties.
     pub fn retry_failed_translations(&mut self) {
-        self.translation_queue_empty = false;
+        self.service_failure.set(None);
+        self.translation_start = 0;
         for caption in &mut self.entries {
             if caption.failed {
                 caption.failed = false;
@@ -1179,9 +1653,10 @@ impl Captions {
         Some((
             Work {
                 id: caption.id,
+                onset_ms: caption.onset_ms,
                 revision: caption.revision,
                 text: caption.check_source.clone(),
-                is_final: caption.final_input,
+                is_final: caption.finality.is_final(),
                 context: Vec::new(),
                 duration_draft: None,
                 rejected_context: Vec::new(),
@@ -1194,7 +1669,7 @@ impl Captions {
 
     #[cfg(test)]
     pub fn checked(&mut self, work: &Work, result: Result<String, String>) -> bool {
-        self.translation_queue_empty = false;
+        self.translation_start = 0;
         let Some(caption) = self.current(work) else {
             return false;
         };
@@ -1225,6 +1700,8 @@ impl Captions {
             caption.joined_fragment = false;
             let corrected = result.trim();
             if full_source && !corrected.is_empty() && caption.english != corrected {
+                #[cfg(feature = "private-cli")]
+                caption.source_changed();
                 caption.english = corrected.to_string();
                 caption.revision += 1;
                 caption.translating = false;
@@ -1249,7 +1726,8 @@ impl Captions {
     }
 
     pub fn stop(&mut self) {
-        self.translation_queue_empty = false;
+        self.service_failure.set(None);
+        self.translation_start = 0;
         for caption in &mut self.entries {
             if (caption.english != caption.translated_source || caption.retry_requested)
                 && !caption.failed
@@ -1257,7 +1735,9 @@ impl Captions {
                 caption.failed = true;
                 caption.failure_reason = "번역 중지 시점까지 받은 원문입니다.".into();
             }
-            caption.final_input = true;
+            if !caption.finality.is_final() {
+                caption.finality = Finality::LocalOnly;
+            }
             caption.translating = false;
             caption.in_flight_source.clear();
             if matches!(caption.check, Check::Waiting | Check::Active) {
@@ -1395,6 +1875,8 @@ pub(crate) fn important_words(text: &str) -> Vec<String> {
                             | "dollar"
                             | "dollars"
                             | "milliseconds"
+                            | "cannot"
+                            | "without"
                             | "never"
                             | "not"
                             | "no"

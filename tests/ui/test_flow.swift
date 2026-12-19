@@ -14,6 +14,9 @@ func source(_ name: String) throws -> String {
 let mock = """
   window.sent = [];
   window.webkit = { messageHandlers: { cue: { postMessage: payload => sent.push(payload) } } };
+  const nativeMedia = window.matchMedia.bind(window);
+  window.motion = Object.assign(new EventTarget(), { matches: false });
+  window.matchMedia = query => query.includes('prefers-reduced-motion') ? motion : nativeMedia(query);
   window.el = id => document.getElementById(id);
   window.sessions = ['제품 디자인 리뷰', 'Weekly team sync', '파트너 미팅 · 하반기 캠페인 일정 및 신규 랜딩 페이지 디자인 검토', '고객 인터뷰', '기술 세미나', '프로젝트 킥오프', '주간 회고'].map((title, i) => ({
     id:'session-'+i, title, created_at_ms:new Date(2026,11,11-Math.floor(i/2),i%2?10:16,25).getTime(),
@@ -37,11 +40,63 @@ let mock = """
     notice_message:mic?'시스템 설정의 ‘개인정보 보호 및 보안 → 마이크’에서 CueThread를 허용하세요.':'출력 장치와 시스템 설정의 ‘화면 및 시스템 오디오 녹음’에서 CueThread의 오디오 접근을 확인하세요.',
     inputs:{system:{enabled:mic,state:mic?'active':'error'},microphone:{enabled:false,state:mic?'error':'off'}}
   });
-  window.showFlow = (phase, library={}, status='') => cueReceive({
-    phase, library, status, language:{bilingual:false}, models:{active:'balanced',hy:true,qwen:true,profiles:[{id:'balanced',name:'균형 있게',installed:true}]},
-    inputs:{system:{enabled:true,signal:'speech'},microphone:{enabled:true,signal:'quiet'}},
+  window.showFlow = (phase, library={}, status='', mic=true) => cueReceive({
+    phase, library, status, language:{bilingual:false},
+    models:{active:'balanced',hy:true,qwen:true,profiles:[{id:'balanced',name:'균형 있게',installed:true,qwen:'qwen06',hy:'hy18q8',asr:'Qwen3-ASR 0.6B 8-bit'}]},
+    translations:{items:[{id:'local:hy18q8',name:'Hy-MT3 1.8B Q8_0',provider:'local',preset:'균형 있게'}],
+      local:'local:hy18q8',local_profile:'balanced',selected:'local:hy18q8'},
+    ptt:{mode:mic?'always':'off',key:'AltRight',session:0},
+    inputs:{system:{enabled:true,signal:'speech'},microphone:{enabled:mic,signal:'quiet'}},
     elapsed_ms:phase==='idle'?0:39000, captions:phase==='idle'?[]:captions
   });
+  window.checkPalette = theme => {
+    const errors=[], luminance=new Map(), greenMinusBlue={};
+    // Let WebKit resolve light-dark() and convert each CSS color to sRGB.
+    const swatch=document.createElement('canvas');
+    swatch.width=swatch.height=1;
+    swatch.hidden=true;
+    document.body.append(swatch);
+    const ctx=swatch.getContext('2d');
+    const linear=c=>c<=0.04045 ? c/12.92 : ((c+0.055)/1.055)**2.4;
+    const light=role=>{
+      if (!luminance.has(role)) {
+        swatch.style.backgroundColor='var(--'+role+')';
+        ctx.fillStyle=getComputedStyle(swatch).backgroundColor;
+        ctx.clearRect(0,0,1,1);
+        ctx.fillRect(0,0,1,1);
+        const [r,g,b,a]=ctx.getImageData(0,0,1,1).data;
+        if (a!==255) errors.push('missing or translucent '+role);
+        greenMinusBlue[role]=g-b;
+        luminance.set(role,0.2126*linear(r/255)+0.7152*linear(g/255)+0.0722*linear(b/255));
+      }
+      return luminance.get(role);
+    };
+    const check=(text,background,min=4.5)=>{
+      const a=light(text), b=light(background);
+      const ratio=(Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+      if (ratio<min) errors.push(text+' on '+background+' '+ratio.toFixed(2)+' < '+min);
+    };
+    const dark=theme==='dark';
+    if (el('theme').value!==theme || document.documentElement.dataset.theme!==theme ||
+        dark!==(light('surface-canvas')<light('text-primary'))) errors.push('theme switch');
+    if (dark!==(light('action-fill')>light('action-text'))) errors.push('primary action inversion');
+    const colors=['accent','brand','status-live','status-success','status-warning','status-error'];
+    for (const role of ['text-primary','text-secondary','text-tertiary',...colors]) {
+      check(role,'surface-canvas');
+      check(role,'surface-panel');
+    }
+    for (const role of colors) check(role,role+'-soft');
+    check('text-time','surface-canvas');
+    check('status-success','accent-soft');
+    if (greenMinusBlue['status-success']<=greenMinusBlue['status-live']) errors.push('success should be greener than live');
+    for (let i=0;i<8;i++) check('speaker-'+i,'surface-canvas');
+    for (const fill of ['action-fill','action-hover']) check('action-text',fill);
+    for (const fill of ['status-stop','status-stop-hover']) check('status-stop-text',fill);
+    for (const track of ['switch-track','accent']) check('switch-thumb',track,3);
+    check('focus-ring','surface-panel',3);
+    swatch.remove();
+    return errors.join(', ') || 'ok';
+  };
   """
 let html = try source("index.html")
   .replacingOccurrences(of: "<!--__CUE_VERSION__-->", with: "1.2.3")
@@ -52,7 +107,11 @@ let html = try source("index.html")
       + "\n*, *::before, *::after { transition: none !important; animation: none !important; }"
   )
   .replacingOccurrences(of: "<!--__CUE_SPEAKER_AVATARS__-->", with: source("speaker-avatars.svg"))
-  .replacingOccurrences(of: "/*__CUE_SCRIPT__*/", with: mock + "\n" + source("app.js"))
+  .replacingOccurrences(
+    of: "/*__CUE_SCRIPT__*/",
+    with: mock + "\n" + source("shortcuts.js") + "\n" + source("caption-models.js") + "\n"
+      + source("translation-picker.js") + "\n"
+      + source("app.js"))
 
 @MainActor
 final class FlowTest: NSObject, WKNavigationDelegate {
@@ -91,14 +150,16 @@ final class FlowTest: NSObject, WKNavigationDelegate {
         "#library-back,#record-button,#system-input,#microphone-input"
       ),
       (
-        "lid-closed", """
+        "lid-closed",
+        """
           cueMicrophoneAccess('authorized',true);
           if (el('mic-lid-notice').hidden || el('microphone-input').disabled ||
             el('system-input').disabled || el('record-button').disabled) return 'closed lid controls';
         """, "#mic-lid-notice,#microphone-input,#record-button"
       ),
       (
-        "route", """
+        "route",
+        """
           cueMicrophoneAccess('authorized',false);
           if (!el('mic-lid-notice').hidden) return 'open lid or external input';
           el('language-route').click()
@@ -157,6 +218,16 @@ final class FlowTest: NSObject, WKNavigationDelegate {
         "#enable-audio,#record-button"
       ),
       (
+        "record-system",
+        """
+          showFlow('idle',{audio:{supported:true,enabled:true}},'',false);
+          if (!el('enable-audio').checked || !el('audio-detail').textContent.includes('시스템 소리') ||
+              el('audio-detail').textContent.includes('마이크') || el('microphone-input').getAttribute('aria-pressed')!=='false')
+            return 'system-only recording selection';
+        """,
+        "#enable-audio,#system-input,#microphone-input,#microphone-options,#models-button,#record-button"
+      ),
+      (
         "recording", "showFlow('live',{audio:{supported:true,enabled:true,mask:3}})",
         "#audio-elapsed,#stop-audio,#record-button,#transcript-scroll"
       ),
@@ -167,15 +238,59 @@ final class FlowTest: NSObject, WKNavigationDelegate {
       (
         "playback",
         "showFlow('stopped',{selected:recorded,audio:{...audio,playing:true,position_ms:1800}})",
-        "#trash-audio,#trash-session,#play-audio,#rewind-audio,#forward-audio,#seek-audio,#audio-mode,#audio-speed,#audio-source,#follow-audio,.caption-play,.caption-seek,.playing,#transcript-scroll"
+        "#trash-audio,#trash-session,#play-audio,#rewind-audio,#forward-audio,#seek-audio,#audio-mode,#audio-speed,#audio-source,#follow-audio,button.caption-seek,.playing,.playing .caption-text[role=button],#transcript-scroll"
       ),
       (
         "playback-follow",
         "showFlow('stopped',{selected:recorded,audio:{...audio,playing:true,position_ms:18000}})",
-        "#play-audio,#rewind-audio,#forward-audio,#seek-audio,.playing .caption-play,.playing .caption-seek,.playing .caption-text"
+        "#play-audio,#rewind-audio,#forward-audio,#seek-audio,.playing button.caption-seek,.playing .caption-text[role=button]"
       ),
       (
-        "lid-live", """
+        "speakers",
+        """
+          const voice={...captions[0].speaker,name:'반짝이는 부엉이'};
+          const rows=captions.map((c,i)=>({...c,at_ms:3600000+c.at_ms}));
+          rows[0].speaker=rows[1].speaker=voice;
+          rows[1].source=rows[0].source;
+          rows[2].speaker={...captions[1].speaker,name:'긴 이름으로 참여한 화자 '.repeat(8)};
+          rows[3].speaker=null;
+          const render=(playing=false)=>cueReceive({phase:'stopped',captions:rows,library:{
+            selected:{...recorded,elapsed_ms:3639000},
+            audio:{...audio,duration_ms:3639000,playing,position_ms:playing?rows[1].at_ms:0}}});
+          render();
+          el('transcript-scroll').scrollTop=0;
+          const articles=[...el('caption-list').children];
+          const left=articles[0].querySelector('.caption-text').getBoundingClientRect().left;
+          const progressive=matchMedia('(hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) and (prefers-contrast: no-preference)').matches;
+          const visible=row=>row.querySelector('.caption-time').checkVisibility({opacityProperty:true,visibilityProperty:true});
+          for (const [i,row] of articles.entries()) {
+            if (row.querySelector('.caption-play') || row.querySelectorAll('button.caption-seek:enabled').length!==1 ||
+                row.querySelector('.caption-seek').tabIndex!==0 || visible(row)!==(i!==1 || !progressive))
+              return 'timestamp visibility or controls '+i;
+            const rect=selector=>row.querySelector(selector).getBoundingClientRect();
+            const avatar=rect('.speaker-avatar'), name=rect('.speaker-name'), time=rect('.caption-seek');
+            const line=rect('.caption-text'), expected=i!==1 && i!==3;
+            if (Boolean(avatar.width)!==expected || Boolean(name.width)!==expected ||
+                row.classList.contains('continued')!==(i===1)) return 'speaker visibility '+i;
+            if (expected && (avatar.width<28 || avatar.width>36 || avatar.bottom>time.top ||
+                avatar.right>=line.left || name.right>=rect('.caption-source').left)) return 'speaker geometry '+i;
+            if (line.left!==left || time.right>=left || time.height<24 || time.left<rect('.caption-meta').left-1 ||
+                Math.abs(time.top+time.height/2-line.top-16)>2) return 'timestamp alignment '+i;
+          }
+          const longName=articles[2].querySelector('.speaker-name');
+          if (longName.title!==rows[2].speaker.name || longName.scrollWidth<=longName.clientWidth)
+            return 'truncated speaker name';
+          render(true);
+          if (!articles[1].matches('.continued.playing') || !visible(articles[1])) return 'hidden playing time';
+          render();
+          if (visible(articles[1])===progressive || el('caption-list').querySelector('.caption-play'))
+            return 'paused continuation controls';
+          el('transcript-scroll').scrollTop=0;
+        """, ".speaker-name,.speaker-avatar,.caption-seek,.caption-text,#play-audio"
+      ),
+      (
+        "lid-live",
+        """
           showFlow('idle');
           const rows=Array.from({length:20},(_,i)=>({...captions[i%5],id:'test-'+i,at_ms:i*3000}));
           cueReceive({phase:'live',models:{hy:true,qwen:true},captions:rows,
@@ -193,11 +308,15 @@ final class FlowTest: NSObject, WKNavigationDelegate {
         """, "#mic-lid-notice,#microphone-input,#record-button,#transcript-scroll"
       ),
       (
-        "recovery", "cueMicrophoneAccess('authorized',false); showFlow('idle',{show:true,sessions,audio:{supported:true,recovery:true}})",
+        "recovery",
+        "cueMicrophoneAccess('authorized',false); showFlow('idle',{show:true,sessions,audio:{supported:true,recovery:true}})",
         "#restore-audio,#discard-audio,#new-session"
       ),
     ]
-    let sizes = [(520, 560), (680, 650), (719, 680), (720, 840), (740, 680), (840, 740), (860, 740), (1180, 900)]
+    let sizes = [
+      (520, 560), (680, 650), (719, 680), (720, 840), (740, 680), (840, 740), (860, 740),
+      (1180, 900),
+    ]
     let themes = ["dark", "light"]
     var failures = 0
     for (width, height) in sizes {
@@ -205,6 +324,13 @@ final class FlowTest: NSObject, WKNavigationDelegate {
       for theme in themes {
         _ = try await view.evaluateJavaScript(
           "el('theme').value='\(theme)'; el('theme').dispatchEvent(new Event('change'))")
+        if width == sizes[0].0 {
+          let palette = try await view.evaluateJavaScript("checkPalette('\(theme)')") as? String
+          if palette != "ok" {
+            print(theme, palette ?? "palette error")
+            failures += 1
+          }
+        }
         for (screen, update, selectors) in screens {
           let name = "\(screen)-\(theme)-\(width)"
           let result =
@@ -212,7 +338,46 @@ final class FlowTest: NSObject, WKNavigationDelegate {
               """
               (() => {
                 \(update);
+                if ('\(screen)'==='empty') {
+                  const mark=el('library-empty').querySelector('.welcome-icon');
+                  if (mark?.querySelector('use')?.getAttribute('href')!=='#cue-mark'
+                      || mark.children.length!==1 || mark.getAttribute('aria-hidden')!=='true')
+                    return 'empty library mark';
+                  const box=mark.getBoundingClientRect();
+                  if (box.width<56 || box.width>80 || box.top<0 ||
+                      box.bottom>=el('library-empty-title').getBoundingClientRect().top)
+                    return 'empty library mark placement';
+                }
                 if ('\(screen)'==='idle' && el('status-text').offsetHeight) return 'idle status';
+                if (['idle','record-system'].includes('\(screen)')) {
+                  if (el('transcript-scroll').tabIndex>=0) return 'empty transcript in tab order';
+                  const wave=el('empty-state').querySelector('.welcome-wave');
+                  const groups=[el('wave-mark'),el('wave-input'),el('wave-output')];
+                  if (!wave || !groups[0]?.querySelector('circle') ||
+                      groups.some(g=>!wave.contains(g) || !g.querySelector('path'))) return 'missing welcome artwork';
+                  const artwork=[wave,...groups];
+                  if (artwork.some(node=>!node.checkVisibility({opacityProperty:true,visibilityProperty:true})))
+                    return 'hidden welcome artwork';
+                  if (['wave-loop','wave-blue','wave-purple'].some((id,i)=>
+                      !el(id)?.querySelector('stop') || !getComputedStyle(groups[i]).stroke.includes('#'+id)))
+                    return 'missing welcome gradient';
+                  const paths=wave.querySelectorAll('path').length;
+                  if (window.welcomePaths && paths!==window.welcomePaths) return 'duplicated welcome strands';
+                  window.welcomePaths=paths;
+                  const [box,logo,left,right]=artwork.map(node=>node.getBoundingClientRect());
+                  const panel=el('transcript-scroll').getBoundingClientRect();
+                  const center=r=>(r.left+r.right)/2;
+                  if (box.width<390 || box.width>panel.width || Math.abs(box.height-box.width*.3)>2 ||
+                      Math.abs(center(box)-center(panel))>2 ||
+                      box.top<panel.top || box.bottom>el('empty-title').getBoundingClientRect().top ||
+                      el('empty-instruction').getBoundingClientRect().bottom>panel.bottom) return 'welcome layout';
+                  if (logo.width<box.width*.12 || logo.height<box.height*.45 || Math.abs(center(logo)-center(box))>5 ||
+                      logo.top<box.top || logo.bottom>box.bottom) return 'welcome mark';
+                  if (left.right>logo.left || right.left<logo.right || [left,right].some(r=>
+                      r.width<box.width*.38 || r.height<box.height*.45 || r.left<box.left-1 || r.right>box.right+1 ||
+                      r.top<box.top || r.bottom>box.bottom)) return 'welcome strands';
+                }
+                if ('\(screen)'==='live' && el('empty-state').offsetHeight) return 'welcome over captions';
                 if (innerWidth!==\(width) || innerHeight!==\(height) || document.documentElement.dataset.theme!=='\(theme)') return 'viewport or theme';
                 if (sent.some(m=>!['ready','set_theme'].includes(m.type))) return JSON.stringify(sent);
                 if ('\(screen)'==='search' && document.querySelectorAll('.library-row').length!==2) return 'filtered count';
@@ -250,9 +415,8 @@ final class FlowTest: NSObject, WKNavigationDelegate {
       }
     }
     let recording =
-      try await view.evaluateJavaScript(
+      try await view.callAsyncJavaScript(
         """
-        (() => {
           const click = (id,type) => {
             const n = sent.length;
             el(id).click();
@@ -283,21 +447,65 @@ final class FlowTest: NSObject, WKNavigationDelegate {
           el('audio-speed').value='1.25';
           const play = click('play-audio','play_audio');
           if (play.position_ms!==10000 || !play.captions_only || play.speed!==1.25) return 'seek';
-          document.querySelector('.caption-play').click();
-          if (sent.at(-1).caption_id!=='caption-0' || sent.at(-1).mask!==1 || sent.at(-1).captions_only)
-            return 'single caption';
-          for (const line of ['.caption-text','.original-text']) {
-            const before=sent.length, target=document.querySelector(line);
+          const rows=el('caption-list').children;
+          const key=(target,key,options={})=>!target.dispatchEvent(
+            new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...options}));
+          const sentence=(before,caption)=>{
+            const message=sent.at(-1);
+            return sent.length===before+1 && message.type==='play_audio' && !message.captions_only &&
+              message.caption_id===caption.id && message.position_ms===caption.at_ms &&
+              message.mask===(caption.source==='system'?1:2);
+          };
+          const targets=(indices,count=captions.length)=>rows.length===count && [...rows].every((row,i)=>{
+            const available=indices.includes(i);
+            const lines=[row.querySelector('.caption-text'),row.querySelector('.original-text')];
+            const primary=lines[0].hidden ? lines[1] : lines[0];
+            if (row.querySelector('.caption-play') || row.classList.contains('playable')!==available ||
+                row.querySelectorAll('.caption-seek').length!==Number(available) ||
+                (available && !row.querySelector('button.caption-seek:enabled .caption-time'))) return false;
+            return lines.every(line=>available && line===primary
+              ? !line.hidden && line.matches('[role=button][tabindex="0"]') && line.getAttribute('aria-description')?.includes('자막만')
+              : !line.matches('[role=button],[tabindex],[aria-description]'));
+          });
+          if (!targets([0,1,2,3,4])) return 'sentence or timestamp controls';
+          const first=rows[0].querySelector('.caption-text');
+          for (const target of [first,rows[0].querySelector('.original-text')]) {
+            const before=sent.length;
             target.click();
-            if(sent.length!==before+1 || sent.at(-1).caption_id!=='caption-0') return 'line click';
+            if (!sentence(before,captions[0])) return 'line click';
             const selection=window.getSelection();
             selection.selectAllChildren(target);
             target.click();
+            key(first,'Enter');
             selection.removeAllRanges();
             if(sent.length!==before+1) return 'selection triggered playback';
           }
-          document.querySelector('.caption-seek').click();
-          if (sent.at(-1).caption_id!=='' || sent.at(-1).mask!==3 || sent.at(-1).position_ms!==1000)
+          first.focus();
+          for (const name of ['Enter',' ']) {
+            const before=sent.length;
+            if (document.activeElement!==first || !key(first,name) || !sentence(before,captions[0]))
+              return 'sentence key '+name;
+          }
+          const ignored=sent.length;
+          for (const flag of ['metaKey','ctrlKey','shiftKey','altKey']) {
+            first.dispatchEvent(new MouseEvent('click',{bubbles:true,[flag]:true}));
+            key(first,' ',{[flag]:true});
+          }
+          key(first,'Enter',{repeat:true});
+          key(first,'Enter',{isComposing:true});
+          if (sent.length!==ignored) return 'modified, repeated or composing activation';
+          first.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}));
+          await new Promise(resolve=>setTimeout(resolve,250));
+          first.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,detail:2}));
+          first.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:2}));
+          if (sent.length!==ignored) return 'double click triggered playback';
+          rows[1].querySelector('.original-text').dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}));
+          await new Promise(resolve=>setTimeout(resolve,450));
+          if (!sentence(ignored,captions[1])) return 'microphone pointer playback';
+          const timestamp=sent.length;
+          rows[0].querySelector('button.caption-seek .caption-time').click();
+          if (sent.length!==timestamp+1 || sent.at(-1).type!=='play_audio' ||
+              sent.at(-1).caption_id!=='' || sent.at(-1).mask!==3 || sent.at(-1).position_ms!==1000)
             return 'timestamp';
           showFlow('stopped',{selected:recorded,audio:{...audio,playing:true,position_ms:1800}});
           el('transcript-scroll').dispatchEvent(new WheelEvent('wheel',{deltaY:1}));
@@ -313,7 +521,7 @@ final class FlowTest: NSObject, WKNavigationDelegate {
           if (!el('trash-help').textContent.includes('녹음')) return 'confirm all';
           el('keep-session').click();
           showFlow('stopped',{selected:sessions[0]});
-          if (!el('audio-player').hidden || document.querySelector('.caption-play')) return 'text only';
+          if (!el('audio-player').hidden || !targets([])) return 'text only';
           const count = sent.length;
           document.querySelector('.caption-text').click();
           if (sent.length!==count || !el('archive-meta').textContent.includes('자막만 저장됨')) return 'missing audio';
@@ -322,13 +530,55 @@ final class FlowTest: NSObject, WKNavigationDelegate {
               !el('audio-mode').hidden || el('audio-source').value!=='2' || !el('audio-source').disabled || !el('audio-source').hidden)
             return 'audio only';
           showFlow('stopped',{selected:recorded,audio:{...audio,mask:1,duration_ms:9000}});
-          if (!el('audio-source').hidden || document.querySelectorAll('.caption-play').length!==1 || sent.length!==count)
+          if (!el('audio-source').hidden || !targets([0]) || sent.length!==count)
             return 'track boundaries or autoplay';
+          showFlow('stopped',{selected:recorded,audio:{...audio,mask:2,duration_ms:26000}});
+          if (!targets([1])) return 'missing track or exact duration boundary';
+          for (const i of [0,3]) {
+            rows[i].querySelector('.original-text').click();
+            key(rows[i].querySelector('.caption-text'),'Enter');
+          }
+          rows[1].querySelector('.caption-seek').focus();
+          showFlow('stopped',{selected:recorded,audio:{...audio,mask:0}});
+          if (!el('audio-player').hidden || !targets([]) || sent.length!==count ||
+              document.activeElement!==el('transcript-scroll')) return 'unavailable track';
+          const source={...captions[0],id:'source-only',english:'Hello.',korean:''};
+          const archive=caption=>cueReceive({phase:'stopped',library:{selected:recorded,audio},captions:[caption]});
+          archive(source);
+          const original=rows[0].querySelector('.original-text');
+          original.focus();
+          if (rows[0].querySelector('.speaker-avatar').getBoundingClientRect().bottom>
+              rows[0].querySelector('.caption-seek').getBoundingClientRect().top)
+            return 'English-only timestamp overlaps avatar';
+          if (!targets([0],1) || original.hidden || !rows[0].querySelector('.caption-text').hidden ||
+              !key(original,'Enter') || !sentence(count,source)) return 'English-only playback';
+          archive({...source,korean:'안녕하세요.'});
+          if (!targets([0],1) || rows[0].querySelector('.caption-text').hidden ||
+              document.activeElement!==rows[0].querySelector('.caption-text')) return 'stale English target';
+          const many=Array.from({length:30},(_,i)=>({...captions[i%5],id:'piece-'+i,at_ms:i*1000}));
+          const playAt=ms=>cueReceive({phase:'stopped',captions:many,library:{
+            selected:{...recorded,id:'reading'},audio:{...audio,playing:true,position_ms:ms}}});
+          playAt(0);
+          const reading=rows[0].querySelector('.caption-text');
+          reading.focus();
+          playAt(28200);
+          if (document.activeElement!==reading || el('follow-audio').getAttribute('aria-pressed')!=='false' ||
+              reading.getBoundingClientRect().top<el('transcript-scroll').getBoundingClientRect().top)
+            return 'auto-follow scrolled away from keyboard focus';
+          el('follow-audio').focus();
+          click('follow-audio','follow_audio');
+          playAt(0);
+          const seek=rows[0].querySelector('.caption-seek');
+          seek.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));
+          seek.focus();
+          seek.click();
+          playAt(28200);
+          if (el('follow-audio').getAttribute('aria-pressed')!=='true' || !el('transcript-scroll').scrollTop)
+            return 'timestamp click prevented follow';
           showFlow('idle',{audio:{supported:true}});
           if (el('enable-audio').checked) return 'new session';
           return 'ok';
-        })()
-        """) as? String
+        """, arguments: [:], in: nil, contentWorld: .page) as? String
     if recording != "ok" {
       print(recording ?? "recording error")
       failures += 1
@@ -346,6 +596,8 @@ final class FlowTest: NSObject, WKNavigationDelegate {
               !sent.at(-1).enabled || !el('speech-language').disabled) return 'language request';
           const show=(phase,rows=[])=>cueReceive({phase,language:{bilingual:true},models:{hy:true,qwen:true},captions:rows});
           show('live');
+          const scroll=el('transcript-scroll');
+          if (scroll.tabIndex>=0) return 'listening hint in tab order';
           route.click();
           if (menu.hidden || menu.querySelector('button:enabled') || el('speech-language').value!=='auto' ||
               menu.querySelector('[data-mode=auto]').getAttribute('aria-pressed')!=='true') return 'active lock';
@@ -354,6 +606,16 @@ final class FlowTest: NSObject, WKNavigationDelegate {
           const first=captions[0], second={...first,id:'next',at_ms:6000};
           const list=el('caption-list');
           show('live',[first,second]);
+          if (scroll.tabIndex!==0) return 'captions missing from tab order';
+          scroll.focus({preventScroll:true});
+          const press=key=>scroll.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));
+          press('PageDown');
+          if (!scroll.classList.contains('keyboard-focus')) return 'keyboard scrolling lost focus';
+          scroll.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+          press('s');
+          if (scroll.classList.contains('keyboard-focus') || getComputedStyle(scroll).outlineStyle!=='none')
+            return 'character key outlined pointer-focused transcript';
+          scroll.blur();
           const last=list.lastElementChild;
           for (const change of [{speaker:null},{source:'microphone'},{at_ms:24000},{status:'uncertain'}]) {
             show('live',[first,{...second,...change}]);
@@ -363,6 +625,16 @@ final class FlowTest: NSObject, WKNavigationDelegate {
           if (last.querySelector('.caption-change') || last.querySelector('time').title!=='정정됨') return 'deletion';
           show('live',[first,{...second,korean:'자료가 보이시나요?'}]);
           if (!last.querySelector('.caption-change') || !last.classList.contains('continued')) return 'revision';
+          const tick=ms=>{
+            show('live',[{...first,at_ms:3598000},{...second,at_ms:ms}]);
+            return last.querySelector('.caption-text').getBoundingClientRect();
+          };
+          const time=last.querySelector('.caption-time'), before=tick(3599000);
+          if (time.textContent!=='59:59' || !last.matches('.tracking .continued:last-child') ||
+              !time.checkVisibility({opacityProperty:true,visibilityProperty:true})) return 'hidden current time';
+          const after=tick(3600000);
+          if (time.textContent!=='01:00:00' || before.left!==after.left || before.width!==after.width ||
+              before.height!==after.height) return 'caption reflow at one hour';
           show('stopped',[first,second]);
           if (list.classList.contains('tracking') || list.children.length!==2) return 'review';
           return 'ok';
@@ -370,6 +642,77 @@ final class FlowTest: NSObject, WKNavigationDelegate {
         """) as? String
     if controls != "ok" {
       print(controls ?? "controls error")
+      failures += 1
+    }
+    let slidingPage =
+      try await view.evaluateJavaScript(
+        """
+        (() => {
+          const list=el('caption-list');
+          const rows=Array.from({length:121},(_,i)=>({
+            ...captions[i%2], id:'row-'+i, at_ms:i*1000,
+            ...(i===60 ? {status:'uncertain',reason:'확인 필요'} : {})
+          }));
+          const show=start=>cueReceive({phase:'live',models:{hy:true,qwen:true},
+            history:{following:true,older_count:start},captions:rows.slice(start,start+120)});
+          show(0);
+          const before=Array.from(list.children), row=before[60];
+          const summary=row.querySelector('summary'), text=row.querySelector('.caption-text').firstChild;
+          summary.focus({preventScroll:true});
+          const selection=window.getSelection();
+          selection.setBaseAndExtent(text,0,text,2);
+          if (document.activeElement!==summary || selection.toString()!==text.data.slice(0,2))
+            return 'could not focus and select a caption';
+          const observer=new MutationObserver(()=>{});
+          observer.observe(list,{childList:true});
+          show(1);
+          const mutations=observer.takeRecords();
+          observer.disconnect();
+          const added=mutations.flatMap(record=>Array.from(record.addedNodes));
+          const removed=mutations.flatMap(record=>Array.from(record.removedNodes));
+          if (added.length!==1 || added[0]!==list.lastElementChild || added[0].dataset.captionId!=='row-120' ||
+              removed.length!==1 || removed[0]!==before[0]) return 'sliding page changed '+added.length+' / '+removed.length;
+          if (list.children.length!==120 || before.slice(1).some((item,i)=>item!==list.children[i]))
+            return 'sliding page replaced a retained row';
+          if (document.activeElement!==summary || selection.anchorNode!==text || selection.focusNode!==text ||
+              selection.toString()!==text.data.slice(0,2)) return 'sliding page lost focus or selection';
+          selection.removeAllRanges();
+          summary.blur();
+          return 'ok';
+        })()
+        """) as? String
+    if slidingPage != "ok" {
+      print(slidingPage ?? "sliding page error")
+      failures += 1
+    }
+    let withdrawal =
+      try await view.evaluateJavaScript(
+        """
+        (() => {
+          const list=el('caption-list');
+          const show=(english,korean,status,clear_translation=false)=>cueReceive({
+            phase:'live',models:{hy:true,qwen:true},
+            captions:[{id:'glossary',source:'system',english,korean,status,clear_translation}]
+          });
+          show('My name is Terry.','제 이름은 테리입니다.','partial');
+          show('My name is Teresa.','제 이름은 테레사입니다.','partial');
+          const row=list.firstElementChild, translation=row.querySelector('.caption-text');
+          if (!translation.querySelector('.caption-change')) return 'missing preview revision';
+          show('My name is.','','translating',true);
+          if (row!==list.firstElementChild || row.textContent.includes('테레사') ||
+              row.querySelector('.caption-change') || row.querySelector('time').title ||
+              row.getAttribute('aria-label').includes('정정됨')) return 'withdrawn glossary preview retained';
+          show('My name is.','','untranslated',true);
+          if (!translation.hidden || row.textContent.includes('이전 번역') || row.textContent.includes('테레사'))
+            return 'failed translation revived withdrawn preview';
+          show('My name is.','제 이름은.','final');
+          if (translation.hidden || translation.textContent!=='제 이름은.' || row.querySelector('.caption-change'))
+            return 'restored prefix compared against rejected preview';
+          return 'ok';
+        })()
+        """) as? String
+    if withdrawal != "ok" {
+      print(withdrawal ?? "withdrawal error")
       failures += 1
     }
     let language =
@@ -467,14 +810,89 @@ final class FlowTest: NSObject, WKNavigationDelegate {
       print(actions ?? "action error")
       failures += 1
     }
+    // Drive the final screen with a simulated foreground clock, independent of the host display.
+    let intro =
+      try await view.evaluateJavaScript(
+        """
+        (() => {
+          Object.defineProperty(document,'hidden',{value:false});
+          document.hasFocus = () => true;
+          let id=0;
+          const frames=new Map();
+          window.requestAnimationFrame = fn => { frames.set(++id,fn); return id; };
+          window.cancelAnimationFrame = key => frames.delete(key);
+          const tick = ms => {
+            const pending=Array.from(frames.values());
+            frames.clear();
+            for (const fn of pending) fn(performance.now()+ms);
+          };
+          const shape=()=>el('wave-input').firstElementChild.getAttribute('d');
+          const home=()=>showFlow('idle',{show:true});
+          home();
+          motion.matches=true;
+          showFlow('idle');
+          const rest=shape();
+          tick(500);
+          if (shape()!==rest || frames.size) return 'motion while reduced';
+          home();
+          motion.matches=false;
+          showFlow('idle');
+          const initial=shape();
+          tick(600);
+          const mid=shape();
+          if (initial===rest || mid===initial || mid===rest) return 'static intro';
+          showFlow('idle',{},'',false);
+          if (shape()!==mid) return 'restarted on input change';
+          const positions=d=>d.slice(1).split(' ').map(Number);
+          const target=positions(rest);
+          const remaining=()=>positions(shape()).reduce((sum,v,i)=>sum+Math.abs(v-target[i]),0);
+          tick(2400);
+          const early=remaining();
+          tick(3000);
+          const late=remaining();
+          tick(3300);
+          const tail=remaining();
+          if (!(early>late && late>4*tail && tail>0)) return 'abrupt end to intro';
+          tick(3700);
+          if (shape()!==rest || frames.size) return 'did not settle';
+          home();
+          showFlow('idle');
+          tick(650);
+          const atMenu=shape();
+          el('models-dialog').showModal();
+          tick(850);
+          el('models-dialog').close();
+          if (shape()!==atMenu || frames.size) return 'jump on opening dialog';
+          home();
+          showFlow('idle');
+          tick(500);
+          const atChange=shape();
+          motion.matches=true;
+          motion.dispatchEvent(new Event('change'));
+          if (shape()!==atChange || frames.size) return 'motion preference change';
+          home();
+          motion.matches=false;
+          showFlow('idle');
+          const atStart=shape();
+          showFlow('live');
+          tick(600);
+          if (shape()!==atStart || !el('empty-state').hidden) return 'intro during translation';
+          return 'ok';
+        })()
+        """) as? String
+    if intro != "ok" {
+      print(intro ?? "intro error")
+      failures += 1
+    }
     print(
-      "\(screens.count * sizes.count * themes.count) flow checks plus recording, bilingual captions and icon/save actions, \(failures) failures"
+      "\(screens.count * sizes.count * themes.count) flow checks plus theme contrast, welcome motion, recording, bilingual captions and icon/save actions, \(failures) failures"
     )
     exit(failures == 0 ? 0 : 1)
   }
 }
 // Hosted macOS runners can throttle background WebKit processes during the layout matrix.
-let timeout: TimeInterval = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ? 180 : 60
+let timeout: TimeInterval =
+  ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ? 180 : 60
 DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
   print("WebKit timeout")
   exit(1)
