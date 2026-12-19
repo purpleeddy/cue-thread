@@ -53,6 +53,99 @@ pub struct Profile {
     pub color: u8,
 }
 
+// A nickname is a word for the weather or a scene followed by the name of the
+// character drawn beside it: SUBJECTS follows the avatars in ui/speaker-avatars.svg.
+// The adjectives avoid colours, which could contradict the picture, and words
+// that read as a judgement on the person speaking.
+const ADJECTIVES: [&str; 16] = [
+    "맑은",
+    "시원한",
+    "화창한",
+    "고요한",
+    "청명한",
+    "잔잔한",
+    "선선한",
+    "포근한",
+    "은은한",
+    "산뜻한",
+    "평화로운",
+    "싱그러운",
+    "따스한",
+    "살랑이는",
+    "아늑한",
+    "상쾌한",
+];
+const SUBJECTS: [&str; 12] = [
+    "잎새",
+    "블루베리",
+    "자수정",
+    "푸딩",
+    "솜사탕",
+    "눈사람",
+    "산토끼",
+    "선인장",
+    "한라봉",
+    "인절미",
+    "완두콩",
+    "물방울",
+];
+// The words nicknames were made from before they matched the avatars, slot for
+// slot. Saved records keep those names in their files.
+const EARLIER_ADJECTIVES: [&str; 16] = [
+    "맑은",
+    "푸른",
+    "은빛",
+    "느긋한",
+    "반짝이는",
+    "차분한",
+    "다정한",
+    "포근한",
+    "부지런한",
+    "산뜻한",
+    "넉넉한",
+    "싱그러운",
+    "온화한",
+    "자유로운",
+    "상냥한",
+    "활기찬",
+];
+const EARLIER_SUBJECTS: [&str; 12] = [
+    "고양이",
+    "여우",
+    "토끼",
+    "곰",
+    "부엉이",
+    "새",
+    "고래",
+    "물고기",
+    "거북이",
+    "나뭇잎",
+    "별",
+    "달",
+];
+
+impl Profile {
+    /// Shows a nickname generated from the earlier words in today's words for
+    /// the same slot and avatar. Any other name stays as it is, so a name
+    /// someone chose is never replaced.
+    pub fn refresh_generated_name(&mut self) {
+        let avatar = usize::from(self.avatar);
+        let Some(adjective) = EARLIER_SUBJECTS.get(avatar).and_then(|subject| {
+            self.name
+                .strip_suffix(subject)
+                .and_then(|rest| rest.strip_suffix(' '))
+        }) else {
+            return;
+        };
+        if let Some(slot) = EARLIER_ADJECTIVES
+            .iter()
+            .position(|word| *word == adjective)
+        {
+            self.name = format!("{} {}", ADJECTIVES[slot], SUBJECTS[avatar]);
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
     Preview,
@@ -457,38 +550,6 @@ impl Voices {
     }
 
     fn new_profile(&self) -> Profile {
-        const ADJECTIVES: [&str; 16] = [
-            "맑은",
-            "푸른",
-            "은빛",
-            "느긋한",
-            "반짝이는",
-            "차분한",
-            "다정한",
-            "포근한",
-            "부지런한",
-            "산뜻한",
-            "넉넉한",
-            "싱그러운",
-            "온화한",
-            "자유로운",
-            "상냥한",
-            "활기찬",
-        ];
-        const SUBJECTS: [&str; 12] = [
-            "고양이",
-            "여우",
-            "토끼",
-            "곰",
-            "부엉이",
-            "새",
-            "고래",
-            "물고기",
-            "거북이",
-            "나뭇잎",
-            "별",
-            "달",
-        ];
         let id = self.profiles.len() + 1;
         let seed = self.random.hash_one(id) as usize;
         let name_count = ADJECTIVES.len() * SUBJECTS.len();

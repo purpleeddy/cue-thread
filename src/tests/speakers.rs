@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 
 #[test]
 fn optional_speech_gate_does_not_run_without_a_profile_or_change_learning() {
@@ -105,6 +106,75 @@ fn a_returning_speaker_keeps_their_profile() {
             returning.color
         )
     );
+}
+
+#[test]
+fn nicknames_name_the_avatar_beside_them_and_never_repeat() {
+    let mut voices = Voices::default();
+    let profiles = (0..MAX_PROFILES)
+        .map(|_| {
+            let profile = voices.new_profile();
+            let embedding = vec![voices.profiles.len() as f32];
+            voices.profiles.push((profile.clone(), embedding));
+            profile
+        })
+        .collect::<Vec<_>>();
+    let names = profiles
+        .iter()
+        .map(|profile| profile.name.as_str())
+        .collect::<HashSet<_>>();
+    assert_eq!(names.len(), MAX_PROFILES);
+    for profile in &profiles {
+        let (adjective, subject) = profile.name.split_once(' ').unwrap();
+        assert!(ADJECTIVES.contains(&adjective), "{}", profile.name);
+        assert_eq!(subject, SUBJECTS[usize::from(profile.avatar)]);
+    }
+    let avatars = profiles[..SUBJECTS.len()]
+        .iter()
+        .map(|profile| profile.avatar);
+    assert_eq!(avatars.collect::<HashSet<_>>().len(), SUBJECTS.len());
+}
+
+#[test]
+fn earlier_nicknames_read_in_todays_words_for_the_same_slot_and_avatar() {
+    let profile = |name: String, avatar: usize| Profile {
+        id: "1".into(),
+        name,
+        avatar: avatar as u8,
+        color: 0,
+    };
+    let mut today = HashSet::new();
+    for (slot, earlier) in EARLIER_ADJECTIVES.iter().enumerate() {
+        for (avatar, subject) in EARLIER_SUBJECTS.iter().enumerate() {
+            let mut shown = profile(format!("{earlier} {subject}"), avatar);
+            shown.refresh_generated_name();
+            assert_eq!(
+                shown.name,
+                format!("{} {}", ADJECTIVES[slot], SUBJECTS[avatar])
+            );
+            today.insert(shown.name.clone());
+            // A name made today is left as it is.
+            shown.refresh_generated_name();
+            assert_eq!(
+                shown.name,
+                format!("{} {}", ADJECTIVES[slot], SUBJECTS[avatar])
+            );
+        }
+    }
+    assert_eq!(today.len(), ADJECTIVES.len() * SUBJECTS.len());
+    // Names that do not match the earlier words for that avatar stay.
+    for (name, avatar) in [
+        ("은빛 고양이", 7),
+        ("은빛 물고기", 12),
+        ("은빛  물고기", 7),
+        ("물고기", 7),
+        ("김 팀장 물고기", 7),
+        ("아주 은빛 물고기", 7),
+    ] {
+        let mut shown = profile(name.into(), avatar);
+        shown.refresh_generated_name();
+        assert_eq!(shown.name, name);
+    }
 }
 
 #[test]

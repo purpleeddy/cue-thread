@@ -519,6 +519,9 @@ fn read_index(root: &Path) -> Result<Vec<(SessionMeta, PathBuf)>, String> {
                                 (sources, speakers, count);
                         }
                     }
+                    meta.speakers
+                        .iter_mut()
+                        .for_each(Profile::refresh_generated_name);
                     records.push((meta, folder));
                 }
             }
@@ -552,12 +555,18 @@ fn read_record(meta: SessionMeta, folder: &Path) -> io::Result<Opened> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let reader = BufReader::new(File::open(path)?);
-    let captions = reader
+    let mut captions = reader
         .lines()
         .map(|line| Ok(serde_json::from_str(&line?)?))
         .collect::<io::Result<Vec<ArchivedCaption>>>()?;
     if captions.len() != meta.caption_count {
         return Err(io::ErrorKind::InvalidData.into());
+    }
+    for speaker in captions
+        .iter_mut()
+        .filter_map(|caption| caption.speaker.as_mut())
+    {
+        speaker.refresh_generated_name();
     }
     let page_end = captions.len();
     Ok(Opened {

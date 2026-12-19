@@ -134,6 +134,62 @@ fn library_rows_know_the_inputs_heard_and_the_speakers_heard_most() {
 }
 
 #[test]
+fn earlier_nicknames_open_in_todays_words_and_their_files_stay_as_written() {
+    use crate::speakers::Profile;
+
+    let draft = Draft::start();
+    let parent = TestDirectory(std::env::temp_dir().join(format!("cue-names-{}", draft.id)));
+    let speaker = |id: &str, name: &str, avatar| Profile {
+        id: id.into(),
+        name: name.into(),
+        avatar,
+        color: 0,
+    };
+    let captions = [
+        speaker("1", "은빛 물고기", 7),
+        speaker("2", "은빛 고양이", 7),
+        speaker("3", "화창한 선인장", 7),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, voice)| ArchivedCaption {
+        speaker: Some(voice),
+        ..saved_caption(index as i64)
+    })
+    .collect();
+    let save = Save {
+        id: draft.id.clone(),
+        title: String::new(),
+        created_at_ms: draft.created_at_ms,
+        elapsed_ms: 3_000,
+        include_audio: false,
+        captions,
+    };
+    let (meta, path) = save_record(&parent.0, save).unwrap();
+    let files = [META, CAPTIONS].map(|name| fs::read(path.join(name)).unwrap());
+    // Only a name made from the earlier words for that avatar changes.
+    let expected = ["화창한 선인장", "은빛 고양이", "화창한 선인장"];
+    let opened = read_record(meta, &path).unwrap();
+    let names = opened
+        .captions()
+        .iter()
+        .map(|caption| caption.speaker.as_ref().unwrap().name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, expected);
+    let listed = read_index(&parent.0).unwrap().remove(0).0;
+    let names = listed
+        .speakers
+        .iter()
+        .map(|face| face.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, expected);
+    assert_eq!(
+        files,
+        [META, CAPTIONS].map(|name| fs::read(path.join(name)).unwrap())
+    );
+}
+
+#[test]
 fn saved_history_and_markdown_pair_korean_only_with_the_corrected_english() {
     use std::time::{Duration, Instant};
 
