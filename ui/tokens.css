@@ -47,27 +47,29 @@
   --rail: 44px;
   --caption-gap: 20px;
 
-  /* Paper and ink. Each light-dark() pair keeps the same role when the OS
-     theme changes. */
-  --surface-canvas: light-dark(#f6f3ec, #161412);
-  --surface-panel: light-dark(#fffdf8, #201d1a);
-  --surface-track: light-dark(#ede8dd, #0f0e0c);
-  --surface-inset: light-dark(var(--surface-canvas), var(--surface-track));
-  --surface-hover: light-dark(#efeadf, #2a2622);
-  --surface-pressed: light-dark(#e4ded0, #35302a);
-  --text-primary: light-dark(#1c1915, #f3efe7);
-  --text-secondary: light-dark(#48423a, #c9c2b5);
-  --text-tertiary: light-dark(#675f54, #a69e90);
-  --text-time: light-dark(#6e665a, #9a9285);
-  --border-subtle: light-dark(#e1dacb, #37322c);
-  --border-strong: light-dark(#8b8375, #7b7366);
+  /* Neutral paper and ink. Surfaces carry no hue, so only the mark, speakers
+     and status use color. Each light-dark() pair keeps the same role when the
+     OS theme changes. */
+  --surface-canvas: light-dark(#f9f9f9, #0c0c0c);
+  --surface-panel: light-dark(#ffffff, #161616);
+  --surface-track: light-dark(#ededed, #232323);
+  --surface-inset: light-dark(#f9f9f9, #111111);
+  --surface-hover: light-dark(#efefef, #1e1e1e);
+  --surface-pressed: light-dark(#e4e4e4, #292929);
+  --text-primary: light-dark(#171717, #ebebeb);
+  --text-secondary: light-dark(#444444, #bababa);
+  --text-tertiary: light-dark(#616161, #929292);
+  --text-time: light-dark(#686868, #898989);
+  --border-subtle: light-dark(#e3e3e3, #272727);
+  --border-strong: light-dark(#808080, #6c6c6c);
 
-  /* One deep accent carries selection, progress and the live state. */
-  --accent: light-dark(#4338a8, #b7b2ff);
-  --accent-soft: light-dark(#e9e5f5, #2a2748);
-  --accent-hover: light-dark(#322a86, #d6d3ff);
+  /* One accent on the mark's indigo carries selection, progress and the live
+     state. */
+  --accent: light-dark(#4539c2, #a5a0f7);
+  --accent-soft: light-dark(#eeeffd, #1f1e3f);
+  --accent-hover: light-dark(#332699, #c9c6fd);
   --accent-border: color-mix(in srgb, var(--accent) 36%, var(--border-subtle));
-  --on-accent: light-dark(#fffdf8, #161412);
+  --on-accent: light-dark(#ffffff, #0c0c0c);
   --brand: var(--accent);
   --brand-soft: var(--accent-soft);
   --focus-ring: var(--accent);
@@ -79,42 +81,44 @@
   --signal: linear-gradient(90deg, var(--accent), var(--accent));
 
   /* Primary actions are ink on paper and invert with the theme. */
-  --action-fill: light-dark(#1c1915, #f3efe7);
-  --action-hover: light-dark(#35302a, #ddd7ca);
-  --action-text: light-dark(#fffdf8, #161412);
-  --switch-track: light-dark(#8b8375, #7b7366);
-  --switch-thumb: light-dark(#fffdf8, #161412);
-  --slider-thumb: light-dark(#fffdf8, #f3efe7);
+  --action-fill: light-dark(#171717, #ebebeb);
+  --action-hover: light-dark(#303030, #d2d2d2);
+  --action-text: light-dark(#ffffff, #0c0c0c);
+  --switch-track: light-dark(#808080, #6c6c6c);
+  --switch-thumb: light-dark(#ffffff, #0c0c0c);
+  --slider-thumb: light-dark(#ffffff, #ebebeb);
 
   /* Live is a sound signal. Success is a completed check, never a meter. */
   --status-live: var(--accent);
   --status-live-soft: var(--accent-soft);
-  --status-success: light-dark(#1f6a52, #8fd4bc);
-  --status-success-soft: light-dark(#e2f0e8, #18332b);
-  --status-warning: light-dark(#84520a, #f0c27a);
-  --status-warning-soft: light-dark(#f8ecd2, #3a2c17);
-  --status-error: light-dark(#a32d45, #ffaebb);
-  --status-error-soft: light-dark(#fbe6e8, #42212a);
+  --status-success: light-dark(#136b4b, #76d3ae);
+  --status-success-soft: light-dark(#e8f6ee, #0e2b21);
+  --status-warning: light-dark(#875306, #ebc076);
+  --status-warning-soft: light-dark(#faf1dd, #32250f);
+  --status-error: light-dark(#ab243e, #fd9da6);
+  --status-error-soft: light-dark(#fceced, #421d27);
   --status-stop: var(--status-error-soft);
-  --status-stop-hover: light-dark(#f7d6da, #582b37);
+  --status-stop-hover: light-dark(#fde0e2, #582734);
   --status-stop-text: var(--status-error);
   --status-stop-border: color-mix(in srgb, var(--status-stop-text) 42%, var(--status-stop));
 
   /* Keep speaker identities stable across themes and independent of state. */
-  --speaker-0: light-dark(#245ca6, #95bfff);
-  --speaker-1: light-dark(#754e13, #efc583);
-  --speaker-2: light-dark(#7536a6, #d4a6ff);
-  --speaker-3: light-dark(#176450, #92d9bd);
-  --speaker-4: light-dark(#a13165, #f4a8cc);
-  --speaker-5: light-dark(#4d51a4, #b4b9ff);
-  --speaker-6: light-dark(#60651a, #c7d98b);
-  --speaker-7: light-dark(#136076, #87d4ed);
+  --speaker-0: light-dark(#0661a8, #81b8f4);
+  --speaker-1: light-dark(#865512, #d8ac68);
+  --speaker-2: light-dark(#8443a6, #cfa1f1);
+  --speaker-3: light-dark(#1d6c4a, #69c5a0);
+  --speaker-4: light-dark(#a6365f, #f09cb5);
+  --speaker-5: light-dark(#5757a7, #abadf4);
+  --speaker-6: light-dark(#5d641c, #acbb6c);
+  --speaker-7: light-dark(#0f6978, #68c1d5);
 
-  --shadow-overlay: 0 18px 56px light-dark(#3b2f1b2e, #000000a6), 0 2px 8px light-dark(#3b2f1b14, #00000050);
-  --shadow-float: 0 4px 16px light-dark(#3b2f1b1a, #00000059);
-  --shadow-control: 0 1px 2px light-dark(#3b2f1b14, #00000040);
-  --shadow-thumb: 0 1px 3px light-dark(#3b2f1b33, #00000055);
-  --backdrop: light-dark(#2a241a4d, #00000094);
+  /* A shadow cannot lift a layer off the near-black page, so in dark a
+     hairline ring separates menus and dialogs. */
+  --shadow-overlay: 0 0 0 1px light-dark(transparent, #ffffff14), 0 18px 56px light-dark(#00000026, #000000b3), 0 2px 8px light-dark(#0000000f, #00000066);
+  --shadow-float: 0 0 0 1px light-dark(transparent, #ffffff0f), 0 4px 16px light-dark(#00000017, #00000080);
+  --shadow-control: 0 1px 2px light-dark(#0000000f, #00000066);
+  --shadow-thumb: 0 1px 3px light-dark(#00000030, #00000080);
+  --backdrop: light-dark(#14141438, #000000a3);
 
   /* Decorative threads on the translation start screen. */
   --wave-sky: light-dark(#006fcc, #00caff);
@@ -140,56 +144,6 @@
 :root[data-theme="light"] { color-scheme: light; --wave-glow: .3; }
 @media (prefers-color-scheme: light) {
   :root[data-theme="system"] { --wave-glow: .3; }
-}
-
-/* Black is a neutral dark: a true black page, panels lifted one step and
-   separated by hairlines. It replaces only the dark half of the pairs above. */
-:root[data-theme="black"] {
-  color-scheme: dark;
-  --surface-canvas: #000000;
-  --surface-panel: #0e0e10;
-  --surface-track: #1b1b1f;
-  --surface-inset: #060607;
-  --surface-hover: #18181b;
-  --surface-pressed: #242428;
-  --text-primary: #f2f2f3;
-  --text-secondary: #c3c3c8;
-  --text-tertiary: #9c9ca4;
-  --text-time: #8d8d96;
-  --border-subtle: #252528;
-  --border-strong: #6e6e77;
-
-  --accent: #ada8ff;
-  --accent-soft: #1b1940;
-  --accent-hover: #d2cfff;
-  --on-accent: #050506;
-
-  --action-fill: #f2f2f3;
-  --action-hover: #d8d8dd;
-  --action-text: #050506;
-  --switch-track: #6e6e77;
-  --switch-thumb: #050506;
-  --slider-thumb: #f2f2f3;
-
-  --status-success: #7fd9b9;
-  --status-success-soft: #0c2a21;
-  --status-warning: #f3c170;
-  --status-warning-soft: #2e2210;
-  --status-error: #ffa3b3;
-  --status-error-soft: #3a1822;
-  --status-stop-hover: #4e1f2d;
-
-  --speaker-0: #8fbcff;
-  --speaker-1: #f0c57e;
-  --speaker-2: #d2a3ff;
-  --speaker-3: #8adcbb;
-
-  /* A shadow cannot lift a layer off black, so a hairline ring separates it. */
-  --shadow-overlay: 0 0 0 1px #ffffff17, 0 12px 32px #00000099;
-  --shadow-float: 0 0 0 1px #ffffff0f, 0 6px 20px #00000099;
-  --shadow-control: 0 1px 2px #00000099;
-  --shadow-thumb: 0 1px 3px #000000a6;
-  --backdrop: #000000b0;
 }
 
 /* The minimum window keeps whole captions on screen with a tighter measure. */

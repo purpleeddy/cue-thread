@@ -12,7 +12,7 @@ pub(crate) enum Action {
 }
 
 pub(crate) fn theme(value: &str) -> Option<&str> {
-    matches!(value, "black" | "dark" | "light" | "system").then_some(value)
+    matches!(value, "dark" | "light" | "system").then_some(value)
 }
 
 fn model_id(id: &str) -> bool {
@@ -197,7 +197,12 @@ pub(crate) fn parse(raw: &str) -> Option<Action> {
 }
 
 pub(crate) fn interface(html: &str, preference: &str, windows: bool) -> String {
-    let theme = theme(preference).unwrap_or("system");
+    // The black theme merged into dark, so a saved black choice opens as dark.
+    let theme = if preference == "black" {
+        "dark"
+    } else {
+        theme(preference).unwrap_or("system")
+    };
     let (platform, port) = if windows {
         ("windows", "window.chrome.webview")
     } else {

@@ -152,7 +152,7 @@ final class ControlsTest: NSObject, WKNavigationDelegate {
         // resize the view and leave WebKit with a different scrolling tree.
         if platform == "macos", arguments.contains("--wheel") { try await checkNativeEvents() }
         for (width, height, theme) in [
-          (520, 560, "light"), (720, 840, "light"), (960, 720, "dark"), (720, 840, "black"),
+          (520, 560, "light"), (720, 840, "light"), (960, 720, "dark"), (720, 840, "dark"),
         ] {
           view.setFrameSize(NSSize(width: width, height: height))
           for screen in [
@@ -186,7 +186,7 @@ final class ControlsTest: NSObject, WKNavigationDelegate {
               let bitmap = NSBitmapImageRep(data: image.tiffRepresentation!)!
               try bitmap.representation(using: .png, properties: [:])!.write(
                 to: destination.appendingPathComponent(
-                  "\(platform)-\(width)-\(theme == "black" ? "black-" : "")\(screen).png"))
+                  "\(platform)-\(width)-\(theme)-\(screen).png"))
             }
           }
         }

@@ -318,7 +318,7 @@ final class FlowTest: NSObject, WKNavigationDelegate {
       (520, 560), (680, 650), (719, 680), (720, 840), (740, 680), (840, 740), (860, 740),
       (1180, 900),
     ]
-    let themes = ["dark", "light", "black"]
+    let themes = ["dark", "light"]
     var failures = 0
     for (width, height) in sizes {
       view.setFrameSize(NSSize(width: width, height: height))

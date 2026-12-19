@@ -233,23 +233,23 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
 
   private var theme: String {
     let value = UserDefaults.standard.string(forKey: "CueThread.theme") ?? "system"
-    return ["light", "dark", "black"].contains(value) ? value : "system"
+    // The black theme merged into dark, so a saved black choice opens as dark.
+    if value == "black" { return "dark" }
+    return ["light", "dark"].contains(value) ? value : "system"
   }
 
   private func applyTheme(_ value: String) {
     switch value {
     case "system": window?.appearance = nil
     case "light": window?.appearance = NSAppearance(named: .aqua)
-    // Black is a dark interface, so native chrome uses the dark appearance.
     default: window?.appearance = NSAppearance(named: .darkAqua)
     }
     // Match --surface-canvas in ui/tokens.css so a resize never shows another color.
     // A chosen theme gets a fixed color; only the system theme follows the appearance.
-    let light = NSColor(srgbRed: 0xf6 / 255.0, green: 0xf3 / 255.0, blue: 0xec / 255.0, alpha: 1)
-    let dark = NSColor(srgbRed: 0x16 / 255.0, green: 0x14 / 255.0, blue: 0x12 / 255.0, alpha: 1)
+    let light = NSColor(srgbRed: 0xf9 / 255.0, green: 0xf9 / 255.0, blue: 0xf9 / 255.0, alpha: 1)
+    let dark = NSColor(srgbRed: 0x0c / 255.0, green: 0x0c / 255.0, blue: 0x0c / 255.0, alpha: 1)
     let canvas: NSColor
     switch value {
-    case "black": canvas = .black
     case "dark": canvas = dark
     case "light": canvas = light
     default:
@@ -414,8 +414,7 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
       else { return }
       request["parent"] = url.path
     case "set_theme":
-      guard let value = payload["theme"] as? String,
-        ["black", "dark", "light", "system"].contains(value)
+      guard let value = payload["theme"] as? String, ["dark", "light", "system"].contains(value)
       else { return }
       UserDefaults.standard.set(value, forKey: "CueThread.theme")
       applyTheme(value)
