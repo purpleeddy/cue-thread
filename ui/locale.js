@@ -240,6 +240,8 @@ const englishUI = {
   "다운로드 중": "Downloading",
   "파일 확인 중": "Checking files",
   "성능 확인 중": "Testing performance",
+  "모델 변경 중": "Switching models",
+  "모델 변경 실패": "Model switch failed",
   "일시 정지됨": "Paused",
   "준비 완료": "Ready",
   "실행 확인 중": "Testing",

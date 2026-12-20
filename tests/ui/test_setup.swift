@@ -1727,6 +1727,39 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       model.job.action='install'; refresh('live');
       el('install-models').disabled && picker('.setup-cancel').disabled
       """)
+    check(
+      """
+      model.installing=false;model.job={};model.hy=model.qwen=true;model.active='balanced';
+      fullCatalog(['qwen06','turbo','hy18q8']);
+      if (!el('models-dialog').open) el('models-button').click();
+      el('model-custom').click();change('model-asr','turbo');
+      const panelHeight=el('models-dialog').offsetHeight;
+      el('install-models').click();
+      model.installing=true;model.job={id:turbo,stage:'verifying',action:'verify'};refresh();
+      const steady=label=>el('models-dialog').open && el('models-dialog').offsetHeight===panelHeight &&
+        el('model-asr').value==='turbo' && el('model-asr').disabled && el('install-models').disabled &&
+        el('install-models').innerText===label && !el('model-customize').hidden;
+      last('activate_profile',turbo) && steady('모델 변경 중')
+      """)
+    check(
+      """
+      model.job={id:turbo,stage:'testing',action:'activate'};refresh();
+      steady('성능 확인 중')
+      """)
+    check(
+      """
+      model.installing=false;model.active=turbo;
+      model.job={id:turbo,stage:'ready',action:'activate'};refresh();
+      !el('models-dialog').open && !el('models-button').disabled && !el('model-asr').disabled
+      """)
+    check(
+      """
+      el('models-button').click();el('model-custom').click();change('model-asr','qwen06');
+      el('install-models').click();
+      model.job={id:'balanced',stage:'error',action:'activate',message:'모델 파일 오류'};refresh();
+      el('models-dialog').open && el('setup-models').innerText.includes('모델 파일 오류') &&
+        !el('install-models').disabled && model.active===turbo
+      """)
     print("Model setup checks passed")
     exit(0)
   }

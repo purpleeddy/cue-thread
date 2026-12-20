@@ -91,17 +91,26 @@ fn measurement_key(catalog: &Value, id: &str, sample: &[u8], revision: u32) -> O
     Some(format!("{:016x}", hash.finish()))
 }
 
+fn complete_sample(stats: &Value) -> bool {
+    stats["slow"].is_boolean()
+        && stats["final_ms"].is_u64()
+        && stats["asr_ratio"].as_f64().is_some_and(|r| r > 0.)
+        && (stats["slow"] == true || stats["first_ms"].is_u64())
+}
+
+// Only use after hardware binding, pin/revision validation and file verification.
+// A manual retest and a new installation always run the full sample.
+fn reusable_sample(action: &str, stats: &Value) -> bool {
+    action == "activate" && stats["failed"] != true && complete_sample(stats)
+}
+
 fn retain_current_measurements(state: &mut Value, catalog: &Value) {
     let Some(records) = state["measurements"].as_object_mut() else {
         state["measurements"] = json!({});
         return;
     };
     records.retain(|id, stats| {
-        let complete = stats["slow"].is_boolean()
-            && stats["final_ms"].is_u64()
-            && stats["asr_ratio"].as_f64().is_some_and(|r| r > 0.)
-            && (stats["slow"] == true || stats["first_ms"].is_u64());
-        (complete || stats["failed"] == true)
+        (complete_sample(stats) || stats["failed"] == true)
             && measurement_key(catalog, id, SAMPLE, BENCHMARK_REVISION)
                 .is_some_and(|key| stats["key"] == key)
     });
@@ -315,10 +324,18 @@ impl Task<'_> {
                 job["message"] = json!("화자 구분 준비를 마쳤습니다.");
             }
             "install" | "activate" | "benchmark" => {
-                self.progress(json!({"stage":"testing","message":"내장 음성으로 실제 번역 속도를 확인하고 있습니다."}));
+                let cached = reusable_sample(action, &state["measurements"][self.id]);
                 let paths = &scan["paths"][self.id];
                 let result = Models::for_candidate(root, paths).and_then(|mut models| {
                     models.set_cancellation(self.signal.clone(), 0);
+                    if cached {
+                        // Probe the selected runtime before replacing a working pair.
+                        if let Some(issue) = runtime_issue(models.capabilities()) {
+                            return Err(issue.into());
+                        }
+                        return Ok(state["measurements"][self.id].clone());
+                    }
+                    self.progress(json!({"stage":"testing","action":action,"message":"내장 음성으로 실제 번역 속도를 확인하고 있습니다."}));
                     benchmark(&mut models)
                 });
                 let stats = checked_sample(
@@ -328,6 +345,10 @@ impl Task<'_> {
                     result,
                     self.signal.load(Ordering::Acquire) != 0,
                 )?;
+                if action == "activate" {
+                    job["action"] = json!(action);
+                    job["reused_measurement"] = json!(cached);
+                }
                 let limited = stats["limited"] == true;
                 let before = active_id(&scan, state).to_owned();
                 let was_previous = state["previous"]["id"] == self.id;
@@ -366,6 +387,10 @@ impl Task<'_> {
                         job["message"].as_str().unwrap_or_default(),
                         first
                     ));
+                }
+                if cached {
+                    // Do not claim a fresh benchmark or publish stale timings as a new result.
+                    job["message"] = json!("");
                 }
                 job["measurement"] = stats;
             }
@@ -642,6 +667,25 @@ mod tests {
             assert!(message.contains(label) && message.contains("기기 다시 분석"));
             assert!(!message.contains("권한"));
         }
+    }
+
+    #[test]
+    fn only_verified_switches_reuse_complete_successful_measurements() {
+        let measured = json!({"slow":false,"first_ms":800,"final_ms":220,"asr_ratio":0.4});
+        assert!(reusable_sample("activate", &measured));
+        for action in ["benchmark", "install", "verify", "download", "scan"] {
+            assert!(!reusable_sample(action, &measured));
+        }
+        for invalid in [
+            Value::Null,
+            json!({"failed":true}),
+            json!({"slow":false,"asr_ratio":0.4,"final_ms":220}),
+        ] {
+            assert!(!reusable_sample("activate", &invalid));
+        }
+        let mut failed = measured;
+        failed["failed"] = true.into();
+        assert!(!reusable_sample("activate", &failed));
     }
 
     #[test]

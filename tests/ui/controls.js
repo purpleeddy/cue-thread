@@ -594,6 +594,15 @@
     entry('accurate').click();
     if (menu.open || !(await expect('activate_profile','accurate'))) return 'installed recognition pair did not activate';
 
+    for (const [stage,label] of [['verifying','모델 변경 중'],['testing','성능 확인 중']]) {
+      display({...expanded,installing:true,job:{id:'accurate',stage,action:'activate'}});
+      click('models-button');
+      if (menu.open || el('models-dialog').open || el('models-label').textContent!==label ||
+          !el('models-button').disabled) return 'quick pick opened the installer during '+stage;
+    }
+    display({...expanded,active:'accurate',job:{id:'accurate',stage:'ready',action:'activate'}});
+    if (el('models-dialog').open || el('models-button').disabled) return 'quick pick left the installer open';
+
     // A translation quick pick changes the preferred partner for the new ASR.
     const alternative = {...recognizers[0],id:'efficient',translation:profiles[0].translation,hy:profiles[0].hy};
     display({...expanded,profiles:[...expanded.profiles,alternative]},'idle',choices[0]);

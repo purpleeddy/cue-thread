@@ -566,6 +566,33 @@
   const profileById = (id) => id === 'speaker' ? state.models.speaker_profile : state.models.profiles?.find(p => p.id === id);
   const jobBusy = () => state.models.installing || ['moving', 'downloading', 'verifying', 'testing', 'paused'].includes(state.models.job?.stage);
   let pendingModel = false;
+  // Only a user-requested switch may dismiss the dialog that initiated it.
+  // Keep the original button and layout through verification and first use.
+  let switching = null;
+  function beginSwitch(id, command) {
+    const dialog = dom.models.open;
+    const button = !dialog ? null : modelMode === 'installed'
+      ? dom.models.querySelector('#model-library [data-command="activate_profile"]')
+      : modelSetup.primary;
+    switching = { id, command, dialog, button };
+  }
+  function switchingLabel() {
+    return state.models.job?.stage === 'testing' ? uiText('성능 확인 중') : uiText('모델 변경 중');
+  }
+  function finishSwitch(m) {
+    if (!switching) return;
+    const { id, command, dialog } = switching;
+    const job = m.job || {};
+    if (jobBusy() && job.id === id && job.stage !== 'paused') return;
+    switching = null;
+    const applied = m.current === id && m.active === id && !jobBusy() &&
+      (command === 'select_translation' || (job.stage === 'ready' && job.id === id &&
+        job.action !== 'download' && job.action !== 'benchmark'));
+    if (applied && dialog && dom.models.open && !$('remove-dialog').open) {
+      dom.models.close();
+      dom.modelsButton.focus({ preventScroll: true });
+    }
+  }
   let awaitingModels = false;
   let comparisonKey = '';
 
@@ -589,7 +616,10 @@
     if (restoresDefault(type, id)) {
       // This pair is already verified. Restore it through the same path as a quick pick.
       if (post('select_translation', { id: state.translations.default_local, confirmed: warningId === id })) {
+        beginSwitch(id, 'select_translation');
         warningId = pairNote = '';
+        pendingModel = true;
+        renderModels();
       }
       return;
     }
@@ -599,16 +629,17 @@
       payload.token = token;
     }
     if (post(type, payload)) {
+      if (id !== 'speaker' && ['activate_profile', 'install_models'].includes(type)) beginSwitch(id, type);
       // The optional speaker model is independent of the pair being compared.
       if (id === 'speaker') {
         browsing ||= selectionId(state.models) || '';
       } else {
-        if (clear || modelMode === 'presets') browsing = '';
+        if (clear || (modelMode === 'presets' && !switching)) browsing = '';
         else if (id) browsing = id;
         pairNote = '';
       }
       warningId = '';
-      if (dom.models.open) dom.models.scrollTop = 0;
+      if (dom.models.open && !switching) dom.models.scrollTop = 0;
       pendingModel = true;
       renderModels();
     }
@@ -1452,11 +1483,17 @@
   function modelStatus() {
     const m = state.models, job = m.job || {};
     const percent = job.total > 0 ? Math.min(100, Math.floor(100 * finiteMs(job.received) / job.total)) : 0;
+    if (switching && switching.command !== 'install_models') {
+      const label = switchingLabel();
+      return { kind: 'busy', percent, label, title: label, switching: true };
+    }
     if (m.scanning) return { kind: 'busy', percent, label: uiText('확인 중'), title: uiText('기기와 모델 확인 중') };
     if (job.stage === 'downloading' && job.total > 0)
       return { kind: 'progress', percent, label: percent + '%', title: uiText('모델 다운로드 ') + percent + '%' };
     if (job.stage === 'paused') return { kind: 'paused', percent, label: uiText('이어받기'), title: uiText('다운로드 일시 정지') };
     if (jobBusy()) return { kind: 'busy', percent, label: job.stage === 'downloading' ? uiText('받는 중') : uiText('확인 중'), title: stageLabel(job) || uiText('모델 준비 중') };
+    if (job.stage === 'error' && !dismissedError && job.action === 'activate')
+      return { kind: 'error', percent, label: uiText('모델 변경 실패'), title: job.message || uiText('모델 변경 실패') };
     if (job.stage === 'error' && !dismissedError) return { kind: 'error', percent, label: uiText('확인 필요'), title: uiText('모델 작업 실패') };
     if (modelsMissing() && !m.active && m.profiles?.some(p => p.installed))
       return { kind: 'select', percent, label: uiText('모델 선택'), title: uiText('설치한 모델 선택') };
@@ -1473,6 +1510,27 @@
     const button = dom.modelsButton;
     button.style.setProperty('--progress', status.percent + '%');
     translationPicker.render(status);
+    button.disabled = !!status.switching;
+    button.setAttribute('aria-busy', String(!!status.switching));
+    if (status.switching && switching.dialog && dom.models.open && switching.button) {
+      for (const control of dom.models.querySelectorAll('.models-section :is(button,select):enabled')) {
+        control.dataset.switchLock = '';
+        control.disabled = true;
+      }
+      const label = switchingLabel();
+      setText(switching.button, label);
+      switching.button.setAttribute('aria-busy', 'true');
+      switching.button.setAttribute('aria-label', label);
+      return;
+    }
+    for (const control of dom.models.querySelectorAll('[data-switch-lock]')) {
+      delete control.dataset.switchLock;
+      control.disabled = false;
+      if (control.hasAttribute('aria-busy')) {
+        control.removeAttribute('aria-busy');
+        control.removeAttribute('aria-label');
+      }
+    }
     setText($('models-heading'), modelsMissing() && !jobBusy() && modelMode !== 'installed'
       ? uiText('자막 구성 선택') : uiText('모델 설치 및 관리'));
     renderSetup(modelSetup);
@@ -2263,9 +2321,10 @@
     dom.record.dataset.phase = state.phase;
     const finishing = state.phase === 'finishing';
     const scanning = state.models.scanning && prepareModels;
-    const manage = !recording && (prepareModels || state.models.installing);
+    const changing = switching && switching.command !== 'install_models';
+    const manage = !recording && !changing && (prepareModels || state.models.installing);
     dom.record.classList.toggle('needs-model', manage);
-    dom.record.disabled = finishing || (!recording && scanning) || (!recording && !manage && noInputs());
+    dom.record.disabled = !!changing || finishing || (!recording && scanning) || (!recording && !manage && noInputs());
     const status = modelStatus();
     const modelLabel = status.kind === 'progress' ? uiText('받는 중 ') + status.label :
       status.kind === 'error' ? uiText('설치 확인') : status.label;
@@ -2301,7 +2360,7 @@
     const languageRoute = state.language?.target ? $('source-language').textContent : state.bilingual ? uiText('영어·한국어 → 한국어') : uiText('영어 → 한국어');
     const activity = recording ? renderActivity() : '';
     const listening = state.language?.target || state.bilingual ? uiText('음성을 듣고 있습니다.') : uiText('영어 음성을 듣고 있습니다.');
-    setText(dom.status, !recording && state.models.installing ? uiText('상단의 모델 버튼에서 진행 상황을 확인하세요.')
+    setText(dom.status, changing ? '' : !recording && state.models.installing ? uiText('상단의 모델 버튼에서 진행 상황을 확인하세요.')
       : noInputs() ? (recording ? uiText('입력을 켜면 이어집니다. 지금까지의 자막은 유지돼요.') : uiText('시스템 소리나 마이크를 켜서 입력을 선택하세요.'))
       : needsAttention ? languageRoute + uiText(' · 이 기기에서 음성 인식')
       : state.phase === 'live' && state.captions.length ? activity
@@ -2315,7 +2374,7 @@
       retry_translation: uiText('번역 다시 시도'),
     };
     setText(dom.recovery, recovery[action] || uiText('다시 확인'));
-    const measured = !recording && !state.translations?.automatic && state.models.job?.stage === 'ready'
+    const measured = !state.models.job?.reused_measurement && !recording && !state.translations?.automatic && state.models.job?.stage === 'ready'
       && state.models.job.id === state.models.current && state.models.job.measurement;
     const slower = measured && (measured.slow || measured.limited);
     const suggested = profileById(state.models.recommended);
@@ -2542,6 +2601,7 @@
     else if (resumedLatest) followLatest = true;
     else if (history.newer_count > 0) pauseFollow(false);
     pendingModel = false;
+    finishSwitch(state.models);
     nativeReady = true; elapsedAnchor = performance.now(); render();
     if (currentView() === 'translation' && !active()) {
       if (previousView === 'library') awaitingModels = true;
@@ -2700,6 +2760,7 @@
   $('suggest-model').addEventListener('click', () => openModelSettings(state.models.recommended));
   dom.models.addEventListener('close', () => {
     if (dom.models.open) return;
+    if (switching) switching.dialog = false;
     warningId = browsing = '';
     if (currentView() === 'translation' && modelsMissing() && !modalOpen()) dom.record.focus({ preventScroll: true });
   });
