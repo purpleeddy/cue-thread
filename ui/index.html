@@ -43,7 +43,7 @@
           <strong id="language-heading">음성 인식 언어</strong>
           <button type="button" data-target="ko" hidden>한국어</button>
           <button type="button" data-target="en" hidden>영어</button>
-          <button type="button" data-mode="en">영어 고정<small>영어 회의에 권장합니다.</small></button>
+          <button type="button" data-mode="en">영어만 인식<small>영어로만 진행하는 회의에 적합합니다.</small></button>
           <button type="button" data-mode="auto">영어·한국어 자동<small>한국어는 그대로 표시합니다.</small></button>
           <p id="route-notice" role="status"></p>
         </div>
@@ -89,22 +89,22 @@
         </div>
         <div id="recover-audio" class="audio-row" hidden>
           <span class="recover-mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><use href="#preset-wave"/></svg></span>
-          <span class="recover-copy"><strong>저장하지 못한 녹음이 있어요</strong><small>복구하면 번역 기록에 추가돼요.</small></span>
+          <span class="recover-copy"><strong>저장되지 않은 녹음이 있습니다</strong><small>복구한 녹음은 번역 기록에 추가됩니다.</small></span>
           <button id="discard-audio" type="button" class="session-trash-button">버리기</button>
           <button id="restore-audio" type="button" class="library-secondary">녹음 복구</button>
         </div>
         <section id="library-empty" class="library-empty" aria-labelledby="library-empty-title">
           <svg class="welcome-icon" viewBox="42 41 181 174" aria-hidden="true"><use href="#cue-mark"/></svg>
           <h2 id="library-empty-title">아직 번역 기록이 없습니다</h2>
-          <p>저장한 자막과 녹음이 여기에 표시됩니다.</p>
+          <p>저장한 자막과 녹음을 여기에서 볼 수 있습니다.</p>
           <button id="first-session" class="library-primary" type="button" data-command="N"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg> 새 번역</button>
         </section>
         <div id="library-browser" hidden>
           <div id="library-list"></div>
           <div id="library-no-results" class="library-no-results" hidden>
             <span class="no-results-mark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg></span>
-            <h3>일치하는 기록이 없어요</h3>
-            <p>검색어 <b id="library-query"></b> · 제목에서만 찾아요</p>
+            <h3>검색 결과가 없습니다</h3>
+            <p>검색어 <b id="library-query"></b> · 제목만 검색</p>
             <button id="clear-library-search" class="text-button" type="button">검색 지우기</button>
           </div>
         </div>
@@ -186,7 +186,7 @@
               </g>
             </svg>
             <h1 id="empty-title">실시간 번역</h1>
-            <p id="empty-instruction">영어 영상을 보거나 회의에 참여하고 계신가요?</p>
+            <p id="empty-instruction">번역할 영어 영상이나 회의 소리를 재생하세요.</p>
             <button id="suggest-model" class="text-button" type="button" hidden></button>
           </div>
         </section>
@@ -228,8 +228,8 @@
           <option value="all">연속 재생</option>
           <option value="captions">자막 구간만</option>
         </select>
-        <select id="audio-source" aria-label="재생할 입력">
-          <option value="3">모든 입력</option><option value="1">시스템 소리</option><option value="2">마이크</option>
+        <select id="audio-source" aria-label="재생할 소리">
+          <option value="3">전체 소리</option><option value="1">시스템 소리</option><option value="2">마이크</option>
         </select>
         <select id="audio-speed" aria-label="재생 속도">
           <option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
@@ -248,7 +248,7 @@
         </div>
         <div class="review-fields">
           <label class="review-label" for="session-title">기록 제목</label>
-          <input id="session-title" type="text" maxlength="120" placeholder="제목을 비우면 시작 시각으로 저장" autocomplete="off">
+          <input id="session-title" type="text" maxlength="120" placeholder="비워 두면 시작 시각을 제목으로 사용합니다." autocomplete="off">
           <button id="save-session" class="library-primary" type="submit" data-command="Enter">저장하고 홈으로</button>
         </div>
       </div>
@@ -427,7 +427,7 @@
         <details id="review-details">
           <summary>전송 정보</summary>
           <p id="external-account" class="menu-note"></p>
-          <p class="menu-note">음성, 이전 자막, 용어집은 보내지 않습니다.</p>
+          <p class="menu-note">음성, 이전 자막, 등록한 용어는 보내지 않습니다.</p>
           <p id="automatic-limit" class="menu-note" hidden></p>
         </details>
         <button type="button" id="confirm-translation" class="library-primary" aria-describedby="external-scope"></button>
@@ -436,8 +436,8 @@
   </dialog>
 
   <dialog id="discard-dialog" class="settings-dialog discard-dialog" aria-labelledby="discard-title" aria-describedby="discard-help">
-    <h2 id="discard-title">이 번역을 저장하지 않고 닫을까요?</h2>
-    <p id="discard-help">현재 자막은 번역 기록에 남지 않아요.</p>
+    <h2 id="discard-title">저장하지 않고 닫을까요?</h2>
+    <p id="discard-help">현재 자막은 번역 기록에 저장되지 않습니다.</p>
     <div class="discard-actions">
       <button id="keep-draft" class="library-secondary" type="button" autofocus>돌아가기</button>
       <button id="confirm-discard" class="discard-confirm" type="button">저장하지 않고 닫기</button>
@@ -482,7 +482,7 @@
           </section>
           <section id="speaker-model" data-role="speaker" data-model="speaker" aria-labelledby="speaker-label" hidden>
             <div class="speaker-heading">
-              <h4 class="component-role" id="speaker-label" title="목소리별로 자막을 구분하는 선택 모델입니다.">화자 구분</h4>
+              <h4 class="component-role" id="speaker-label" title="설치하면 발언자별로 자막을 구분합니다.">화자 구분</h4>
               <span class="component-state" id="speaker-installed" hidden>✓ 설치됨</span>
               <button class="text-button" id="install-speaker" type="button" aria-label="화자 구분 모델 추가 설치" aria-describedby="speaker-info speaker-size speaker-notice">추가 설치</button>
               <button id="remove-speaker" type="button" hidden></button>
@@ -493,7 +493,7 @@
             </div>
             <p id="speaker-notice" role="status"></p>
           </section>
-          <div id="installed-heading" class="installed-grid" aria-hidden="true"><span></span><span>인식 속도</span><span>최종 지연</span></div>
+          <div id="installed-heading" class="installed-grid" aria-hidden="true"><span></span><span>인식 속도</span><span>번역 지연</span></div>
           <div id="installed-profiles" role="group" aria-label="자막 구성별 성능 및 관리"></div>
         </section>
         <p id="installed-note"></p>
@@ -512,90 +512,101 @@
   </dialog>
   <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title" aria-describedby="settings-intro">
     <div class="dialog-heading"><h2 id="settings-title" tabindex="-1" autofocus><svg viewBox="42 41 181 174" aria-hidden="true"><use href="#cue-mark"/></svg>설정 <span class="app-version">CueThread 버전 <!--__CUE_VERSION__--></span></h2><button id="close-settings" class="icon-button" type="button" aria-label="설정 닫기"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
+    <h3 class="settings-group">일반</h3>
+    <div class="settings-rows">
+      <section id="locale-setting" class="setting-row settings-section" hidden>
+        <div><label for="app-locale">앱 표시 언어</label><p id="locale-error" role="status"></p></div>
+        <select id="app-locale">
+          <option value="system">시스템 설정 따르기</option>
+          <option value="ko" lang="ko">한국어</option>
+          <option value="en" lang="en">English</option>
+        </select>
+      </section>
+      <section class="setting-row settings-section">
+        <label for="theme">앱 테마</label>
+        <select id="theme">
+          <option value="system">시스템 설정 따르기</option>
+          <option value="light">라이트</option>
+          <option value="dark">다크</option>
+        </select>
+      </section>
+    </div>
     <h3 class="settings-group" id="translation-settings-heading">번역</h3>
-    <section id="original-setting" class="setting-row settings-section" hidden>
-      <label for="caption-display">번역 표시</label>
-      <select id="caption-display">
-        <option value="translation">번역문만</option>
-        <option value="both">번역문과 원문</option>
-      </select>
-    </section>
-    <details id="vocabulary">
-      <summary>영어 용어와 이름 <span class="section-caption" id="term-count"></span></summary>
-      <p>영어 용어는 최대 8개까지 저장합니다. 번역할 때 한국어 표기를 참고합니다.</p>
-      <fieldset id="term-fields" aria-label="전문용어 편집">
-        <div id="term-rows"></div>
-        <button class="text-button" id="add-term" type="button">＋ 용어 추가</button>
-        <div id="term-asr">
-          <label><input type="checkbox" id="use-asr-terms">영어 음성 인식에도 사용</label>
-          <p id="asr-terms-help">비슷한 소리를 등록한 용어로 잘못 인식할 수 있습니다.</p>
+    <div class="settings-rows">
+      <section id="original-setting" class="setting-row settings-section" hidden>
+        <label for="caption-display">번역 표시</label>
+        <select id="caption-display">
+          <option value="translation">번역문만</option>
+          <option value="both">번역문 + 원문</option>
+        </select>
+      </section>
+      <details id="vocabulary">
+        <summary>용어와 이름 <span class="section-caption" id="term-count"></span></summary>
+        <p>영어 용어나 이름을 최대 8개까지 등록할 수 있습니다. 한국어 표기를 입력하면 번역할 때 참고합니다.</p>
+        <fieldset id="term-fields" aria-label="용어와 이름 편집">
+          <div id="term-rows"></div>
+          <button class="text-button" id="add-term" type="button">＋ 용어 추가</button>
+          <div id="term-asr">
+            <label><input type="checkbox" id="use-asr-terms">영어 음성 인식에도 사용</label>
+            <p id="asr-terms-help">비슷한 소리를 등록한 용어로 잘못 인식할 수 있습니다.</p>
+          </div>
+          <div class="term-actions"><button type="button" class="text-button" id="undo-terms">되돌리기</button><button type="button" class="library-secondary" id="save-terms">저장</button></div>
+        </fieldset>
+        <p role="status" id="term-note"></p>
+      </details>
+    </div>
+    <h3 class="settings-group" id="recording-heading" hidden>녹음</h3>
+    <div class="settings-rows">
+      <section id="recording-setting" class="setting-row settings-section" hidden>
+        <div>
+          <label for="recording-default">번역 시작 시 자동 녹음</label>
+          <p id="recording-help">번역을 시작할 때 켜 둔 소리만 녹음합니다.</p>
         </div>
-        <div class="term-actions"><button type="button" class="text-button" id="undo-terms">되돌리기</button><button type="button" class="library-secondary" id="save-terms">저장</button></div>
-      </fieldset>
-      <p role="status" id="term-note"></p>
-    </details>
-    <section id="recording-setting" class="setting-row settings-section" hidden>
-      <div>
-        <label for="recording-default">번역 시작 시 자동 녹음</label>
-        <p id="recording-help">번역을 시작할 때 켜 둔 입력만 녹음합니다.</p>
-      </div>
-      <input id="recording-default" type="checkbox" role="switch" aria-describedby="recording-help">
-    </section>
-    <h3 class="settings-group">앱</h3>
-    <section id="locale-setting" class="setting-row settings-section" hidden>
-      <div><label for="app-locale">앱 표시 언어</label><p id="locale-error" role="status"></p></div>
-      <select id="app-locale">
-        <option value="system">시스템 설정 따르기</option>
-        <option value="ko" lang="ko">한국어</option>
-        <option value="en" lang="en">English</option>
-      </select>
-    </section>
-    <section class="setting-row settings-section">
-      <label for="theme">앱 테마</label>
-      <select id="theme">
-        <option value="system">시스템 설정 따르기</option>
-        <option value="light">라이트</option>
-        <option value="dark">다크</option>
-      </select>
-    </section>
-
-    <section class="setting-row settings-section" id="model-location">
-      <div>
-        <h3>모델 저장 위치</h3>
-        <p id="model-folder"></p>
-        <p id="folder-status" role="status"></p>
-      </div>
-      <div>
-        <button class="text-button" id="choose-model-folder" type="button">폴더 변경</button>
-        <button class="text-button" id="restore-model-folder" type="button" hidden>기본 위치 복원</button>
-      </div>
-    </section>
+        <input id="recording-default" type="checkbox" role="switch" aria-describedby="recording-help">
+      </section>
+    </div>
     <section class="settings-section permissions-section" aria-labelledby="permissions-title">
       <div class="section-heading"><h3 id="permissions-title">오디오 권한</h3><button id="refresh-status" class="text-button" type="button" data-testid="refresh-status">권한 다시 확인</button></div>
-      <div class="setting-row">
-        <div><h3>시스템 소리 <span class="access-state" id="system-access"></span></h3><p id="system-access-help">영상과 회의 소리를 번역합니다.</p></div>
-        <button id="open-permissions" class="text-button" type="button" data-testid="open-permissions"><span id="sound-settings-label">시스템 설정</span> <span aria-hidden="true">↗</span></button>
-      </div>
-      <div class="setting-row microphone-permission">
-        <div><h3>마이크 <span class="access-state" id="mic-access"></span></h3><p id="mic-access-help">마이크를 켜면 내 목소리도 번역합니다.</p></div>
-        <button id="open-microphone-permissions" class="text-button" type="button" data-testid="open-microphone-permissions"><span id="mic-settings-label">시스템 설정</span> <span aria-hidden="true">↗</span></button>
+      <div class="settings-rows">
+        <div class="setting-row">
+          <div><h3>시스템 소리 <span class="access-state" id="system-access"></span></h3><p id="system-access-help">영상과 회의 소리를 번역합니다.</p></div>
+          <button id="open-permissions" class="text-button" type="button" data-testid="open-permissions"><span id="sound-settings-label">시스템 설정</span> <span aria-hidden="true">↗</span></button>
+        </div>
+        <div class="setting-row microphone-permission">
+          <div><h3>마이크 <span class="access-state" id="mic-access"></span></h3><p id="mic-access-help">마이크를 켜면 내 목소리도 번역합니다.</p></div>
+          <button id="open-microphone-permissions" class="text-button" type="button" data-testid="open-microphone-permissions"><span id="mic-settings-label">시스템 설정</span> <span aria-hidden="true">↗</span></button>
+        </div>
       </div>
       <p id="settings-unavailable" role="status" hidden></p>
     </section>
-    <details id="recognition-language" hidden>
-      <summary>문제 해결</summary>
-      <section class="setting-row settings-section">
+    <h3 class="settings-group">고급</h3>
+    <div class="settings-rows">
+      <section class="setting-row settings-section" id="model-location">
         <div>
-          <label for="speech-language">말하는 언어</label>
-          <p id="language-help" role="status"></p>
+          <h3>모델 저장 위치</h3>
+          <p id="model-folder"></p>
+          <p id="folder-status" role="status"></p>
         </div>
-        <select id="speech-language" aria-describedby="language-help">
-          <option value="auto">자동</option>
-          <option value="en">영어</option>
-          <option value="ko" id="recognize-korean">한국어</option>
-        </select>
+        <div>
+          <button class="text-button" id="choose-model-folder" type="button">폴더 변경</button>
+          <button class="text-button" id="restore-model-folder" type="button" hidden>기본 위치 복원</button>
+        </div>
       </section>
-    </details>
+      <details id="recognition-language" hidden>
+        <summary>문제 해결</summary>
+        <section class="setting-row settings-section">
+          <div>
+            <label for="speech-language">말하는 언어</label>
+            <p id="language-help" role="status"></p>
+          </div>
+          <select id="speech-language" aria-describedby="language-help">
+            <option value="auto">자동</option>
+            <option value="en">영어</option>
+            <option value="ko" id="recognize-korean">한국어</option>
+          </select>
+        </section>
+      </details>
+    </div>
     <div class="dialog-footer">
       <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3.5" y="8" width="13" height="10" rx="2.5"/><path d="M6 8V5.8a4 4 0 0 1 8 0V8M10 12v2.5" stroke-linecap="round"/></svg>
       <span id="settings-intro">음성과 자막은 외부로 보내지 않습니다.</span>

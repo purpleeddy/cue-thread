@@ -57,12 +57,10 @@ function createShortcutControls({ $, dom, getState, post, setText, modalOpen, po
     ? value.label : label(value.key, short);
   const limited = value => (value.session || isModifier(value.key)) && value.scope === 'window' && !!value.reason;
   const instructions = () => mac
-    ? uiText('오른쪽 Option·Control·Command 또는 F1–F20을 누르세요. 기능 키에는 Shift도 쓸 수 있어요.')
-    : uiText('F12를 제외한 F1–F20을 누르세요. Shift와 함께 쓸 수 있어요.');
+    ? uiText('오른쪽 Option·Control·Command 또는 F1–F20을 누르세요. 기능 키는 Shift와 함께 사용할 수 있습니다.')
+    : uiText('F12를 제외한 F1–F20을 누르세요. Shift와 함께 사용할 수 있습니다.');
   const reset = $('reset-key');
-  reset.title = uiText('단축키 기본값으로 복원 (') + label(defaultKey) + ')';
-  reset.setAttribute('aria-label', reset.title);
-  if (!mac) setText($('mic-fast-hint'), uiText('마이크를 연결해 두고 누르는 동안만 음성을 인식합니다.'));
+
   let editing = false;
   let hold = null;
   let nativePress = null;
@@ -252,7 +250,7 @@ function createShortcutControls({ $, dom, getState, post, setText, modalOpen, po
     }
     showPress();
     alert.hidden = !value?.notice || dom.controls.hidden;
-    setText(alert, value?.notice || '');
+    setText(alert, uiText(value?.notice || ''));
     mic.dataset.mode = mode || '';
     mic.setAttribute('aria-label', armed ? uiText('누른 채 말하기') : uiText('마이크'));
     mic.setAttribute('aria-keyshortcuts', modifier + '+2');
@@ -264,13 +262,16 @@ function createShortcutControls({ $, dom, getState, post, setText, modalOpen, po
       const error = state.inputs.microphone.state === 'error';
       mic.title = error ? uiText('마이크 다시 연결')
         : mic.dataset.holdState === 'live' ? uiText('마이크 · ') + dom.microphoneState.textContent + scope
-        : name + uiText(' 또는 마이크 버튼을 누른 채 말하세요') + scope;
+        : uiPhrase('{key} 또는 마이크 버튼을 누른 채 말하세요', 'Hold {key} or the microphone button to speak', { key: name }) + scope;
       if (isFunction(value.key) && (name === value.key || platform === 'windows')) mic.setAttribute('aria-keyshortcuts', value.key);
       else mic.removeAttribute('aria-keyshortcuts');
       options.setAttribute('aria-keyshortcuts', modifier + '+2');
     }
     options.title = uiText('마이크 입력 방식 · 켜기/끄기 ') + commandText('2');
     if (!menu.open || !value) return;
+    reset.title = uiText('단축키 기본값으로 복원 (') + label(defaultKey) + ')';
+    reset.setAttribute('aria-label', reset.title);
+    if (!mac) setText($('mic-fast-hint'), uiText('마이크를 연결해 두고 누르는 동안만 음성을 인식합니다.'));
     for (const button of modes) button.setAttribute('aria-pressed', String(button.dataset.micMode === mode));
     setText($('mic-mode-help'), armed ? uiText('번역 중 단축키나 마이크 버튼을 길게 누르세요.')
       : mode === 'always' ? uiText('번역 중 마이크를 계속 사용합니다.') : '');
@@ -289,7 +290,7 @@ function createShortcutControls({ $, dom, getState, post, setText, modalOpen, po
         !value.session ? uiText('번역 시작 시 사용 범위 확인') :
         !value.label ? uiText('단축키 등록 확인 중') :
         value.scope === 'global' ? uiText('다른 앱에서도 사용 가능') : uiText('CueThread 창에서만 사용'));
-      setText($('shortcut-reason'), reason);
+      setText($('shortcut-reason'), uiText(reason));
       const retry = $('shortcut-retry');
       retry.hidden = !reason;
       setText(retry, monitoring ? uiText('권한 설정') : uiText('다시 확인'));

@@ -327,12 +327,38 @@ final class FlowTest: NSObject, WKNavigationDelegate {
         "#language-route,#language-menu,button[data-target=en],button[data-target=ko]"
       ),
       (
-        "translation-settings",
+        "english-history",
         """
           el('language-route').click();
-          cueReceive({phase:'idle',models:{hy:true,qwen:true},language:{
-            target:'ko',recognition:'en',locale:'ko',supported:true,show_original:true}});
+          cueReceive({phase:'idle',models:{hy:true,qwen:true},library:{show:true,sessions},
+            language:{target:'en',recognition:'auto',locale:'en',supported:true}});
+          const historyRows=[...document.querySelectorAll('.library-row')];
+          if (!historyRows[1].querySelector('small').textContent.includes('5 speakers · 98 captions') ||
+              !historyRows[2].querySelector('small').textContent.includes('1 speaker · 196 captions') ||
+              !historyRows.at(-1).querySelector('strong').textContent.startsWith('Session at ') ||
+              historyRows[0].querySelector('strong').textContent!==sessions[0].title) return 'English history';
+          if (el('reveal-session-label').textContent!=='Show in Finder' ||
+              el('term-rows').querySelector('button').textContent!=='Delete') return 'stale locale';
+          const meta=historyRows[1].querySelector('small');
+          if (meta.scrollWidth>meta.clientWidth+1) return 'recording size clipped';
+        """, "#library-title,#new-session,#library-search,.library-row,.library-trash"
+      ),
+      (
+        "translation-settings",
+        """
+          cueReceive({phase:'idle',models:{hy:true,qwen:true},
+            library:{audio:{supported:true,recording_default:true}},
+            language:{target:'ko',recognition:'en',locale:'ko',supported:true,show_original:true}});
           el('settings-button').click();
+          el('settings-dialog').scrollTop=0;
+        """, "#translation-settings-heading,#caption-display"
+      ),
+      (
+        "translation-settings-en",
+        """
+          cueReceive({phase:'idle',models:{hy:true,qwen:true},
+            library:{audio:{supported:true,recording_default:true}},
+            language:{target:'ko',recognition:'auto',locale:'en',supported:true,show_original:true}});
           el('settings-dialog').scrollTop=0;
         """, "#translation-settings-heading,#caption-display"
       ),
@@ -383,6 +409,14 @@ final class FlowTest: NSObject, WKNavigationDelegate {
               """
               (() => {
                 \(update);
+                if ('\(screen)'.startsWith('translation-settings')) {
+                  const dialog=el('settings-dialog');
+                  const groups=Array.from(dialog.querySelectorAll('.settings-rows'));
+                  if (groups.length!==5 || groups.some(g=>!g.offsetHeight || g.scrollWidth>g.clientWidth) ||
+                      dialog.scrollWidth>dialog.clientWidth) return 'settings group layout';
+                  const expected='\(screen)'==='translation-settings'?'번역문 + 원문':'Translation + original';
+                  if (el('caption-display').selectedOptions[0].textContent!==expected) return 'display label';
+                }
                 if ('\(screen)'==='empty') {
                   const mark=el('library-empty').querySelector('.welcome-icon');
                   if (mark?.querySelector('use')?.getAttribute('href')!=='#cue-mark'
@@ -496,6 +530,7 @@ final class FlowTest: NSObject, WKNavigationDelegate {
           showFlow('idle',{audio:{supported:true,recording_default:true,enabled:true}});
           if (!el('recording-default').checked || !el('enable-audio').checked) return 'recording default';
           if (click('enable-audio','set_recording').enabled || !el('recording-default').checked) return 'one session';
+          if (el('recording-heading').hidden) return 'missing recording group';
           if (click('recording-default','set_recording_default').enabled) return 'disable default';
           showFlow('idle',{audio:{supported:true}});
           if (el('enable-audio').checked || !click('enable-audio','set_recording').enabled) return 'opt-in';
@@ -819,6 +854,10 @@ final class FlowTest: NSObject, WKNavigationDelegate {
           const modern=(props={},data={})=>cueReceive({phase:'idle',models:{hy:true,qwen:true},
             language:{...settings,...props},...data});
           modern();
+          const groups=()=>Array.from(document.querySelectorAll('#settings-dialog .settings-group,#permissions-title'),h=>h.textContent).join(',');
+          if (groups()!=='일반,번역,녹음,오디오 권한,고급' ||
+              el('recording-heading').hidden!==el('recording-setting').hidden ||
+              el('vocabulary').querySelector('summary').textContent.trim()!=='용어와 이름') return 'settings groups';
           const targetNames=()=>Array.from(document.querySelectorAll('#language-menu [data-target]'),b=>b.textContent).join(',');
           if (targetNames()!=='한국어,영어') return 'Korean menu labels';
           const speechOptions=()=>Array.from(el('speech-language').options).filter(o=>!o.hidden).map(o=>o.textContent).join(',');
@@ -826,7 +865,15 @@ final class FlowTest: NSObject, WKNavigationDelegate {
               el('speech-language').closest('details')!==el('recognition-language') ||
               speechOptions()!=='자동,영어,한국어') return 'troubleshooting controls';
           modern({locale:'system',system_language:'en'});
+          if (groups()!=='General,Translation,Recording,Audio permissions,Advanced' ||
+              el('vocabulary').querySelector('summary').textContent.trim()!=='Terms and names') return 'English settings groups';
           if (document.documentElement.lang!=='en' || el('source-language').textContent!=='Translate to Korean') return 'system language changed target';
+          const status=modelCopy({message:'샘플 번역을 마쳤습니다. 인식 3.20배속 · 마지막 번역 552ms · 첫 번역 1194ms'});
+          if (!status.message.includes('Translation delay 552 ms') || /[가-힣]/.test(status.message)) return 'sample latency';
+          if (uiText('기존 번역을 유지했습니다. 개인 CLI 요청 시간이 초과되었습니다.')!=='Kept the previous translation. The CLI request timed out.') return 'CLI notice';
+          if (uiPhrase('{name}', 'Remove {name}', {name:'설정 $&'})!=='Remove 설정 $&') return 'literal name';
+          modern({locale:'en'},{vocabulary:{error:'같은 영어 용어가 두 번 들어 있습니다.'}});
+          if (el('term-note').textContent!=='This English term appears more than once.') return 'term error';
           modern({locale:'system',system_language:'ko'});
           if (el('source-language').textContent!=='한국어로 번역') return 'Korean target';
           el('language-route').click();

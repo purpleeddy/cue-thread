@@ -7,7 +7,7 @@
       "translation": "Hy-MT3 1.8B Q4_K_M",
       "qwen": "qwen06",
       "hy": "hy18q4",
-      "description": "저장 공간과 메모리를 적게 사용해요.",
+      "description": "저장 공간과 메모리를 적게 사용합니다.",
       "detail": "저장 공간과 메모리 사용을 줄입니다."
     },
     {
@@ -17,8 +17,8 @@
       "translation": "Hy-MT3 1.8B Q8_0",
       "qwen": "qwen06",
       "hy": "hy18q8",
-      "description": "가벼운 음성 인식과 정밀한 번역을 함께 사용해요.",
-      "detail": "작은 음성 인식 모델과 정밀한 번역 모델을 사용합니다."
+      "description": "작은 음성 인식 모델과 8비트 번역 모델을 사용합니다.",
+      "detail": "0.6B로 음성을 인식하고 1.8B 8비트 모델로 번역합니다."
     },
     {
       "id": "efficient",
@@ -27,8 +27,8 @@
       "translation": "Hy-MT3 1.8B Q4_K_M",
       "qwen": "qwen17",
       "hy": "hy18q4",
-      "description": "긴 문장 인식에 집중하고 번역 모델은 가볍게 유지해요.",
-      "detail": "긴 발화 인식에 집중하고 번역 모델 크기를 줄입니다."
+      "description": "긴 문장 인식에 적합한 대형 음성 모델을 사용합니다.",
+      "detail": "1.7B로 음성을 인식하고 1.8B 4비트 모델로 번역합니다."
     },
     {
       "id": "accurate",
@@ -37,8 +37,8 @@
       "translation": "Hy-MT3 1.8B Q8_0",
       "qwen": "qwen17",
       "hy": "hy18q8",
-      "description": "큰 음성 인식 모델과 정밀한 번역 모델을 함께 사용해요.",
-      "detail": "음성 인식에는 1.7B 모델을, 한국어 번역에는 1.8B 8비트 모델을 사용합니다."
+      "description": "큰 음성 인식 모델과 8비트 번역 모델을 사용합니다.",
+      "detail": "1.7B로 음성을 인식하고 1.8B 8비트 모델로 번역합니다."
     },
     {
       "id": "advanced",
@@ -47,8 +47,8 @@
       "translation": "Hy-MT3 7B Q4_K_M",
       "qwen": "qwen17",
       "hy": "hy7q4",
-      "description": "메모리 부담을 낮춰 더 큰 번역 모델을 사용해요.",
-      "detail": "큰 번역 모델의 메모리 사용량을 줄인 구성입니다."
+      "description": "7B 번역 모델을 4비트로 실행해 메모리를 절약합니다.",
+      "detail": "7B 8비트 모델보다 메모리를 적게 사용합니다."
     },
     {
       "id": "maximum",
@@ -57,8 +57,8 @@
       "translation": "Hy-MT3 7B Q8_0",
       "qwen": "qwen17",
       "hy": "hy7q8",
-      "description": "가장 큰 번역 모델을 높은 정밀도로 실행해요.",
-      "detail": "큰 번역 모델을 높은 정밀도로 실행합니다."
+      "description": "7B 번역 모델을 8비트로 실행합니다.",
+      "detail": "7B 4비트 모델보다 메모리를 더 사용합니다."
     },
     {
       "id": "qwen06_hy7q4",
@@ -67,7 +67,7 @@
       "translation": "Hy-MT3 7B Q4_K_M",
       "qwen": "qwen06",
       "hy": "hy7q4",
-      "description": "작은 Qwen 모델로 음성을 인식해요.",
+      "description": "작은 Qwen 모델로 음성을 인식합니다.",
       "detail": "4비트 양자화로 7B 번역 모델의 메모리 사용량을 줄입니다."
     },
     {
@@ -77,7 +77,7 @@
       "translation": "Hy-MT3 7B Q8_0",
       "qwen": "qwen06",
       "hy": "hy7q8",
-      "description": "작은 Qwen 모델로 음성을 인식해요.",
+      "description": "작은 Qwen 모델로 음성을 인식합니다.",
       "detail": "7B 번역 모델을 8비트 정밀도로 실행합니다."
     },
     {
@@ -87,7 +87,7 @@
       "translation": "Hy-MT3 7B IQ2",
       "qwen": "qwen06",
       "hy": "hy7iq2",
-      "description": "작은 Qwen 모델로 음성을 인식해요.",
+      "description": "작은 Qwen 모델로 음성을 인식합니다.",
       "detail": "7B 번역 모델 중 용량이 가장 작습니다."
     },
     {
@@ -97,7 +97,7 @@
       "translation": "Hy-MT3 7B IQ2",
       "qwen": "qwen17",
       "hy": "hy7iq2",
-      "description": "1.7B 모델로 긴 발화를 인식해요.",
+      "description": "1.7B 모델로 음성을 인식합니다.",
       "detail": "7B 번역 모델 중 용량이 가장 작습니다."
     },
     {
@@ -107,7 +107,7 @@
       "translation": "Hy-MT3 1.8B Q4_K_M",
       "qwen": "turbo",
       "hy": "hy18q4",
-      "description": "Whisper의 대형 모델을 속도에 맞춰 최적화했어요.",
+      "description": "속도에 최적화된 Whisper 대형 모델을 사용합니다.",
       "detail": "번역에는 용량이 작은 1.8B 모델을 사용합니다."
     },
     {
@@ -117,7 +117,7 @@
       "translation": "Hy-MT3 1.8B Q8_0",
       "qwen": "turbo",
       "hy": "hy18q8",
-      "description": "Whisper의 대형 모델을 속도에 맞춰 최적화했어요.",
+      "description": "속도에 최적화된 Whisper 대형 모델을 사용합니다.",
       "detail": "1.8B 번역 모델을 8비트 정밀도로 실행합니다."
     },
     {
@@ -127,7 +127,7 @@
       "translation": "Hy-MT3 7B Q4_K_M",
       "qwen": "turbo",
       "hy": "hy7q4",
-      "description": "Whisper의 대형 모델을 속도에 맞춰 최적화했어요.",
+      "description": "속도에 최적화된 Whisper 대형 모델을 사용합니다.",
       "detail": "4비트 양자화로 7B 번역 모델의 메모리 사용량을 줄입니다."
     },
     {
@@ -137,7 +137,7 @@
       "translation": "Hy-MT3 7B Q8_0",
       "qwen": "turbo",
       "hy": "hy7q8",
-      "description": "Whisper의 대형 모델을 속도에 맞춰 최적화했어요.",
+      "description": "속도에 최적화된 Whisper 대형 모델을 사용합니다.",
       "detail": "7B 번역 모델을 8비트 정밀도로 실행합니다."
     },
     {
@@ -147,7 +147,7 @@
       "translation": "Hy-MT3 7B IQ2",
       "qwen": "turbo",
       "hy": "hy7iq2",
-      "description": "Whisper의 대형 모델을 속도에 맞춰 최적화했어요.",
+      "description": "속도에 최적화된 Whisper 대형 모델을 사용합니다.",
       "detail": "7B 번역 모델 중 용량이 가장 작습니다."
     },
     {
@@ -157,7 +157,7 @@
       "translation": "Hy-MT3 1.8B Q4_K_M",
       "qwen": "wsmall",
       "hy": "hy18q4",
-      "description": "용량이 작은 Whisper 모델로 음성을 인식해요.",
+      "description": "용량이 작은 Whisper 모델을 사용합니다.",
       "detail": "번역에는 용량이 작은 1.8B 모델을 사용합니다."
     },
     {
@@ -167,7 +167,7 @@
       "translation": "Hy-MT3 1.8B Q8_0",
       "qwen": "wsmall",
       "hy": "hy18q8",
-      "description": "용량이 작은 Whisper 모델로 음성을 인식해요.",
+      "description": "용량이 작은 Whisper 모델을 사용합니다.",
       "detail": "1.8B 번역 모델을 8비트 정밀도로 실행합니다."
     },
     {
@@ -177,7 +177,7 @@
       "translation": "Hy-MT3 7B Q4_K_M",
       "qwen": "wsmall",
       "hy": "hy7q4",
-      "description": "용량이 작은 Whisper 모델로 음성을 인식해요.",
+      "description": "용량이 작은 Whisper 모델을 사용합니다.",
       "detail": "4비트 양자화로 7B 번역 모델의 메모리 사용량을 줄입니다."
     },
     {
@@ -187,7 +187,7 @@
       "translation": "Hy-MT3 7B Q8_0",
       "qwen": "wsmall",
       "hy": "hy7q8",
-      "description": "용량이 작은 Whisper 모델로 음성을 인식해요.",
+      "description": "용량이 작은 Whisper 모델을 사용합니다.",
       "detail": "7B 번역 모델을 8비트 정밀도로 실행합니다."
     },
     {
@@ -197,7 +197,7 @@
       "translation": "Hy-MT3 7B IQ2",
       "qwen": "wsmall",
       "hy": "hy7iq2",
-      "description": "용량이 작은 Whisper 모델로 음성을 인식해요.",
+      "description": "용량이 작은 Whisper 모델을 사용합니다.",
       "detail": "7B 번역 모델 중 용량이 가장 작습니다."
     },
     {
@@ -207,7 +207,7 @@
       "translation": "Hy-MT3 1.8B Q4_K_M",
       "qwen": "qwen06lite",
       "hy": "hy18q4",
-      "description": "4비트 양자화로 작은 Qwen 모델의 용량을 줄였어요.",
+      "description": "작은 Qwen 모델을 4비트로 압축해 용량을 줄입니다.",
       "detail": "번역에는 용량이 작은 1.8B 모델을 사용합니다."
     },
     {
@@ -217,7 +217,7 @@
       "translation": "Hy-MT3 1.8B Q8_0",
       "qwen": "qwen06lite",
       "hy": "hy18q8",
-      "description": "4비트 양자화로 작은 Qwen 모델의 용량을 줄였어요.",
+      "description": "작은 Qwen 모델을 4비트로 압축해 용량을 줄입니다.",
       "detail": "1.8B 번역 모델을 8비트 정밀도로 실행합니다."
     },
     {
@@ -227,7 +227,7 @@
       "translation": "Hy-MT3 7B Q4_K_M",
       "qwen": "qwen06lite",
       "hy": "hy7q4",
-      "description": "4비트 양자화로 작은 Qwen 모델의 용량을 줄였어요.",
+      "description": "작은 Qwen 모델을 4비트로 압축해 용량을 줄입니다.",
       "detail": "4비트 양자화로 7B 번역 모델의 메모리 사용량을 줄입니다."
     },
     {
@@ -237,7 +237,7 @@
       "translation": "Hy-MT3 7B Q8_0",
       "qwen": "qwen06lite",
       "hy": "hy7q8",
-      "description": "4비트 양자화로 작은 Qwen 모델의 용량을 줄였어요.",
+      "description": "작은 Qwen 모델을 4비트로 압축해 용량을 줄입니다.",
       "detail": "7B 번역 모델을 8비트 정밀도로 실행합니다."
     },
     {
@@ -247,7 +247,7 @@
       "translation": "Hy-MT3 7B IQ2",
       "qwen": "qwen06lite",
       "hy": "hy7iq2",
-      "description": "4비트 양자화로 작은 Qwen 모델의 용량을 줄였어요.",
+      "description": "작은 Qwen 모델을 4비트로 압축해 용량을 줄입니다.",
       "detail": "7B 번역 모델 중 용량이 가장 작습니다."
     },
     {
@@ -257,7 +257,7 @@
       "translation": "Hy-MT3 1.8B Q4_K_M",
       "qwen": "qwen17lite",
       "hy": "hy18q4",
-      "description": "4비트 양자화로 1.7B 음성 인식 모델의 용량을 줄였어요.",
+      "description": "1.7B 음성 인식 모델을 4비트로 압축해 용량을 줄입니다.",
       "detail": "번역에는 용량이 작은 1.8B 모델을 사용합니다."
     },
     {
@@ -267,7 +267,7 @@
       "translation": "Hy-MT3 1.8B Q8_0",
       "qwen": "qwen17lite",
       "hy": "hy18q8",
-      "description": "4비트 양자화로 1.7B 음성 인식 모델의 용량을 줄였어요.",
+      "description": "1.7B 음성 인식 모델을 4비트로 압축해 용량을 줄입니다.",
       "detail": "1.8B 번역 모델을 8비트 정밀도로 실행합니다."
     },
     {
@@ -277,7 +277,7 @@
       "translation": "Hy-MT3 7B Q4_K_M",
       "qwen": "qwen17lite",
       "hy": "hy7q4",
-      "description": "4비트 양자화로 1.7B 음성 인식 모델의 용량을 줄였어요.",
+      "description": "1.7B 음성 인식 모델을 4비트로 압축해 용량을 줄입니다.",
       "detail": "4비트 양자화로 7B 번역 모델의 메모리 사용량을 줄입니다."
     },
     {
@@ -287,7 +287,7 @@
       "translation": "Hy-MT3 7B Q8_0",
       "qwen": "qwen17lite",
       "hy": "hy7q8",
-      "description": "4비트 양자화로 1.7B 음성 인식 모델의 용량을 줄였어요.",
+      "description": "1.7B 음성 인식 모델을 4비트로 압축해 용량을 줄입니다.",
       "detail": "7B 번역 모델을 8비트 정밀도로 실행합니다."
     },
     {
@@ -297,7 +297,7 @@
       "translation": "Hy-MT3 7B IQ2",
       "qwen": "qwen17lite",
       "hy": "hy7iq2",
-      "description": "4비트 양자화로 1.7B 음성 인식 모델의 용량을 줄였어요.",
+      "description": "1.7B 음성 인식 모델을 4비트로 압축해 용량을 줄입니다.",
       "detail": "7B 번역 모델 중 용량이 가장 작습니다."
     }
   ],

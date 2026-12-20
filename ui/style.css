@@ -1116,29 +1116,44 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   line-height: 1.5;
 }
 
-/* Settings reads as two short lists. Group names are quiet eyebrows and
-   every row sits on a hairline instead of floating in space. */
+/* The surface groups related controls. Hairlines separate only sibling rows. */
+#settings-dialog {
+  --group-surface: light-dark(#f5f5f5, #212121);
+  --row-divider: light-dark(#dfdfdf, #383838);
+  --group-gap: var(--space-3);
+  --group-outset: var(--space-2);
+}
 .settings-group,
 #settings-dialog #permissions-title {
-  color: var(--text-tertiary);
-  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
   font-weight: var(--weight-semibold);
-  letter-spacing: .01em;
-  line-height: 1.5;
+  line-height: 20px;
 }
-.settings-group {
+.settings-group,
+#settings-dialog .permissions-section .section-heading {
   display: flex;
   align-items: center;
   min-height: 28px;
-  margin-top: var(--space-3);
+  margin-bottom: var(--space-1);
 }
-#settings-dialog .settings-section { margin-top: 0; }
-#settings-dialog .permissions-section { margin-top: var(--space-3); }
+.settings-group,
+#settings-dialog .permissions-section { margin-top: var(--group-gap); }
+#settings-dialog .dialog-heading + .settings-group { margin-top: var(--space-1); }
+.settings-rows {
+  margin-inline: calc(-1 * var(--group-outset));
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--group-surface);
+}
+.settings-rows > :not([hidden]) + :not([hidden]) {
+  border-top: 1px solid var(--row-divider);
+}
+#settings-dialog .settings-rows .settings-section { margin-top: 0; }
 #settings-dialog .setting-row {
   position: relative;
-  min-height: 52px;
-  padding: var(--space-2) 0;
-  border-top: 1px solid var(--border-subtle);
+  min-height: 46px;
+  padding: 6px 0;
 }
 #settings-dialog .setting-row > div:first-child { min-width: 0; }
 #settings-dialog .setting-row :is(label, h3) {
@@ -1148,7 +1163,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 }
 #settings-dialog .setting-row p {
   margin-top: 1px;
-  color: var(--text-tertiary);
+  color: color-mix(in srgb, var(--text-tertiary) 70%, var(--text-secondary));
   line-height: 18px;
 }
 #settings-dialog .microphone-permission { margin-top: 0; }
@@ -1231,21 +1246,22 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   justify-content: flex-start;
   align-items: flex-start;
   gap: var(--space-2);
-  margin-top: 0;
-  padding-block: var(--space-3) 14px;
+  margin-top: var(--space-2);
+  border-top: 0;
+  padding-block: var(--space-1) 14px;
   background: var(--surface-panel);
 }
 #settings-dialog .dialog-footer::before {
   content: '';
   position: absolute;
-  inset: -17px 0 auto;
-  height: 16px;
+  inset: -8px 0 auto;
+  height: 8px;
   pointer-events: none;
   background: linear-gradient(transparent, var(--surface-panel));
 }
 #settings-dialog .dialog-footer svg { flex-shrink: 0; margin-top: 1px; }
 #settings-dialog .setting-row p { word-break: keep-all; }
-#settings-dialog .permissions-section .section-heading { min-height: 28px; }
+#settings-dialog .permissions-section .section-heading .text-button { min-height: 28px; padding-block: 4px; }
 .permissions-section .setting-row > div { min-width: 0; }
 .permissions-section .text-button { flex: none; }
 #settings-unavailable {
@@ -1786,7 +1802,8 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   .library-search { width: 140px; }
   .library-day h3 { margin-top: 22px; }
   #recover-audio { gap: 10px; padding-right: 10px; }
-  .library-row small:has(.library-speakers, time) .meta-captions { display: none; }
+  .library-row small:has(.library-speakers, time) .meta-captions,
+  .library-row small:has(.library-speakers) .meta-audio > span { display: none; }
 }
 
 @media (max-height: 600px) {
@@ -2421,7 +2438,21 @@ html:lang(en) #settings-dialog .setting-row > select { min-width: 192px; }
 /* Settings pins its own heading and note, so the scroller has no block padding. */
 #settings-dialog { padding-block: 0; scroll-padding-block: 60px 64px; }
 #settings-dialog .dialog-heading { top: 0; margin-block: 0; padding-block: 18px 6px; }
+/* Cover the whole width of scrolling groups under both pinned edges. */
+#settings-dialog :is(.dialog-heading, .dialog-footer) {
+  margin-inline: calc(-1 * var(--group-outset));
+  padding-inline: var(--group-outset);
+}
 #device-info { color: var(--text-primary); }
+@media (max-height: 760px) {
+  #settings-dialog { --group-gap: var(--space-2); }
+  #settings-dialog .settings-group,
+  #settings-dialog .permissions-section .section-heading { min-height: 24px; margin-bottom: 2px; }
+  #settings-dialog .setting-row { min-height: 44px; padding-block: 5px; }
+  #settings-dialog :is(#vocabulary, #recognition-language) { padding-block: 4px; }
+  #settings-dialog .dialog-heading { padding-block: 12px 4px; }
+  #settings-dialog .dialog-footer { padding-block: 2px var(--space-2); }
+}
 @media (max-height: 710px) {
   #models-dialog { padding-block: 16px 12px; }
   #models-dialog .dialog-heading { top: -16px; padding-block: 16px 8px; margin-block: -16px -4px; }
@@ -2449,7 +2480,7 @@ html:lang(en) #settings-dialog .setting-row > select { min-width: 192px; }
   .model-option { padding-block: 6px; }
 }
 
-:is(#vocabulary, #recognition-language) { border-top: 1px solid var(--border-subtle); padding: var(--space-2) 0; }
+:is(#vocabulary, #recognition-language) { padding: 5px 0; }
 :is(#vocabulary, #recognition-language) summary {
   display: flex;
   align-items: center;

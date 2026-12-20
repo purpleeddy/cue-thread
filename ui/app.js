@@ -154,11 +154,14 @@
   const windows = platform === 'windows';
   const linux = platform === 'linux';
   const fileManager = () => windows ? uiText('파일 탐색기') : linux ? uiText('파일 관리자') : 'Finder';
-  setText($('reveal-session-label'), fileManager() + uiText('에서 보기'));
-  for (const [button, folder] of [[dom.reveal, uiText('번역 기록을')], [$('reveal-models'), uiText('모델 폴더를')]]) {
-    button.title = folder + ' ' + fileManager() + uiText('에서 보기');
-    button.setAttribute('aria-label', button.title);
+  function renderFolderLabels() {
+    const app = fileManager();
+    setText($('reveal-session-label'), uiPhrase('{app}에서 보기', 'Show in {app}', { app }));
+    dom.reveal.title = uiPhrase('번역 기록을 {app}에서 보기', 'Show session in {app}', { app });
+    $('reveal-models').title = uiPhrase('모델 폴더를 {app}에서 보기', 'Show models folder in {app}', { app });
+    for (const button of [dom.reveal, $('reveal-models')]) button.setAttribute('aria-label', button.title);
   }
+  renderFolderLabels();
   let queue = Promise.resolve();
   function post(type, payload = {}) {
     if (desktop) {
@@ -175,10 +178,10 @@
       dom.notice.hidden = false;
       dom.notice.dataset.action = '';
       dom.notice.classList.add('error');
-      dom.noticeTitle.textContent = uiText('앱에 연결되지 않았어요');
+      dom.noticeTitle.textContent = uiText('앱에 연결할 수 없습니다');
       dom.noticeText.textContent = uiText('CueThread 앱 창에서 다시 열어 주세요.');
       dom.recovery.hidden = true;
-      if (currentView() === 'library' || currentView() === 'archive') showLibraryMessage(uiText('앱에 연결되지 않았어요. CueThread 앱 창에서 다시 열어 주세요.'));
+      if (currentView() === 'library' || currentView() === 'archive') showLibraryMessage(uiText('앱에 연결할 수 없습니다. CueThread 앱 창에서 다시 열어 주세요.'));
       return false;
     }
     try { handler.postMessage({ type, ...payload }); return true; }
@@ -187,9 +190,9 @@
       dom.notice.dataset.action = '';
       dom.notice.classList.add('error');
       dom.noticeTitle.textContent = uiText('앱 연결을 확인해 주세요');
-      dom.noticeText.textContent = uiText('CueThread를 다시 열어 연결을 복구할 수 있어요.');
+      dom.noticeText.textContent = uiText('CueThread를 다시 열어 연결하세요.');
       dom.recovery.hidden = true;
-      if (currentView() === 'library' || currentView() === 'archive') showLibraryMessage(uiText('앱 연결을 확인해 주세요. CueThread를 다시 열어 연결을 복구할 수 있어요.'));
+      if (currentView() === 'library' || currentView() === 'archive') showLibraryMessage(uiText('앱 연결을 확인해 주세요. CueThread를 다시 열어 연결하세요.'));
       return false;
     }
   }
@@ -375,8 +378,8 @@
     }
     node.translation.hidden = sourceOnly && !reserveTranslation;
     node.translation.setAttribute('aria-hidden', String(reserveTranslation));
-    const placeholder = failed ? caption.reason || uiText('번역에 실패했어요')
-      : pending ? uiText('번역 중') : uiText('번역이 아직 없어요');
+    const placeholder = failed ? caption.reason || uiText('번역하지 못했습니다')
+      : pending ? uiText('번역 중') : uiText('번역 대기 중');
     updateTranslation(node, korean, reserveTranslation ? '' : placeholder);
     node.translation.classList.toggle('pending', !korean && !reserveTranslation);
     node.review.hidden = failed || !caption.reason || !['uncertain','untranslated'].includes(caption.status);
@@ -435,22 +438,24 @@
     const starting = enabled.filter(([, input]) => input.state === 'starting');
     const stalled = enabled.filter(([, input]) => input.state === 'active' && input.signal === 'stalled');
     const latest = state.captions[state.captions.length - 1];
-    const activityLabels = { partial: state.language?.target || state.bilingual ? uiText('인식한 말을 정리하는 중') : uiText('인식한 영어를 정리하는 중'), translating: uiText('번역 중'), checking: uiText('인식 결과를 확인하는 중') };
-    const names = (entries) => entries.map(([source]) => inputLabels[source]).join('·');
+    const activityLabels = { partial: state.language?.target || state.bilingual ? uiText('음성 인식 중') : uiText('영어 음성 인식 중'), translating: uiText('번역 중'), checking: uiText('인식 결과를 확인하는 중') };
+    const names = entries => entries.map(([source]) => inputLabels[source]).join(' · ');
+    const activity = (entries, status) => [names(entries), uiText(status)].filter(Boolean).join(' · ');
     dom.hint.dataset.signal = speaking.length ? 'speech' : stalled.length === enabled.length && stalled.length ? 'stalled' : 'quiet';
     let message;
     if (state.phase === 'finishing') message = uiText('자막을 마무리하는 중');
     else if (state.phase === 'starting') message = uiText('선택한 입력과 음성 인식 모델을 준비하는 중');
     else if (waiting && !enabled.length) message = uiText('단축키나 마이크 버튼을 누른 채 말하세요.');
-    else if (!enabled.length) message = uiText('입력이 꺼져 있어요. 아래에서 소리나 마이크를 켜세요.');
-    else if (speaking.length) message = names(speaking) + uiText(' 듣는 중');
+    else if (!enabled.length) message = uiText('아래에서 시스템 소리나 마이크를 켜세요.');
+    else if (speaking.length) message = activity(speaking, '듣는 중');
     else if (latest && activityLabels[latest.status]) message = activityLabels[latest.status];
-    else if (starting.length) message = names(starting) + uiText(' 연결 중');
-    else if (stalled.length === enabled.length) message = names(stalled) + uiText(' 신호 없음 · 입력 장치를 확인해 주세요');
-    else if (enabled.every(([, input]) => !input.signal)) message = names(enabled) + uiText(' 연결됨');
-    else if (enabled.every(([, input]) => input.signal === 'waiting' || input.signal === 'stalled')) message = names(enabled.filter(([, input]) => input.signal === 'waiting')) + uiText(' 소리 입력을 기다리는 중');
-    else if (state.captions.length) message = uiText('다음 발화 대기 중');
-    else message = names(enabled.filter(([, input]) => input.state === 'active' && input.signal !== 'stalled')) + (state.language?.target || state.bilingual ? uiText('에서 말을 기다리는 중') : uiText('의 영어를 기다리는 중'));
+    else if (starting.length) message = activity(starting, '연결 중');
+    else if (stalled.length === enabled.length) message = activity(stalled, '신호 없음 · 입력 장치를 확인해 주세요');
+    else if (enabled.every(([, input]) => !input.signal)) message = activity(enabled, '연결됨');
+    else if (enabled.every(([, input]) => input.signal === 'waiting' || input.signal === 'stalled')) message = activity(enabled.filter(([, input]) => input.signal === 'waiting'), '소리 입력을 기다리는 중');
+    else if (state.captions.length) message = uiText('다음 음성 대기 중');
+    else message = activity(enabled.filter(([, input]) => input.state === 'active' && input.signal !== 'stalled'),
+      state.language?.target || state.bilingual ? '음성 대기 중' : '영어 음성 대기 중');
     setText(dom.hintText, message);
     return message;
   }
@@ -642,7 +647,7 @@
       profiles, tiers,
       current,
       recommended: tiers.includes(candidate?.id) && ['estimated_good', 'measured_good'].includes(candidate.suitability) ? candidate.id : '',
-      speaker_profile: models.speaker_profile?.id === 'speaker' ? models.speaker_profile : null,
+      speaker_profile: models.speaker_profile?.id === 'speaker' ? modelCopy(models.speaker_profile) : null,
       hy: models.hy === true, qwen: models.qwen === true,
       installing: models.installing === true, message: uiText(text(models.message)), job: modelCopy(models.job)
     };
@@ -910,9 +915,11 @@
         setText(slide.querySelector('strong'), p.name);
         const caution = ['possible_lag', 'unknown', 'unsupported'].includes(p.suitability);
         const copy = caution ? p.suitability_reason : id === m.recommended ? text(m.reason).replace(/^예상 추천 · /, '') : '';
-        const reason = load && measuredTime(p.final_ms) ? uiText('샘플 최종 지연 ') + measuredTime(p.final_ms)
+        const reason = load && measuredTime(p.final_ms) ? uiText('샘플 번역 지연 ') + measuredTime(p.final_ms)
           : copy || text(p.description) || text(p.reason);
-        setText(slide.querySelector('.model-reason'), reason);
+        const reasonLabel = slide.querySelector('.model-reason');
+        setText(reasonLabel, reason);
+        reasonLabel.title = load && measuredTime(p.final_ms) ? delayHelp() : '';
         setText(slide.querySelector('.model-load-warning'), load);
         setText(option.querySelector('.model-fit'), load ? uiText('여유 적음') : fit[1]);
         if (isSelected) {
@@ -1021,7 +1028,7 @@
     const checking = !m.device && !m.reason && !m.profiles?.length && !failed;
     const device = text(m.device_overview) || text(m.device);
     setText(ui.device, [device, Number.isFinite(m.free_bytes) && uiText('디스크 여유 ') + size(m.free_bytes)].filter(Boolean).join('  ·  '));
-    setText(ui.title, choosing ? '' : checking ? uiText('기기를 확인하고 있어요') :
+    setText(ui.title, choosing ? '' : checking ? uiText('기기 성능 확인 중') :
       busy || failed ? name + ' · ' + (stageLabel(job) || uiText('준비 중')) : uiText('음성 인식과 번역 준비'));
     setText(ui.description, choosing || busy || failed ? '' : text(m.reason));
     setText(ui.space, showSpace || choosing ? space(profile) : '');
@@ -1041,9 +1048,9 @@
     const warning = choosing && profile.id === warningId;
     const note = completionMessage(job);
     const completion = note && [profileById(job.id)?.name, note].filter(Boolean).join(' · ');
-    const guidance = live ? uiText('모델 전환은 번역을 중지한 뒤 할 수 있어요.') :
+    const guidance = live ? uiText('번역을 중지한 뒤 모델을 변경하세요.') :
       !m.recommended && m.reason !== profile?.suitability_reason ? text(m.reason) : '';
-    setText(ui.message, warning ? uiText('자막이 밀릴 수 있어요. 그래도 계속할까요?') :
+    setText(ui.message, warning ? uiText('자막이 늦게 표시될 수 있습니다. 계속할까요?') :
       choosing ? (completion || guidance) : message);
     ui.message.classList.toggle('warning', warning);
     ui.cancel.hidden = !transfer && !(failed && ['install', 'download'].includes(job.action) && !profile?.installed);
@@ -1159,7 +1166,7 @@
     setText($('confirm-remove'), plan.confirm);
     setText($('remove-impact'), plan.info);
     $('remove-impact').hidden = !plan.info;
-    setText($('remove-space'), plan.bytes ? uiText('확보할 공간 ') + size(plan.bytes) : '');
+    setText($('remove-space'), plan.bytes ? uiPhrase('확보할 공간 {size}', 'Frees up {size}', { size: size(plan.bytes) }) : '');
     dialog.dataset.plan = JSON.stringify(plan);
     dialog.returnValue = '';
     dialog.showModal();
@@ -1173,7 +1180,7 @@
   }
   function recommendationTag(p) {
     return p.id === state.models.recommended &&
-      (p.suitability === 'measured_good' ? uiText('실측 추천') : uiText('예상 추천'));
+      (p.suitability === 'measured_good' ? uiText('측정 결과 추천') : uiText('예상 추천'));
   }
   function profileTag(p) {
     return [recommendationTag(p), profileUsage(p) || (p.installed && uiText('설치됨'))].filter(Boolean).join(' · ');
@@ -1185,6 +1192,7 @@
     if (p.id === m.previous || p.previous) return uiText('이전 구성');
     return p.id === m.recommended ? uiText('추천') : '';
   }
+  const delayHelp = () => uiText('샘플 음성이 끝난 뒤 최종 번역이 나올 때까지 걸린 시간입니다. 짧을수록 좋습니다.');
   const measuredTime = ms => Number.isFinite(ms) && ms >= 0 ? ms + ' ms' : '';
   const measuredSpeed = p => Number.isFinite(p.asr_ratio) && p.asr_ratio > 0
     ? (1 / p.asr_ratio).toFixed(2) + uiText('배') : '';
@@ -1226,13 +1234,16 @@
     const final = measuredTime(profile.final_ms);
     const speed = measuredSpeed(profile);
     const metrics = [library && space(profile), first && uiText('첫 번역 ') + first,
-      !library && final && uiText('최종 지연 ') + final, !library && speed && uiText('인식 속도 ') + speed].filter(Boolean);
-    if (metrics.length) add('p', metrics.join(' · '));
+      !library && final && uiText('번역 지연 ') + final, !library && speed && uiText('인식 속도 ') + speed].filter(Boolean);
+    if (metrics.length) {
+      const line = add('p', metrics.join(' · '));
+      if (!library && final) line.title = delayHelp();
+    }
     if (!profile.installed) return row;
     if (profile.removal_reason) add('p', profile.removal_reason);
     if (library && profile.load_warning) add('p', profile.load_warning).className = 'model-load-warning';
     if (library && needsCaution(profile)) {
-      const warning = add('p', uiText('자막이 밀릴 수 있어요. 그래도 계속할까요?'));
+      const warning = add('p', uiText('자막이 늦게 표시될 수 있습니다. 계속할까요?'));
       warning.className = 'setup-message warning';
       warning.setAttribute('role', 'status');
     }
@@ -1290,7 +1301,7 @@
     if (profile.id === state.models.current) choose.setAttribute('aria-current', 'true');
     const speed = measuredSpeed(profile);
     const final = measuredTime(profile.final_ms);
-    const metrics = [speed && uiText('인식 속도 ') + speed, final && uiText('최종 지연 ') + final].filter(Boolean);
+    const metrics = [speed && uiText('인식 속도 ') + speed, final && uiText('번역 지연 ') + final].filter(Boolean);
     if (!metrics.length) metrics.push(uiText('성능 미측정'));
     choose.setAttribute('aria-label', [profile.name, tag, ...(primary ? [] : metrics), uiText('구성 관리')].filter(Boolean).join(', '));
     choose.addEventListener('click', () => {
@@ -1316,11 +1327,14 @@
       for (const label of metrics) {
         const metric = document.createElement('span');
         setText(metric, label);
+        if (final && label === metrics.at(-1)) metric.title = delayHelp();
         performance.append(metric);
       }
       row.append(performance);
     } else {
-      choose.append(componentText('speed', speed || '—'), componentText('latency', final || uiText('미측정')));
+      const delay = componentText('latency', final || uiText('미측정'));
+      if (final) delay.title = delayHelp();
+      choose.append(componentText('speed', speed || '—'), delay);
     }
     return row;
   }
@@ -1348,7 +1362,7 @@
     setText($('speaker-size'), size(speaker.installed_bytes));
     if (!remove.hidden) renderRemoveButton(remove, speaker);
     const reason = installed ? (library ? text(speaker.removal_reason) : '')
-      : !speaker.available ? text(speaker.reason) || uiText('지금은 설치할 수 없어요.')
+      : !speaker.available ? text(speaker.reason) || uiText('지금은 설치할 수 없습니다.')
       : !enoughSpace(speaker) ? uiText('공간 부족 · 필요한 여유 공간 ') + size(speaker.required_bytes)
       : speaker.partial_bytes ? uiText('남은 다운로드 ') + size(speaker.download_bytes) : '';
     setText(dom.speakerNotice, [state.speaker_notice, reason].filter(Boolean).join(' '));
@@ -1366,7 +1380,7 @@
     // The native inventory deduplicates recognition and translation files only.
     const bytes = (models.unique_bytes || 0) + (speakerInstalled ? speaker?.installed_bytes || 0 : 0);
     const count = components.length + Number(speakerInstalled);
-    setText($('installed-total'), uiText('설치된 모델 ') + count + uiText('개') + (bytes ? ' · ' + size(bytes) : ''));
+    setText($('installed-total'), uiCount(count, '설치된 모델 {n}개', 'model installed', 'models installed') + (bytes ? ' · ' + size(bytes) : ''));
     setText($('installed-note'), !installed.length && components.length
       ? uiText('음성 인식과 번역 모델을 모두 설치해야 자막을 만들 수 있습니다.') : '');
     const onlyPair = installed.length === 1 && removable(installed[0]) && installed[0].removal_parts;
@@ -1385,7 +1399,8 @@
       const heading = $('installed-heading');
       heading.hidden = !others.length;
       setText(heading.firstElementChild, primary ? uiText('다른 자막 구성') : uiText('자막 구성'));
-      setText(heading.lastElementChild, others.some(p => measuredTime(p.final_ms)) ? uiText('최종 지연 ↑') : uiText('최종 지연'));
+      heading.lastElementChild.title = delayHelp();
+      setText(heading.lastElementChild, others.some(p => measuredTime(p.final_ms)) ? uiText('번역 지연 ↑') : uiText('번역 지연'));
       $('installed-profiles').replaceChildren(...others.map(p => installedRow(p, false)));
     }
     for (const row of library.querySelectorAll('.installed-row')) {
@@ -1415,7 +1430,7 @@
         }
       }
     }
-    setText($('installed-message'), active() ? uiText('번역을 중지한 뒤 모델을 관리할 수 있어요.') :
+    setText($('installed-message'), active() ? uiText('번역을 중지한 뒤 모델을 관리할 수 있습니다.') :
       removalNotice || completionMessage(models.job));
   }
 
@@ -1467,9 +1482,9 @@
     $('choose-model-folder').disabled = $('restore-model-folder').disabled = managing;
     $('restore-model-folder').hidden = !m.custom_folder;
     setText($('model-folder'), [m.custom_folder ? text(m.model_folder) : uiText('기본 위치'),
-      uiText('변경 시 원본을 남기고 모델을 복사합니다.')].filter(Boolean).join(' · '));
+      uiText('새 폴더에 모델을 복사하고 원본은 유지합니다.')].filter(Boolean).join(' · '));
     setText($('folder-status'), moving ? text(m.job.message) :
-      active() ? uiText('번역을 중지한 뒤 변경할 수 있어요.') : jobBusy() ? uiText('모델 작업을 마친 뒤 변경할 수 있어요.') : '');
+      active() ? uiText('번역을 중지한 뒤 변경하세요.') : jobBusy() ? uiText('모델 작업이 끝난 뒤 변경하세요.') : '');
     $('folder-status').classList.toggle('error', moving && m.job.stage === 'error');
     setText($('analyze-device'), m.scanning ? uiText('기기 확인 중') : uiText('기기 다시 분석'));
     $('analyze-device').disabled = managing || (!m.device && !m.reason && !m.profiles?.length && !m.job?.message);
@@ -1560,7 +1575,7 @@
     return {
       supported: audio?.supported === true, recordingDefault: audio?.recording_default === true, enabled: audio?.enabled === true,
       mask: audio?.mask & 3, bytes: finiteMs(audio?.bytes), included: audio?.included === true,
-      recovery: audio?.recovery === true, error: text(audio?.error),
+      recovery: audio?.recovery === true, error: uiText(text(audio?.error)),
       duration_ms: finiteMs(audio?.duration_ms), playing: audio?.playing === true,
       position_ms: finiteMs(audio?.position_ms)
     };
@@ -1571,11 +1586,11 @@
   function renderAudio(view) {
     const { audio, busy, selected, can_save: draft } = state.library;
     const recording = active();
-    $('recording-setting').hidden = !audio.supported;
+    $('recording-heading').hidden = $('recording-setting').hidden = !audio.supported;
     $('recording-default').checked = audio.recordingDefault;
     setText($('recording-help'), recording || draft
-      ? uiText('다음 번역부터 적용됩니다. 시작할 때 켜 둔 입력만 녹음합니다.')
-      : uiText('번역을 시작할 때 켜 둔 입력만 녹음합니다.'));
+      ? uiText('다음 번역부터 적용됩니다. 시작할 때 켜 둔 소리만 녹음합니다.')
+      : uiText('번역을 시작할 때 켜 둔 소리만 녹음합니다.'));
     const capture = view === 'translation' && audio.supported && (!recording || audio.enabled || audio.mask);
     $('audio-capture').hidden = !capture;
     if (capture) {
@@ -1599,7 +1614,7 @@
     $('include-audio').checked = audio.included;
     $('include-audio').disabled = busy || savingDraft || !hasText;
     setText($('audio-summary'), audio.included ? [sourceName()[audio.mask], formatTime(audio.duration_ms), size(audio.bytes)].filter(Boolean).join(' · ')
-      : uiText('저장하면 녹음은 삭제되고 자막만 남아요.'));
+      : uiText('저장하면 녹음은 삭제되고 자막만 남습니다.'));
     player.hidden = !hasRecording(audio) || !['archive', 'review'].includes(view);
     if (player.hidden) return;
     // A draft needs to be saved or discarded before another recording can be opened.
@@ -1608,8 +1623,8 @@
     followLatest = false;
     dom.jump.hidden = true;
     if (!hasText) {
-      setText($('empty-title'), uiText('녹음만 있는 기록이에요'));
-      setText($('empty-instruction'), uiText('아래 재생 버튼으로 녹음을 들을 수 있어요.'));
+      setText($('empty-title'), uiText('녹음만 저장된 기록입니다'));
+      setText($('empty-instruction'), uiText('재생 버튼을 눌러 녹음을 들으세요.'));
       $('suggest-model').hidden = true;
     }
     $('audio-mode').hidden = followButton.hidden = !hasText;
@@ -1812,7 +1827,7 @@
     if (!session.created_at_ms || !Number.isFinite(date.getTime())) return { day: uiText('날짜 미상'), time: '' };
     return { day: sessionDay().format(date), time: sessionTime().format(date) };
   }
-  function countCaptions(n) { return uiText('자막 ') + n.toLocaleString('ko-KR') + uiText('개'); }
+  function countCaptions(n) { return uiCount(n, '자막 {n}개', 'caption', 'captions'); }
   const monthDay = dateFormatter({ month: 'long', day: 'numeric' });
   const weekday = dateFormatter({ weekday: 'long' });
   const startOfDay = date => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
@@ -1821,7 +1836,8 @@
     const date = new Date(session.created_at_ms);
     if (!session.created_at_ms || !Number.isFinite(date.getTime())) return { key: 'unknown', name: uiText('날짜 미상'), date: '' };
     const days = Math.round((startOfDay(now) - startOfDay(date)) / 864e5);
-    const full = monthDay().format(date) + ' ' + weekday().format(date);
+    const full = document.documentElement.lang === 'en' ? weekday().format(date) + ', ' + monthDay().format(date)
+      : monthDay().format(date) + ' ' + weekday().format(date);
     if (days === 0) return { key: 'today', name: uiText('오늘'), date: full };
     if (days === 1) return { key: 'yesterday', name: uiText('어제'), date: full };
     const name = date.getFullYear() === now.getFullYear() ? monthDay().format(date) : sessionDay().format(date);
@@ -1877,7 +1893,7 @@
         const { time } = dateLabels(session);
         // A default title repeats the day heading, so the row shows its start time instead.
         const untitled = isDefaultTitle(session);
-        const label = untitled ? time + uiText(' 번역') : session.title;
+        const label = untitled ? uiPhrase('{time} 번역', 'Session at {time}', { time }) : session.title;
         const matches = text => text.normalize().toLocaleLowerCase('ko-KR').includes(query);
         if (query && !matches(session.title) && !matches(label)) continue;
         const day = dayHeading(session, now);
@@ -1894,7 +1910,7 @@
         const audio = session.audio_bytes > 0;
         const item = document.createElement('li');
         const button = document.createElement('button'); button.className = 'library-row'; button.type = 'button';
-        button.dataset.sessionId = session.id; button.title = session.title;
+        button.dataset.sessionId = session.id; button.title = untitled && document.documentElement.lang === 'en' ? label : session.title;
         button.toggleAttribute('data-audio', audio);
         const copy = document.createElement('span');
         const title = document.createElement('strong'); title.textContent = label;
@@ -1913,14 +1929,20 @@
         // A narrow window drops the caption count first, so the recording stays in view.
         const facts = [
           [!untitled && time, 'time'],
-          [session.speaker_count > 0 && uiText('화자 ') + session.speaker_count.toLocaleString('ko-KR') + uiText('명'), 'span'],
+          [session.speaker_count > 0 && uiCount(session.speaker_count, '화자 {n}명', 'speaker', 'speakers'), 'span'],
           [session.caption_count > 0 ? countCaptions(session.caption_count) : uiText('자막 없음'), 'span', 'meta-captions'],
-          [audio && uiText('녹음 ') + sizeLabel(session.audio_bytes), 'span']
+          [audio && uiText('녹음 ') + sizeLabel(session.audio_bytes), 'span', 'meta-audio']
         ].filter(([value]) => value);
         facts.forEach(([value, tag, name], index) => {
           const fact = document.createElement(tag);
           if (name) fact.className = name;
           fact.textContent = (index ? ' · ' : '') + value;
+          if (name === 'meta-audio' && document.documentElement.lang === 'en') {
+            const prefix = document.createElement('span');
+            prefix.textContent = uiText('녹음 ');
+            fact.replaceChildren(index ? ' · ' : '', prefix, sizeLabel(session.audio_bytes));
+            fact.setAttribute('aria-label', value);
+          }
           meta.append(fact);
         });
         const duration = document.createElement('span'); duration.className = 'library-row-length'; duration.textContent = lengthLabel(session.elapsed_ms);
@@ -1934,7 +1956,7 @@
         const trash = document.createElement('button'); trash.className = 'session-trash-button library-trash'; trash.type = 'button';
         trash.dataset.trashSessionId = session.id; trash.title = uiText('휴지통으로 이동');
         trash.append(trashIcon.cloneNode(true));
-        trash.setAttribute('aria-label', session.title + uiText(' 삭제'));
+        trash.setAttribute('aria-label', uiPhrase('{title} 삭제', 'Move {title} to Trash', { title: label }));
         copy.append(title, meta); button.append(icon, copy, duration); item.append(button, trash); list.append(item);
         libraryRows.set(session.id, button);
       }
@@ -1976,7 +1998,9 @@
     if (home) renderLibraryRows();
     if (selected) {
       const { day, time } = dateLabels(selected);
-      setText(dom.archiveTitle, selected.title);
+      const title = document.documentElement.lang === 'en' && isDefaultTitle(selected)
+        ? uiPhrase('{time} 번역', 'Session at {time}', { time }) : selected.title;
+      setText(dom.archiveTitle, title);
       setText(dom.archiveMeta, [day, time, formatTime(selected.elapsed_ms), countCaptions(selected.caption_count), selected.audio_bytes ? uiText('녹음 ') + size(selected.audio_bytes) : uiText('자막만 저장됨')].filter(Boolean).join(' · '));
     }
     if (!dom.review.hidden) {
@@ -2053,7 +2077,7 @@
       if (input === 'active') badge(id, uiText('연결됨'), 'ok');
       else if (input === 'starting') badge(id, uiText('연결 중'));
       else if (input === 'error') badge(id, uiText('확인 필요'), 'warning');
-      else badge(id, uiText('사용 시 확인'));
+      else badge(id, uiText('사용할 때 확인'));
     };
     inputBadge('system-access', system);
     if (desktop) {
@@ -2064,12 +2088,12 @@
         mic === 'error' ? uiText('기본 입력 장치와 마이크 음소거 상태를 확인하세요.') :
         uiText('기본 입력 장치로 내 목소리를 번역합니다.'));
     } else {
-      const labels = { authorized:uiText('허용됨'), denied:uiText('허용 안 됨'), restricted:uiText('사용 제한'), undetermined:uiText('사용 시 요청'), unknown:uiText('사용 시 확인') };
+      const labels = { authorized:uiText('허용됨'), denied:uiText('허용 안 됨'), restricted:uiText('사용 제한'), undetermined:uiText('처음 사용할 때 요청'), unknown:uiText('사용할 때 확인') };
       badge('mic-access', labels[micAccess], micAccess === 'authorized' ? 'ok' :
         ['denied','restricted'].includes(micAccess) ? 'warning' : '');
       setText($('mic-access-help'), micAccess === 'restricted' ? uiText('이 Mac의 사용 제한을 확인하거나 관리자에게 문의하세요.') :
         micAccess === 'denied' ? uiText('시스템 설정에서 CueThread의 마이크 접근을 허용하세요.') :
-        micCovered ? uiText('덮개가 닫혀 있어 내장 마이크를 사용할 수 없어요.') :
+        micCovered ? uiText('덮개가 닫혀 있어 내장 마이크를 사용할 수 없습니다.') :
         uiText('마이크를 켜면 내 목소리도 번역합니다.'));
       setText($('system-access-help'), system === 'error' ? uiText('출력 장치와 시스템 오디오 녹음 설정을 확인하세요.') :
         uiText('화면 녹화 없이 소리만 사용합니다.'));
@@ -2088,14 +2112,14 @@
     dom.recovery.hidden = allowed || restricted;
     if (allowed) {
       dom.notice.classList.add('access-restored');
-      setText(dom.noticeTitle, uiText('마이크 접근이 허용됐어요'));
+      setText(dom.noticeTitle, uiText('마이크 접근이 허용되었습니다'));
       setText(dom.noticeText, uiText('내 목소리를 번역하려면 마이크를 다시 켜세요.'));
     } else if (restricted) {
-      setText(dom.noticeTitle, uiText('마이크 사용이 제한돼 있어요'));
+      setText(dom.noticeTitle, uiText('마이크 사용이 제한되어 있습니다'));
       setText(dom.noticeText, $('mic-access-help').textContent);
     } else {
-      setText(dom.noticeTitle, !isMic ? uiText('시스템 소리를 연결하지 못했어요') :
-        desktop ? uiText('마이크를 연결하지 못했어요') : uiText('마이크 권한이 필요해요'));
+      setText(dom.noticeTitle, !isMic ? uiText('시스템 소리에 연결할 수 없습니다') :
+        desktop ? uiText('마이크에 연결할 수 없습니다') : uiText('마이크 권한이 필요합니다'));
       setText(dom.noticeText, settingsFailure || state.notice_message || state.status);
     }
   }
@@ -2174,6 +2198,7 @@
     languageMenu.setAttribute('aria-label', heading);
     setText($('language-heading'), heading);
     vocab.hidden = language?.target === 'en';
+    $('translation-settings-heading').hidden = !supported && vocab.hidden;
     dom.list.setAttribute('aria-label', state.captionTarget === 'en' ? uiText('영어 자막') : uiText('한국어 자막'));
     if (modern) {
       const locked = active() || !!state.translations?.reviewing;
@@ -2183,16 +2208,15 @@
       locale.value = language.locale;
       speechLanguage.value = language.recognition;
       speechLanguage.disabled = locked || !supported || language.forced;
-      const notice = uiText(language.error || '') || (locked ? uiText('번역을 마친 뒤 변경할 수 있어요.')
-        : language.forced ? uiText('실행 환경에서 자동 인식을 지정했습니다.') : '');
-      setText($('language-help'), notice || uiText('언어를 잘못 감지할 때만 변경하세요. 앱을 다시 열면 자동으로 돌아갑니다.'));
+      const notice = uiText(language.error || '') || (locked ? uiText('번역이 끝난 뒤 변경하세요.')
+        : language.forced ? uiText('현재 환경에서는 자동 인식만 사용할 수 있습니다.') : '');
+      setText($('language-help'), notice || uiText('언어를 잘못 감지할 때만 선택하세요. 앱을 다시 열면 자동 감지로 돌아갑니다.'));
       setText($('route-notice'), notice);
       display.value = language.show_original ? 'both' : 'translation';
       display.disabled = !supported;
       route.disabled = !supported;
       const title = language.target === 'en' ? uiText('영어로 번역') : uiText('한국어로 번역');
       setText($('source-language'), title);
-      setText($('translation-settings-heading'), title);
       route.setAttribute('aria-label', title);
       for (const option of targets) {
         option.disabled = speechLanguage.disabled;
@@ -2200,17 +2224,16 @@
       }
       return;
     }
-    setText($('translation-settings-heading'), uiText('번역'));
     speechLanguage.disabled = !language || active() || language.forced;
     speechLanguage.value = state.bilingual ? 'auto' : 'en';
     setText($('language-help'), language?.error || (language?.forced
-      ? uiText('실행 환경에서 자동 인식을 지정했습니다.')
-      : active() ? uiText('번역을 마친 뒤 변경할 수 있어요.')
+      ? uiText('현재 환경에서는 자동 인식만 사용할 수 있습니다.')
+      : active() ? uiText('번역이 끝난 뒤 변경하세요.')
       : uiText('한 문장에 두 언어가 섞이면 정확도가 낮아질 수 있습니다.')));
     setText($('source-language'), state.bilingual ? uiText('한·영 자동') : uiText('영어'));
     route.disabled = !language;
     if (!language && !languageMenu.hidden) toggleLanguageMenu(false);
-    route.setAttribute('aria-label', state.bilingual ? uiText('영어·한국어 자동 인식, 한국어 자막') : uiText('영어 고정, 한국어 자막'));
+    route.setAttribute('aria-label', state.bilingual ? uiText('영어·한국어 자동 인식, 한국어 자막') : uiText('영어만 인식, 한국어 자막'));
     for (const option of languageOptions) {
       option.disabled = speechLanguage.disabled;
       option.setAttribute('aria-pressed', String(option.dataset.mode === speechLanguage.value));
@@ -2267,15 +2290,15 @@
     dom.notice.dataset.action = action;
     dom.notice.classList.toggle('error', state.phase === 'error' && !action);
     const notices = {
-      models: state.models.installing ? uiText('로컬 모델을 준비하고 있어요') : uiText('로컬 모델을 설치해 주세요'),
-      lag: uiText('이번 번역에서 자막이 밀렸어요'),
-      retry_translation: uiText('번역에 실패했어요'),
+      models: state.models.installing ? uiText('기기에서 모델 준비 중') : uiText('이 기기에 모델을 설치하세요'),
+      lag: uiText('자막이 늦게 표시되었습니다'),
+      retry_translation: uiText('번역하지 못했습니다'),
     };
-    setText(dom.noticeTitle, notices[action] || (inputError ? uiText('오디오 입력을 확인해 주세요') : uiText('번역을 계속할 수 없어요')));
+    setText(dom.noticeTitle, notices[action] || (inputError ? uiText('오디오 입력을 확인해 주세요') : uiText('번역을 계속할 수 없습니다')));
     setText(dom.noticeText, state.notice_message || (action === 'models' ? state.models.message || uiText('음성 인식과 번역 모델이 필요합니다.') : state.status));
     const languageRoute = state.language?.target ? $('source-language').textContent : state.bilingual ? uiText('영어·한국어 → 한국어') : uiText('영어 → 한국어');
     const activity = recording ? renderActivity() : '';
-    const listening = state.language?.target || state.bilingual ? uiText('선택한 입력에서 음성을 듣고 있어요.') : uiText('선택한 입력에서 영어를 듣고 있어요.');
+    const listening = state.language?.target || state.bilingual ? uiText('음성을 듣고 있습니다.') : uiText('영어 음성을 듣고 있습니다.');
     setText(dom.status, !recording && state.models.installing ? uiText('상단의 모델 버튼에서 진행 상황을 확인하세요.')
       : noInputs() ? (recording ? uiText('입력을 켜면 이어집니다. 지금까지의 자막은 유지돼요.') : uiText('시스템 소리나 마이크를 켜서 입력을 선택하세요.'))
       : needsAttention ? languageRoute + uiText(' · 이 기기에서 음성 인식')
@@ -2296,25 +2319,25 @@
     const suggested = profileById(state.models.recommended);
     const preset = measured && uiText(state.translations?.items.find(item => item.id === state.translations.local)?.preset);
     const readyTitle = preset ? '‘' + preset + uiText('’ 구성 준비 완료') : uiText('번역 준비 완료');
-    setText($('empty-title'), slower ? uiText('자막이 밀릴 수 있어요') : noInputs() ? uiText('소리를 선택해 주세요') : measured ? readyTitle : uiText('실시간 번역'));
+    setText($('empty-title'), slower ? uiText('자막이 늦게 표시될 수 있습니다') : noInputs() ? uiText('번역할 소리를 선택하세요') : measured ? readyTitle : uiText('실시간 번역'));
     $('suggest-model').hidden = !slower;
     if (slower) setText($('suggest-model'), suggested && suggested.id !== state.models.active ? suggested.name + uiText(' 구성 보기') : uiText('성능 다시 확인하기'));
     const holdKey = shortcuts.holdKey();
     setText($('empty-instruction'), slower ? text(state.models.reason)
       : noInputs() ? uiText('시스템 소리나 마이크를 켜세요.')
-      : holdKey ? uiText('번역을 시작한 뒤 ') + holdKey + uiText(' 키를 누른 채 말하세요.')
-      : state.language?.target ? uiText('영상이나 회의 소리를 자막으로 확인하세요.')
+      : holdKey ? uiPhrase('번역을 시작한 뒤 {key} 키를 누른 채 말하세요.', 'Start translation, then hold {key} while you speak.', { key: holdKey })
+      : state.language?.target ? uiText('영상이나 회의의 음성을 실시간으로 번역합니다.')
       : state.bilingual ? uiText('영어는 한국어로 번역하고, 한국어는 그대로 표시합니다.')
       : state.inputs.microphone.enabled ? uiText('영어로 말하면 한국어 자막이 표시됩니다.')
-      : uiText('영어 영상을 보거나 회의에 참여하고 계신가요?'));
+      : uiText('번역할 영어 영상이나 회의 소리를 재생하세요.'));
     if (prepareModels) {
       const waiting = scanning || jobBusy();
-      setText($('empty-title'), waiting ? status.title : status.kind === 'error' ? uiText('설치를 마치지 못했어요') : status.kind === 'select' ? uiText('사용할 모델을 선택하세요') : uiText('모델 설치가 필요해요'));
-      setText($('empty-instruction'), scanning ? uiText('설치한 모델을 확인하고 있어요.') :
-        status.kind === 'paused' ? uiText('이어서 받을 수 있어요. 받은 파일은 그대로 남아 있습니다.') :
-        waiting ? uiText('창을 닫아도 앱이 열려 있으면 설치가 계속됩니다.') :
+      setText($('empty-title'), waiting ? status.title : status.kind === 'error' ? uiText('설치를 완료하지 못했습니다') : status.kind === 'select' ? uiText('모델을 선택하세요') : uiText('모델 설치가 필요합니다'));
+      setText($('empty-instruction'), scanning ? uiText('설치된 모델을 확인하는 중입니다.') :
+        status.kind === 'paused' ? uiText('이미 받은 파일은 유지됩니다. 다운로드를 이어서 진행할 수 있습니다.') :
+        waiting ? uiText('앱을 종료하지 않으면 창을 닫아도 설치가 계속됩니다.') :
         status.kind === 'error' ? uiText('아래 버튼을 눌러 원인을 확인하고 다시 시도하세요.') :
-        status.kind === 'select' ? uiText('이미 설치한 구성으로 바로 시작할 수 있어요.') : uiText('음성 인식과 번역에 사용할 모델을 설치하세요.'));
+        status.kind === 'select' ? uiText('설치된 구성으로 바로 시작할 수 있습니다.') : uiText('음성 인식과 번역에 사용할 모델을 설치하세요.'));
     }
     renderAccess(action);
     renderLibrary(); renderInputs(); syncTimer();
@@ -2339,10 +2362,10 @@
     const whisper = ['turbo', 'wsmall'].includes(profileById(state.models.active)?.qwen);
     $('term-asr').hidden = !asrTermsSupported;
     $('use-asr-terms').disabled = whisper || !asrTermsSupported;
-    setText($('asr-terms-help'), whisper ? uiText('Whisper에서는 한국어 표기를 입력한 용어만 번역에 사용해요.') : uiText(termsHelp));
+    setText($('asr-terms-help'), whisper ? uiText('Whisper에서는 한국어 표기가 있는 용어만 번역에 사용합니다.') : uiText(termsHelp));
     const count = savedTerms.terms.length;
     const enabled = !$('use-asr-terms').disabled && savedTerms.enabled;
-    setText($('term-count'), count ? count + uiText('개') + (enabled ? uiText(' · 인식에 사용 중') : '') : uiText('선택 사항'));
+    setText($('term-count'), count ? uiCount(count, '{n}개', 'term', 'terms') + (enabled ? uiText(' · 인식에 사용 중') : '') : '');
   }
   function addTerm(pair = ['', '']) {
     const row = document.createElement('div');
@@ -2384,8 +2407,9 @@
     $('add-term').disabled = entries.childElementCount >= 8;
     $('save-terms').disabled = !dirty || savingTerms || active();
     $('undo-terms').hidden = !dirty;
-    setText(termNote, active() ? uiText('번역을 마친 뒤 수정할 수 있어요.') : dirty ? uiText('아직 저장하지 않은 변경 사항이 있습니다.') : '');
-    [...entries.children].forEach((row,i) => row.lastElementChild.setAttribute('aria-label', (i+1)+uiText('번째 용어 삭제')));
+    setText(termNote, active() ? uiText('번역이 끝난 뒤 수정하세요.') : dirty ? uiText('아직 저장하지 않은 변경 사항이 있습니다.') : '');
+    [...entries.children].forEach((row,i) => row.lastElementChild.setAttribute('aria-label',
+      uiPhrase('{n}번째 용어 삭제', 'Remove term {n}', { n: i + 1 })));
   }
   function resetTerms() {
     entries.replaceChildren();
@@ -2418,12 +2442,12 @@
         asrTermsSupported = change.asr_supported;
         resetTerms();
         if (change.saved) setText(termNote, ($('use-asr-terms').disabled || !savedTerms.enabled) && savedTerms.terms.some(pair => !pair[1])
-          ? (!$('use-asr-terms').disabled ? uiText('저장했습니다. 한국어 표기가 없는 용어는 음성 인식을 켤 때만 사용됩니다.')
+          ? (!$('use-asr-terms').disabled ? uiText('저장했습니다. 한국어 표기가 없는 용어는 ‘영어 음성 인식에도 사용’을 켜야 적용됩니다.')
             : uiText('저장했습니다. 현재 모델은 한국어 표기를 입력한 용어만 번역에 사용합니다.'))
           : uiText('저장했습니다. 다음 번역부터 적용됩니다.'));
       } else {
         updateTerms();
-        setText(termNote, text(change.error));
+        setText(termNote, uiText(text(change.error)));
       }
     }
     if ($('term-fields').disabled !== (savingTerms || active())) {
@@ -2442,7 +2466,9 @@
     document.documentElement.dataset.target = snapshot.language?.target || 'ko';
     const language = snapshot.language;
     if (setUILocale(language?.locale === 'system' ? language.system_language || 'system' : language?.locale)) {
+      renderFolderLabels();
       for (const row of entries.children) {
+        setText(row.lastElementChild, uiText('삭제'));
         row.querySelectorAll('input').forEach((input, index) => {
           input.placeholder = index ? uiText('한국어 표기 (선택)') : uiText('영어 용어');
           input.setAttribute('aria-label', input.placeholder);
@@ -2544,10 +2570,10 @@
     if (!post(type)) return;
     if (type === 'start') {
       for (const input of Object.values(state.inputs)) { if (input.enabled) { input.state = 'starting'; input.signal = 'waiting'; } }
-      state.phase = 'starting'; state.status = uiText('선택한 입력과 음성 인식 모델을 준비하고 있어요…'); state.action = ''; elapsedAnchor = performance.now(); render();
+      state.phase = 'starting'; state.status = uiText('오디오 입력과 음성 인식 모델을 준비하는 중…'); state.action = ''; elapsedAnchor = performance.now(); render();
     } else {
       // The native process owns completion. Keep the stop control available until its snapshot arrives.
-      dom.status.textContent = uiText('입력을 멈추고 마지막 문장을 정리하고 있어요…');
+      dom.status.textContent = uiText('오디오 입력을 중지하고 마지막 문장을 번역하는 중…');
     }
   }
   dom.record.addEventListener('click', toggleRecording);
@@ -2556,12 +2582,12 @@
     const hasText = intent === 'recovery' || state.library.audio.enabled || state.library.audio.bytes || state.library.can_save || state.captions.some((caption) => caption.english || caption.korean) || state.history.older_count || state.history.newer_count;
     if (!hasText) { post(intent === 'new' ? 'prepare_session' : 'cancel_to_home'); return; }
     discardIntent = intent;
-    setText(dom.discardTitle, intent === 'new' ? uiText('현재 번역을 닫고 새 번역을 시작할까요?') : uiText('이 번역을 저장하지 않고 닫을까요?'));
-    setText(dom.discardHelp, state.library.audio.enabled || state.library.audio.bytes ? uiText('현재 자막과 녹음이 삭제됩니다.') : uiText('현재 자막은 번역 기록에 남지 않아요.'));
+    setText(dom.discardTitle, intent === 'new' ? uiText('현재 번역을 닫고 새 번역을 시작할까요?') : uiText('저장하지 않고 닫을까요?'));
+    setText(dom.discardHelp, state.library.audio.enabled || state.library.audio.bytes ? uiText('현재 자막과 녹음이 삭제됩니다.') : uiText('현재 자막은 번역 기록에 저장되지 않습니다.'));
     setText(dom.confirmDiscard, intent === 'new' ? uiText('닫고 새 번역 시작') : uiText('저장하지 않고 닫기'));
     if (intent === 'recovery') {
       setText(dom.discardTitle, uiText('저장하지 못한 녹음을 버릴까요?'));
-      setText(dom.discardHelp, uiText('이 녹음은 다시 복구할 수 없어요.'));
+      setText(dom.discardHelp, uiText('버린 녹음은 복구할 수 없습니다.'));
       setText(dom.confirmDiscard, uiText('녹음 버리기'));
     }
     dom.discardDialog.showModal();
@@ -2590,7 +2616,7 @@
     trashSessionId = session.id;
     audioOnly = onlyAudio;
     setText($('trash-title'), onlyAudio ? uiText('녹음만 삭제할까요?') : uiText('번역 기록을 삭제할까요?'));
-    setText($('trash-help'), onlyAudio ? uiText('녹음이 휴지통으로 이동합니다. 자막은 그대로 남아요.')
+    setText($('trash-help'), onlyAudio ? uiText('녹음만 휴지통으로 옮깁니다. 자막은 유지됩니다.')
       : session.audio_bytes ? uiText('자막과 녹음을 포함한 기록 폴더 전체가 휴지통으로 이동합니다.') : uiText('자막과 이 기록 폴더에 저장된 파일이 휴지통으로 이동합니다.'));
     setText(dom.trashTarget, session.title);
     dom.trashDialog.showModal();

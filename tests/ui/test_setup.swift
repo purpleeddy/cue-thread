@@ -43,8 +43,8 @@ let mock = """
     id, name, ...presetParts(id), asr: 'Qwen3-ASR ' + asr + ' 8-bit', translation: 'Hy-MT3 1.8B ' + quant,
     download_bytes: [2359203394, 2919299682, 4376384951, 3816288663][i],
     required_bytes: [2426312258, 2986408546, 4443493815, 3883397527][i],
-    reason:['저장 공간과 메모리 사용을 줄입니다.', '작은 음성 인식 모델과 정밀한 번역 모델을 사용합니다.',
-            '음성 인식에는 1.7B 모델을, 한국어 번역에는 1.8B 8비트 모델을 사용합니다.', '긴 발화 인식에 집중하고 번역 모델 크기를 줄입니다.'][i],
+    reason:['저장 공간과 메모리 사용을 줄입니다.', '0.6B로 음성을 인식하고 1.8B 8비트 모델로 번역합니다.',
+            '1.7B로 음성을 인식하고 1.8B 8비트 모델로 번역합니다.', '1.7B로 음성을 인식하고 1.8B 4비트 모델로 번역합니다.'][i],
     suitability: ['measured_good', 'estimated_good', 'possible_lag', 'unknown'][i],
     suitability_reason: ['실측 결과가 좋습니다.', '이 Mac의 성능에 잘 맞을 것으로 예상합니다.',
       '긴 문장을 인식할 때 번역이 늦어질 수 있습니다.', '아직 측정한 결과가 없습니다.'][i],
@@ -174,7 +174,9 @@ let mock = """
         !showsPart(component('asr','qwen17'),'음성 인식','Qwen3-ASR 1.7B 8-bit','2.47 GB') ||
         !showsPart(component('mt','hy18q8'),'한국어 번역','Hy-MT3 1.8B Q8_0','1.91 GB'))
       return 'the current configuration must own both model files exactly once';
-    if (!['정확도 우선','인식 속도','3.20배','최종 지연','552 ms'].every(text=>row.innerText.includes(text)) ||
+    if (!row.querySelector('.profile-performance span:last-child')?.title.includes('샘플 음성이 끝난 뒤'))
+      return 'missing translation delay definition';
+    if (!['정확도 우선','인식 속도','3.20배','번역 지연','552 ms'].every(text=>row.innerText.includes(text)) ||
         row.querySelectorAll('.installed-remove').length!==1 || !row.querySelector('.installed-remove').offsetHeight)
       return 'expected labelled performance and one delete button on the configuration';
     if (manage('accurate').getAttribute('aria-expanded')!==String(expanded) ||

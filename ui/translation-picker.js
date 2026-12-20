@@ -216,11 +216,14 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     if (!item) return;
     const provider = labels[item.provider];
     setText($('external-scope'), auto.checked
-      ? uiText('다음 문장부터 영어 원문을 ') + provider + uiText('에 보내 한국어로 번역합니다. 그사이 들어온 문장은 기기에서 번역합니다.')
+      ? uiText('다음 문장부터 영어 원문을 ') + provider + uiText('에 보내 한국어로 번역합니다. 응답을 기다리는 동안에는 이 기기에서 번역합니다.')
       : uiText('자막에서 ‘다시 번역’을 누르면\n해당 문장의 영어 원문만 ') + provider + uiText('에 보냅니다.'));
     const limit = $('automatic-limit');
     limit.hidden = !auto.checked || !Number.isInteger(data.live_timeout_s);
-    if (!limit.hidden) setText(limit, data.live_timeout_s + uiText('초 안에 응답이 없으면 기기 번역으로 전환합니다.'));
+    if (!limit.hidden) setText(limit, uiPhrase(
+      '{time} 안에 응답이 없으면 기기 번역으로 전환합니다.',
+      'If there’s no response within {time}, CueThread switches to on-device translation.',
+      { time: uiCount(data.live_timeout_s, '{n}초', 'second', 'seconds') }));
     setText($('confirm-translation'), auto.checked ? uiText('자동 번역 켜기') : uiText('선택한 문장만 허용'));
   }
 
@@ -439,13 +442,13 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
         : checking ? uiText('확인 중…') : issue === 'invalid' ? uiText('서명 확인 불가')
         : issue === 'failed' ? uiText('확인 실패') : uiText('찾지 못함'));
       error.hidden = !failed;
-      setText(error, failed ? failure : '');
+      setText(error, failed ? uiText(failure) : '');
       if (failed) button.setAttribute('aria-describedby', error.id);
       else if (linked && issue) button.setAttribute('aria-describedby', status.id);
       else if (linked || button.hidden) button.removeAttribute('aria-describedby');
       else button.setAttribute('aria-describedby', 'labs-help');
       count.hidden = !linked || !!issue || failed;
-      setText(count, count.hidden ? '' : uiText('연결됨 · 모델 ') + counts[id] + uiText('개'));
+      setText(count, count.hidden ? '' : uiText('연결됨') + ' · ' + uiCount(counts[id], '모델 {n}개', 'model', 'models'));
       // A verified CLI that is not linked yet says so beside its connect action.
       ready.hidden = linked || !status.hidden;
       entry.dataset.state = failed ? 'failed' : pending ? 'pending' : !status.hidden ? (checking ? 'checking' : 'issue')
@@ -527,7 +530,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       const id = button.dataset.provider;
       button.hidden = !counts[id];
       setText(button.lastElementChild, String(counts[id]));
-      button.setAttribute('aria-label', labels[id] + uiText(' 모델 ') + counts[id] + uiText('개'));
+      button.setAttribute('aria-label', labels[id] + ' ' + uiCount(counts[id], '모델 {n}개', 'model', 'models'));
       button.setAttribute('aria-pressed', String(id === provider));
     }
     renderProviders(counts);
@@ -565,15 +568,17 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     if (!connectionAttempt && !data.connecting
         && (data.connection_error || !includes(data.providers, requestedSource))) requestedSource = '';
     let help = '';
-    if (locked()) help = uiText('번역을 준비할 때 변경할 수 있습니다.');
+    if (locked()) help = uiText('번역을 시작하기 전에 변경하세요.');
     else if (inLabs && !managing && data.provider_issues?.[provider])
       help = uiText('CLI를 확인할 수 없습니다. 연결 관리에서 다시 찾아보세요.');
-    else if (!inLabs && !part && direct()) help = labels[current.provider] + uiText('의 응답을 기다릴 때는 기기에서 번역합니다.');
+    else if (!inLabs && !part && direct()) help = uiPhrase(
+      '{service}의 응답을 기다리는 동안 이 기기에서 번역합니다.',
+      'New sentences are translated on this device while you wait for {service}.', { service: labels[current.provider] });
     else if (!inLabs && part) {
       if (part === 'asr' && ['live', 'starting'].includes(getState().phase))
         help = uiText('음성 인식은 번역을 중지한 뒤 바꿀 수 있습니다.');
-      else if (external(current)) help = uiText('모델을 바꾸면 ') + modeLabel() + uiText('이 꺼집니다.');
-      else if (part === 'mt' && ['live', 'starting'].includes(getState().phase)) help = uiText('설치된 번역 모델은 다음 발화부터 적용됩니다.');
+      else if (external(current)) help = uiPhrase('모델을 바꾸면 {mode}이 꺼집니다.', 'Changing models turns off {mode}.', { mode: modeLabel() });
+      else if (part === 'mt' && ['live', 'starting'].includes(getState().phase)) help = uiText('선택한 번역 모델은 다음 문장부터 적용됩니다.');
     }
     setText($('choice-help'), help);
     renderSources(counts, connected, showLabs);
@@ -649,7 +654,9 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     choices = new Map((data.items || []).filter(item => item && typeof item.name === 'string'
       && typeof item.id === 'string' && Object.hasOwn(labels, item.provider)
       && (!external(item) || (includes(data.providers, item.provider)
-        && Array.isArray(item.efforts)))).map(item => [item.id, item.preset ? { ...item, preset: uiText(item.preset) } : item]));
+        && Array.isArray(item.efforts)))).map(item => [item.id, {
+          ...item, preset: uiText(item.preset), warning: uiText(item.warning), detail: uiText(item.detail)
+        }]));
     current = choices.get(data.selected);
     local = choices.get(data.local);
     acknowledgeConnection();
@@ -684,7 +691,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       ? uiText('음성은 이 기기에서만 처리합니다. 실험실에서는 허용한 영어 원문만 외부로 보냅니다.')
       : uiText(localPrivacy));
     const strip = $('translation-strip');
-    const notice = data.notice || '';
+    const notice = uiText(data.notice || '');
     strip.hidden = !!state.library.selected || (!outside && !notice);
     $('return-local').hidden = !outside;
     const stop = direct() ? uiText('기기 번역으로 전환') : uiText('재번역 끄기');
@@ -700,7 +707,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       const mode = lost || !outside ? '' : direct() ? uiText('자동 번역') : reviewing ? uiText('재번역 중…') : uiText('재번역');
       const meta = lost ? [uiText('CLI를 확인할 수 없습니다.')] : !outside ? []
         : [named && !name.includes(service.split(' ')[0]) && service, uiText('추론 ') + effortLabel(data.effort),
-          !direct() && uiText('선택한 문장만'), data.skipped && uiText('기기 번역 ') + data.skipped + uiText('문장')].filter(Boolean);
+          !direct() && uiText('선택한 문장만'), data.skipped && uiCount(data.skipped, '기기 번역 {n}문장', 'sentence translated on device', 'sentences translated on device')].filter(Boolean);
       const warning = lost ? '' : notice;
       strip.dataset.mode = lost ? 'issue' : !outside ? 'notice' : direct() ? 'auto' : 'manual';
       strip.toggleAttribute('data-busy', named && !!reviewing);

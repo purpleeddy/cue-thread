@@ -98,8 +98,14 @@ const captionModels = (() => {
         for (const part of components) {
           if (keys.includes(part.id)) continue;
           const shared = remaining.filter(p => parts(p).some(other => other.id === part.id));
-          if (shared.length) part.note = '‘' + shared[0].name + '’' +
-            (shared.length === 1 ? uiText('에서도 사용') : uiText(' 외 ') + (shared.length - 1) + uiText('개 구성에서 사용'));
+          if (shared.length) {
+            const name = shared[0].name;
+            part.note = shared.length === 1
+              ? uiPhrase('‘{name}’에서도 사용', 'Also used by “{name}”', { name })
+              : uiPhrase('‘{name}’ 외 {others}에서 사용', 'Also used by “{name}” and {others}', {
+                name, others: uiCount(shared.length - 1, '{n}개 구성', 'other preset', 'other presets')
+              });
+          }
         }
         const impact = affected.slice(1).map(key => models.profiles.find(p => p.id === key)?.name || key);
         if (impact.length) info.push(uiText('다시 설치해야 하는 구성 · ') + impact.slice(0, 3).join(', ') +
@@ -107,11 +113,12 @@ const captionModels = (() => {
       }
       if (models.speaker_profile?.installed) components.push(...parts(models.speaker_profile));
     }
-    const what = speaker ? uiText('모델') : uiText('구성');
     return {
       id, keys, components, info: info.filter(Boolean).join('\n'),
-      title: bulk ? uiText('음성 인식·번역 모델을 삭제할까요?') : '‘' + profile.name + '’ ' + what + uiText('을 삭제할까요?'),
-      confirm: bulk ? uiText('일괄 삭제') : what + uiText(' 삭제'),
+      title: bulk ? uiText('음성 인식·번역 모델을 삭제할까요?') : speaker
+        ? uiPhrase('‘{name}’ 모델을 삭제할까요?', 'Remove the “{name}” model?', { name: profile.name })
+        : uiPhrase('‘{name}’ 구성을 삭제할까요?', 'Remove the “{name}” preset?', { name: profile.name }),
+      confirm: bulk ? uiText('일괄 삭제') : speaker ? uiText('모델 삭제') : uiText('구성 삭제'),
       command: bulk ? 'clear_models' : id === models.active ? 'remove_current_profile' : 'remove_profile',
       token: bulk ? models.clear_token : profile.removal_token,
       bytes: bulk ? models.clear_bytes : profile.removal_bytes
@@ -127,12 +134,12 @@ const captionModels = (() => {
       return other && choices.find(p => translator(p) === translator(other));
     };
     const current = reuse(models.current);
-    if (current) return { profile: current, reason: uiText('사용 중인 번역 모델을 그대로 써요.') };
+    if (current) return { profile: current, reason: uiText('사용 중인 번역 모델을 유지합니다.') };
     const installed = choices.find(p => p.installed) || choices.find(p => p.mt_installed);
-    if (installed) return { profile: installed, reason: uiText('이미 설치된 번역 모델을 선택했어요.') };
+    if (installed) return { profile: installed, reason: uiText('설치된 번역 모델을 선택했습니다.') };
     const recommended = reuse(models.recommended);
-    if (recommended) return { profile: recommended, reason: uiText('추천 구성의 번역 모델을 선택했어요.') };
-    return { profile: choices[0], reason: uiText('함께 쓸 수 있는 번역 모델을 선택했어요.') };
+    if (recommended) return { profile: recommended, reason: uiText('추천 구성의 번역 모델을 선택했습니다.') };
+    return { profile: choices[0], reason: uiText('호환되는 번역 모델을 선택했습니다.') };
   }
 
   function options(part, state, { enoughSpace, size, space, modelLocked, busy }) {
@@ -171,7 +178,8 @@ const captionModels = (() => {
       const consequences = [
         needsFiles && space(p),
         downloading && uiText('파일만 받습니다. 번역을 중지한 뒤 적용할 수 있습니다.'),
-        !downloading && changedPair && uiText('한국어 번역도 ') + p.translation + uiText(' 모델로 바뀝니다.'),
+        !downloading && changedPair && uiPhrase('{role} 모델도 {model}로 변경됩니다.',
+          'The translation model will also switch to {model}.', { role: uiText('한국어 번역'), model: p.translation }),
         !downloading && warning
       ].filter(Boolean);
       return {
