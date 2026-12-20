@@ -17,7 +17,9 @@ func source(_ name: String) throws -> String {
 }
 
 let checks = try String(contentsOfFile: "tests/ui/controls.js", encoding: .utf8)
-let scripts = try ["shortcuts.js", "caption-models.js", "translation-picker.js", "app.js"].map(
+let scripts = try [
+  "locale.js", "shortcuts.js", "caption-models.js", "translation-picker.js", "app.js",
+].map(
   source
 ).joined(
   separator: "\n")

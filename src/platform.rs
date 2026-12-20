@@ -10,6 +10,7 @@ type UiCallback = extern "C" fn(*const c_char);
 type AudioCallback = extern "C" fn(u64, u32, u64, *const c_char);
 
 unsafe extern "C" {
+    fn ct_prefers_korean() -> bool;
     fn ct_recording_default() -> bool;
     fn ct_save_recording_default(enabled: bool);
     fn ct_window_run(html: *const c_char, callback: UiCallback);
@@ -170,6 +171,10 @@ extern "C" fn audio_event(session: u64, source: u32, epoch: u64, pointer: *const
             event,
         });
     }
+}
+
+pub fn prefers_korean() -> bool {
+    unsafe { ct_prefers_korean() }
 }
 
 pub fn recording_default() -> bool {

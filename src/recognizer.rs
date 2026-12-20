@@ -238,6 +238,10 @@ fn available(root: &Path, _verify_abi: bool) -> bool {
     true
 }
 
+fn fixed_korean() -> bool {
+    std::env::var_os("CUETHREAD_FIXED_KOREAN").is_some_and(|v| v == "1")
+}
+
 fn open(root: &Path) -> Result<Box<dyn Recognizer>> {
     let automatic = std::env::var_os("CUETHREAD_BILINGUAL").is_some_and(|v| v == "1");
     let whisper = root.join("model.bin");

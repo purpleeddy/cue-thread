@@ -1,0 +1,402 @@
+[
+  {
+    "id": "1jwv9Tjuu28",
+    "category": "테크대담",
+    "title": "(테크수다 13회) 인풋 / 아웃풋 디바이스의 미래와 우리의 상상",
+    "channel": "테크수다",
+    "start_ms": 341000,
+    "duration_ms": 12000,
+    "pcm_sha256": "b787d9db2fb824957eed8d890ff80958f2d83fde4d7d5f7501877490e5da532f",
+    "split": "development",
+    "checks": [
+      [
+        "크게\\s*변한|크게\\s*바뀐",
+        "much.{0,8}chang|chang.{0,15}(much|lot|significant)|major.{0,8}chang"
+      ],
+      [
+        "빠르|빨라",
+        "faster|quicker|speed"
+      ]
+    ]
+  },
+  {
+    "id": "3QBlIvMP3PI",
+    "category": "클라우드패널",
+    "title": "글로벌 4대 퍼블릭클라우드 서비스 전문가 패널토크 프리미엄 웨비나: OCI, AWS, Azure, GCP",
+    "channel": "토크아이티(Talk IT)",
+    "start_ms": 340500,
+    "duration_ms": 13000,
+    "pcm_sha256": "ece2c2c79778fc68df8e393ae9c1e6dd395c2e08723be6a08c2127104a011c38",
+    "split": "development",
+    "checks": [
+      [
+        "오라클\\s*클라우드|oracle cloud",
+        "oracle cloud"
+      ],
+      [
+        "머신\\s*러닝|machine learning",
+        "machine learning"
+      ]
+    ]
+  },
+  {
+    "id": "InsntOcybLU",
+    "category": "AI패널",
+    "title": "[AI&Cloud] 01. 패널토크 - Google AI : 누구나 사용할 수 있는 AI 의 미래(장혜덕, 최종혁, 성원용 교수)",
+    "channel": "Google for Developers Korea ",
+    "start_ms": 340000,
+    "duration_ms": 13500,
+    "pcm_sha256": "5363c6d34df353a905d66bb22d75d392c3394bb5290ae5561ee4525248a2fbcc",
+    "split": "development",
+    "checks": [
+      [
+        "음성\\s*인식",
+        "(speech|voice|audio) recognition"
+      ],
+      [
+        "1990|천구백구십",
+        "1990|nineties|90s"
+      ]
+    ]
+  },
+  {
+    "id": "OeZpogx7BKM",
+    "category": "AI패널",
+    "title": "MSC 2026 | 패널 토크: Microsoft Agentic AI Startup Alliance (RLWRLD, SolverX, MOTIF, Enhans)",
+    "channel": "Microsoft Korea",
+    "start_ms": 340000,
+    "duration_ms": 14000,
+    "pcm_sha256": "ead816d9ff7bc352bd2db69d990004964df245c059c4fefe2dbed1f09605bbd1",
+    "split": "development",
+    "checks": [
+      [
+        "파운데이션\\s*모델|foundation model",
+        "foundation(al)? models?"
+      ],
+      [
+        "정부\\s*사업",
+        "government.{0,25}(business|project|program|initiative|work|contract)"
+      ]
+    ]
+  },
+  {
+    "id": "wEVPnYOuAf8",
+    "category": "기술발표",
+    "title": "[12월 우아한테크세미나] 올해의 기술 콘퍼런스, 핵심만 골라봤습니다 – LLM 편",
+    "channel": "우아한테크",
+    "start_ms": 340000,
+    "duration_ms": 10000,
+    "pcm_sha256": "8348eec3a2ef1e8e7d47ca4f3f49f276046b2510e28c9cef566cf9da077861e9",
+    "split": "development",
+    "checks": [
+      [
+        "테이블\\s*조건",
+        "table.{0,16}(condition|constraint|criteria)|condition.{0,12}table"
+      ],
+      [
+        "(sql|에스큐엘|시퀄)\\s*함수",
+        "(sql|sequel) function"
+      ]
+    ]
+  },
+  {
+    "id": "-y6GHs5WtMY",
+    "category": "개발자인터뷰",
+    "title": "1인 개발로 시작한 앱 글로벌 연매출 337억 달성한 방법 | 조코딩의 팟캐스트 #9",
+    "channel": "조코딩 JoCoding",
+    "start_ms": 340000,
+    "duration_ms": 14000,
+    "pcm_sha256": "cf4092642fc9203be0f33cbcec065a14ec7fa75251be27bf8bbb0a00c5b995e6",
+    "split": "development",
+    "checks": [
+      [
+        "알람\\s*앱",
+        "alarm( clock)? app"
+      ],
+      [
+        "스마트폰",
+        "smart\\s*phone"
+      ]
+    ]
+  },
+  {
+    "id": "1d9tejkK6ZM",
+    "category": "테크대담",
+    "title": "(테크수다 10회) 마우스의 한계, 마우스를 넘어선 그 것?",
+    "channel": "테크수다",
+    "start_ms": 365000,
+    "duration_ms": 14000,
+    "pcm_sha256": "f2e45ef71b6b7a46cf7d32f0845168372e611652da0177c27ba6523a124a044e",
+    "split": "development",
+    "checks": [
+      [
+        "효율",
+        "efficien|efficacy"
+      ],
+      [
+        "인풋\\s*아웃풋|input.{0,8}output|입출력",
+        "input.{0,10}output"
+      ]
+    ]
+  },
+  {
+    "id": "MryUX7aTI5k",
+    "category": "실리콘밸리패널",
+    "title": "[실리콘밸리의 한국인 2회]패널토크 : 모더레이터  조성문 패널  오태호, 정진호, Mike Kim",
+    "channel": "Startup Alliance Korea",
+    "start_ms": 354000,
+    "duration_ms": 14000,
+    "pcm_sha256": "b0efbb3e7cd3f09065dc0c64b3deb80c804f7ea91bd3937f1868ba394dd87e39",
+    "split": "development",
+    "checks": [
+      [
+        "백\\s*프로|100\\s*(%|프로|퍼센트)",
+        "100\\s*(%|percent)|hundred percent"
+      ],
+      [
+        "부모님",
+        "parents"
+      ]
+    ]
+  },
+  {
+    "id": "tYvQq-MRyx0",
+    "category": "개발자인터뷰",
+    "title": "외주 개발 곧 사라진다, AI 네이티브 전환한 IT 에이전시 대표가 단언한 진짜 이유 (똑똑한개발자 서장원 대표님)",
+    "channel": "빌더 조쉬 Builder Josh",
+    "start_ms": 353000,
+    "duration_ms": 14000,
+    "pcm_sha256": "35c6bb43f52db73a526254672adfb5a736d8b2bd80ee872527cbbeace329446e",
+    "split": "development",
+    "checks": [
+      [
+        "두려움",
+        "fear|afraid|scared|anxi|worr"
+      ],
+      [
+        "솔직한\\s*답변",
+        "(honest|frank|candid|sincere).{0,10}(answer|response)|honesty"
+      ]
+    ]
+  },
+  {
+    "id": "dmo3d2aGoxY",
+    "category": "개발강의",
+    "title": "[개발자영어 #1] 개발자에게 영어가 중요한 이유",
+    "channel": "박재호",
+    "start_ms": 342000,
+    "duration_ms": 11000,
+    "pcm_sha256": "a58330b0a4f353a22f412b9cc8a5d15b34e2b4ed1fc2d79093480b74d212d861",
+    "split": "development",
+    "checks": [
+      [
+        "오픈\\s*소스|open source",
+        "open[- ]source"
+      ],
+      [
+        "영어",
+        "english"
+      ]
+    ]
+  },
+  {
+    "id": "jKoTZex_m84",
+    "category": "개발패널",
+    "title": "디브온 DevOn 2011 - 개발자의 미래 (김택진 이재웅 허진호)",
+    "channel": "윤석찬 (Channy Yun)",
+    "start_ms": 340000,
+    "duration_ms": 14000,
+    "pcm_sha256": "dce893680c259b0b0c5df6a40ada5aabd0ea90eb98b37930a02be6e00e5bdaa1",
+    "split": "development",
+    "checks": [
+      [
+        "소셜\\s*벤처",
+        "social (venture|enterprise|business)"
+      ],
+      [
+        "경영\\s*기법",
+        "management|business (technique|method|practice|strateg)"
+      ]
+    ]
+  },
+  {
+    "id": "-mwb0XzLyu4",
+    "category": "실리콘밸리패널",
+    "title": "[실리콘밸리의 한국인 2019] 패널토크 3 - 혁신 기업 속에서 성장한 우리 이야기",
+    "channel": "Startup Alliance Korea",
+    "start_ms": 340000,
+    "duration_ms": 13000,
+    "pcm_sha256": "7ef9d4a23c55cb459e0dd65e525cbbc09c08b15a47611f8aefb0bf9517ca893d",
+    "split": "development",
+    "checks": [
+      [
+        "하드웨어",
+        "hardware"
+      ],
+      [
+        "경쟁력",
+        "competi"
+      ]
+    ]
+  },
+  {
+    "id": "FHZ6X8xNwIQ",
+    "category": "AI대담",
+    "title": "NVIDIA 주식에 폭싹 속았수다💸 (ep.5 NVIDIA와 AI)",
+    "channel": "한국고등교육재단(Korea Foundation for Advanced Studies)",
+    "start_ms": 362000,
+    "duration_ms": 13000,
+    "pcm_sha256": "ede1f64fecf28446d62b601fd3e2820948ea2052267caf271480f578e893e4bf",
+    "split": "development",
+    "checks": [
+      [
+        "(엔비디아|nvidia)\\s*주식",
+        "nvidia.{0,15}(stock|share)|(stock|share).{0,15}nvidia"
+      ],
+      [
+        "타이밍|언제",
+        "timing|when|what (time|point)"
+      ]
+    ]
+  },
+  {
+    "id": "pfwX5lW8-NY",
+    "category": "보안대담",
+    "title": "(테크수다 6회) 보이스피싱, 애슐리매디슨, 개인정보 그리고 익명성",
+    "channel": "테크수다",
+    "start_ms": 363000,
+    "duration_ms": 14000,
+    "pcm_sha256": "bd8c2d3fc5de44685370f4a127125b11cc201d69820ee7bbed2a7644571c9250",
+    "split": "development",
+    "checks": [
+      [
+        "개인\\s*정보",
+        "(personal|private) (information|info|data)|privacy"
+      ],
+      [
+        "(핸드폰|휴대폰|전화)\\s*번호",
+        "(phone|mobile|cell) number"
+      ]
+    ]
+  },
+  {
+    "id": "3ArYMq5AomI",
+    "category": "기술면접대담",
+    "title": "배민, 스타트업 기술면접 공개! - 대표 질문 3가지!",
+    "channel": "개발바닥",
+    "start_ms": 358000,
+    "duration_ms": 14000,
+    "pcm_sha256": "e37790b8c56711e153f41ff5dfc8cb4954e4644ef50c23fd3117a226143ad1c3",
+    "split": "development",
+    "checks": [
+      [
+        "프로\\s*스포츠\\s*선수",
+        "pro(fessional)? (sports? )?(athlete|player|sportsman)"
+      ],
+      [
+        "동기\\s*부여",
+        "motivat"
+      ]
+    ]
+  },
+  {
+    "id": "4U6rzKggPNQ",
+    "category": "AI패널",
+    "title": "[강연] 패널토크 | 2016 가을 카오스 콘서트 '뇌 vs AI' 3부",
+    "channel": "카오스 사이언스",
+    "start_ms": 260000,
+    "duration_ms": 14000,
+    "pcm_sha256": "b6b80cc4379d76e34f31a35c2d3db56b1502b677164d4bf20f3565d3c5cda3b0",
+    "split": "holdout",
+    "checks": [
+      [
+        "직관",
+        "intuit|instinct"
+      ],
+      [
+        "알파고|alpha\\s*go",
+        "alpha\\s*go"
+      ]
+    ]
+  },
+  {
+    "id": "fgjtBKA5JRs",
+    "category": "개발자인터뷰",
+    "title": "[IT][해외취업][팟캐스트] 연봉 열배 인상의 비밀 팟캐스트 풀 버전",
+    "channel": "양파 수다튜브",
+    "start_ms": 363000,
+    "duration_ms": 14000,
+    "pcm_sha256": "292245f2b4d261bd7df7fecd36f89c839963fd636e018290197c48647bff541c",
+    "split": "holdout",
+    "checks": [
+      [
+        "연봉",
+        "salary|salaries|annual (pay|income)|wage|compensation"
+      ],
+      [
+        "질문",
+        "question|asked"
+      ]
+    ]
+  },
+  {
+    "id": "7oo_766en9w",
+    "category": "게임개발대담",
+    "title": "(JP/CN Sub) 블루 아카이브는 어떻게 탄생했나? (넥슨게임즈 IO본부 김용하, 차민서, 안경섭 초대석 #1) | CC",
+    "channel": "중년게이머 김실장",
+    "start_ms": 340000,
+    "duration_ms": 14000,
+    "pcm_sha256": "53d1998a33b76cb9132065fcac7973292cc6f4a945e08a7b4ff7d1676d6e6635",
+    "split": "holdout",
+    "checks": [
+      [
+        "ppt|피피티|파워포인트",
+        "ppt|power\\s*point|presentation|slides"
+      ],
+      [
+        "개발",
+        "develop"
+      ]
+    ]
+  },
+  {
+    "id": "Y0wb27QFaFU",
+    "category": "AI강의",
+    "title": "AI 답변 성능의 핵심은 GraphRAG와 온톨로지.팔란티어의 사례를 파헤쳐 봅니다 l Sionic AI ML 엔지니어 정세민,박진형(AI 팟캐스트 #74)",
+    "channel": "평범한 사업가 | AI SuperUser",
+    "start_ms": 363000,
+    "duration_ms": 13500,
+    "pcm_sha256": "d63abe551d56d5b598f17c36ddb65ac8620a1062af7cbdb70a6ee85b6acffb27",
+    "split": "holdout",
+    "checks": [
+      [
+        "도메인|domain",
+        "domain"
+      ],
+      [
+        "인덱싱|indexing",
+        "indexing"
+      ]
+    ]
+  },
+  {
+    "id": "E_SQUXWGKIs",
+    "category": "기기리뷰",
+    "title": "엑시노스 급나누기에 뿔난 유저의 갤럭시 S26 시리즈 성능 분석..과연 결과는?",
+    "channel": "ITSub잇섭",
+    "start_ms": 287000,
+    "duration_ms": 12500,
+    "pcm_sha256": "4ec47b8c8ec973c3b9208782dd2cadead6f2059835e4224bebe1eb7de00f97eb",
+    "split": "holdout",
+    "checks": [
+      [
+        "아이폰\\s*(17|십칠)\\s*프로\\s*맥스|iphone 17 pro max",
+        "iphone (17|seventeen) pro max"
+      ],
+      [
+        "평균\\s*프레임",
+        "average frame|frames?.{0,16}average"
+      ]
+    ]
+  }
+]

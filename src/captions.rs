@@ -83,7 +83,9 @@ pub(crate) struct ArchivedCaption {
     pub speaker: Option<Profile>,
     pub at_ms: i64,
     pub end_ms: i64,
+    #[serde(alias = "source_text")]
     pub english: String,
+    #[serde(alias = "target_text")]
     pub korean: String,
     pub status: CaptionStatus,
     pub reason: String,
@@ -205,6 +207,7 @@ impl AutomaticRoute {
 }
 
 struct Caption {
+    english_target: bool,
     #[cfg(feature = "private-cli")]
     review_version: u64,
     #[cfg(feature = "private-cli")]
@@ -226,7 +229,7 @@ struct Caption {
     english: String,
     alternatives: Vec<String>,
     korean: String,
-    restored_prefix: bool,
+    discard_cached_translation: bool,
     translated_source: String,
     translated_as_final: bool,
     pause_after_preview: bool,
@@ -265,6 +268,7 @@ impl Caption {
         Self {
             #[cfg(feature = "private-cli")]
             review_version: 0,
+            english_target: false,
             #[cfg(feature = "private-cli")]
             reviewed_by: String::new(),
             #[cfg(feature = "private-cli")]
@@ -282,7 +286,7 @@ impl Caption {
             english: String::new(),
             alternatives: Vec::new(),
             korean: String::new(),
-            restored_prefix: false,
+            discard_cached_translation: false,
             translated_source: String::new(),
             translated_as_final: false,
             pause_after_preview: false,
@@ -524,7 +528,8 @@ impl Caption {
 
     #[cfg(feature = "private-cli")]
     fn external_english(&self) -> bool {
-        self.english.len() <= 4096
+        !self.english_target
+            && self.english.len() <= 4096
             && self.english.bytes().any(|c| c.is_ascii_alphabetic())
             && !self
                 .english
@@ -565,9 +570,9 @@ impl Caption {
             end_ms: self.end_ms,
             english: &self.english,
             korean: &self.korean,
-            // A rejected complement leaves its prefix under the same display ID.
-            // Keep clearing the cached draft even if the first UI update is skipped.
-            clear_translation: self.restored_prefix && self.korean.is_empty(),
+            // A withdrawal or ASR correction can reuse a display ID. Keep clearing
+            // the cached draft even if the first UI update is skipped.
+            clear_translation: self.discard_cached_translation && self.korean.is_empty(),
             status: self.status(),
             revised: self.revised,
             reason: self.reason(),
@@ -583,6 +588,7 @@ impl Caption {
 
 #[derive(Default)]
 pub struct Captions {
+    pub(crate) english_target: bool,
     entries: Vec<Caption>,
     history_order: OnceCell<Vec<usize>>,
     // Lower bound for local work. A correction or retry can move this back.
@@ -649,7 +655,7 @@ impl Captions {
                 onset_ms: caption.onset_ms,
                 #[cfg(feature = "private-cli")]
                 automatic_closed: caption.automatic_closed,
-                restored_prefix: true,
+                discard_cached_translation: true,
                 ..Caption::draft(
                     source,
                     id,
@@ -939,6 +945,7 @@ impl Captions {
         }
         let index = index.unwrap();
         let caption = &mut self.entries[index];
+        caption.english_target = self.english_target;
         caption.onset_ms = caption.onset_ms.min(start_ms);
         if caption.finality.is_final()
             && (!is_final || (caption.english == text && !caption.joined_fragment))
@@ -957,6 +964,18 @@ impl Captions {
                 caption.risk_changed = previous.iter().any(|word| !current.contains(word));
             }
         }
+        // A Latin draft may have been displayed verbatim before recognition
+        // settled on Korean. Only retain it while it still prefixes the speech.
+        if self.english_target
+            && !caption.translated_source.is_empty()
+            && crate::translation::latin_only(&caption.translated_source)
+            && !source_prefix(&caption.translated_source, text)
+        {
+            caption.translated_source.clear();
+            caption.translated_as_final = false;
+            caption.korean.clear();
+            caption.discard_cached_translation = true;
+        }
         let prefix = stable_prefix(&caption.english, text);
         let min_words = if caption.korean.is_empty() && important_words(&prefix).is_empty() {
             3
@@ -973,12 +992,28 @@ impl Captions {
                 preview = candidate.clone();
             }
         }
+        // Allow an initial Korean phrase only when its first word survived
+        // an earlier hypothesis. Never speed up a correction or negation.
+        if self.english_target
+            && !is_final
+            && preview.is_empty()
+            && caption.korean.is_empty()
+            && !caption.risk_changed
+            && korean_opening(&caption.english, text)
+        {
+            preview = text.to_string();
+        }
+        // Korean polarity and tense often arrive at the end of a clause.
+        if self.english_target && !is_final && !preview.ends_with(['.', '!', '?']) {
+            preview.clear();
+        }
         // A full first clause needs no extra debounce. Never shorten the
         // interval between refreshes, or the wait for a sensitive draft.
         if !is_final
             && caption.english.is_empty()
             && preview.ends_with('.')
-            && preview.split_whitespace().nth(3).is_some()
+            && (preview.split_whitespace().nth(3).is_some()
+                || (self.english_target && preview.chars().any(|c| ('가'..='힣').contains(&c))))
             && !risky(text)
         {
             caption.next_preview = now;
@@ -1005,7 +1040,14 @@ impl Captions {
             caption.unchanged_since = now;
         }
         if is_final && !caption.finality.is_final() {
+            let short_question = self.english_target
+                && text.ends_with('?')
+                && text.chars().any(|c| ('가'..='힣').contains(&c))
+                && !joined_fragment
+                && !caption.risk_changed
+                && !risky(text);
             if text.split_whitespace().count() <= 2
+                && !short_question
                 && !crate::translation::complete_short_reply(text)
             {
                 // A confirmed fragment may have already spent its grace period
@@ -1053,6 +1095,17 @@ impl Captions {
         if is_final {
             caption.alternatives = alternatives;
             caption.joined_fragment = joined_fragment;
+        }
+        if self.english_target && crate::translation::latin_only(text) {
+            if caption.translating || caption.failed {
+                caption.cancel_superseded();
+            }
+            caption.translated_as_final = is_final;
+            caption.translated_source = text.to_string();
+            caption.korean = text.to_string();
+            caption.retry_requested = false;
+            caption.preview_text = text.to_string();
+            caption.qwen_available = false;
         }
         if caption.is_confirmed_question(&caption.translated_source) {
             let marked = with_question_mark(&caption.korean);
@@ -1397,7 +1450,15 @@ impl Captions {
         caption.translating = true;
         caption.in_flight_source = caption.candidate().to_string();
         caption.pause_after_preview = false;
-        caption.next_preview = now + PREVIEW_INTERVAL;
+        // A growing Korean clause can change tense or polarity at the end.
+        // Coalesce intermediate refreshes after the first visible translation.
+        // The first preview and confirmed inputs never wait on this interval.
+        caption.next_preview = now
+            + if caption.english_target && !caption.korean.is_empty() {
+                UPDATE_INTERVAL
+            } else {
+                PREVIEW_INTERVAL
+            };
         Some(Work {
             id: caption.id,
             onset_ms: caption.onset_ms,
@@ -1592,8 +1653,15 @@ impl Captions {
                     .err()
                     .filter(|message| !message.trim().is_empty())
                     .unwrap_or_else(|| "빈 번역 응답을 받았습니다.".into());
-                caption.failure_reason =
-                    format!("한국어 번역을 사용할 수 없습니다: {}", message.trim());
+                caption.failure_reason = format!(
+                    "{} 번역을 사용할 수 없습니다: {}",
+                    if caption.english_target {
+                        "영어"
+                    } else {
+                        "한국어"
+                    },
+                    message.trim()
+                );
             }
             _ => {}
         }
@@ -1765,6 +1833,44 @@ fn source_prefix(prefix: &str, source: &str) -> bool {
             .next()
             .is_some_and(|current| equivalent_word(word, current))
     })
+}
+
+fn korean_opening(previous: &str, text: &str) -> bool {
+    let Some(body) = text.strip_suffix('.') else {
+        return false;
+    };
+    let Some((first, last)) = body.split_once(' ') else {
+        return false;
+    };
+    if first.chars().count() < 2
+        || last.chars().count() < 2
+        || !first
+            .chars()
+            .chain(last.chars())
+            .all(|c| ('가'..='힣').contains(&c))
+        || previous
+            .split_whitespace()
+            .next()
+            .map(|word| word.trim_end_matches('.'))
+            != Some(first)
+        || body.chars().count() < 6
+    {
+        return false;
+    }
+    ![
+        "지",
+        "면",
+        "아니라",
+        "고",
+        "않",
+        "못",
+        "안",
+        "는데",
+        "때문에",
+        "거나",
+    ]
+    .iter()
+    .any(|end| last.ends_with(end))
 }
 
 fn complete_clause(text: &str) -> String {

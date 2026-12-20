@@ -18,7 +18,8 @@ let page = try source("index.html")
   .replacingOccurrences(of: "<!--__CUE_SPEAKER_AVATARS__-->", with: source("speaker-avatars.svg"))
   .replacingOccurrences(
     of: "/*__CUE_SCRIPT__*/",
-    with: source("shortcuts.js") + "\n" + source("caption-models.js") + "\n"
+    with: source("locale.js") + "\n" + source("shortcuts.js") + "\n" + source("caption-models.js")
+      + "\n"
       + source("translation-picker.js") + "\n" + source("app.js"))
 
 @MainActor

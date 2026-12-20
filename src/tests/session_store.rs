@@ -30,6 +30,7 @@ fn archive_keeps_both_languages_and_reopens_older_captions() {
     let draft = Draft::start();
     let parent = TestDirectory(std::env::temp_dir().join(format!("cue-library-test-{}", draft.id)));
     let sample = |title: &str| Save {
+        target: Default::default(),
         id: draft.id.clone(),
         title: title.to_string(),
         created_at_ms: draft.created_at_ms,
@@ -96,6 +97,7 @@ fn library_rows_know_the_inputs_heard_and_the_speakers_heard_most() {
         .collect::<Vec<_>>();
     captions.push(saved_caption(8));
     let save = Save {
+        target: Default::default(),
         id: draft.id.clone(),
         title: String::new(),
         created_at_ms: draft.created_at_ms,
@@ -158,6 +160,7 @@ fn earlier_nicknames_open_in_todays_words_and_their_files_stay_as_written() {
     })
     .collect();
     let save = Save {
+        target: Default::default(),
         id: draft.id.clone(),
         title: String::new(),
         created_at_ms: draft.created_at_ms,
@@ -237,6 +240,7 @@ fn saved_history_and_markdown_pair_korean_only_with_the_corrected_english() {
     let draft = Draft::start();
     let parent = TestDirectory(std::env::temp_dir().join(format!("cue-correction-{}", draft.id)));
     let save = Save {
+        target: Default::default(),
         id: draft.id,
         title: "수정된 자막".into(),
         created_at_ms: draft.created_at_ms,
@@ -275,6 +279,7 @@ fn trash_moves_only_the_selected_archive_and_preserves_failed_moves() {
         save_record(
             &root,
             Save {
+                target: Default::default(),
                 id: id.to_string(),
                 title: "번역 기록".into(),
                 created_at_ms: draft.created_at_ms,
@@ -322,6 +327,7 @@ fn audio_draft(root: &Path, draft: &Draft) -> PathBuf {
 
 fn audio_save(draft: &Draft) -> Save {
     Save {
+        target: Default::default(),
         id: draft.id.clone(),
         title: "Test session".into(),
         created_at_ms: draft.created_at_ms,
@@ -479,4 +485,61 @@ fn recovery_finds_unfinished_recordings_and_skips_invalid_drafts() {
     assert_eq!(found[0].created_at_ms, draft.created_at_ms);
     remove_draft(root, &draft.id).unwrap();
     assert!(recoverable_in(root).is_empty());
+}
+
+#[test]
+fn reverse_archives_use_text_roles_and_legacy_archives_open_as_korean() {
+    use crate::recognition::Language;
+    let draft = Draft::start();
+    let dir = tempfile::tempdir().unwrap();
+    let row = ArchivedCaption {
+        english: "I'm ready.".into(),
+        korean: "I'm ready.".into(),
+        ..saved_caption(0)
+    };
+    let (meta, path) = save_record(
+        dir.path(),
+        Save {
+            id: draft.id,
+            created_at_ms: draft.created_at_ms,
+            elapsed_ms: 1000,
+            include_audio: false,
+            title: "English".into(),
+            target: Language::En,
+            captions: vec![row],
+        },
+    )
+    .unwrap();
+    let fields: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join(CAPTIONS)).unwrap()).unwrap();
+    assert_eq!(fields["target_text"], "I'm ready.");
+    assert_eq!(fields["source_text"], fields["target_text"]);
+    assert_eq!(
+        fs::read_to_string(path.join("번역.md"))
+            .unwrap()
+            .matches("I'm ready.")
+            .count(),
+        1
+    );
+    let current = read_meta(&path.join(META)).unwrap();
+    assert_eq!(current.target, Language::En);
+    assert_eq!(
+        read_record(current, &path).unwrap().captions()[0].korean,
+        "I'm ready."
+    );
+    let mut legacy = serde_json::to_value(meta).unwrap();
+    legacy["schema_version"] = 1.into();
+    legacy.as_object_mut().unwrap().remove("target");
+    fs::write(path.join(META), legacy.to_string()).unwrap();
+    fs::write(
+        path.join(CAPTIONS),
+        serde_json::to_vec(&saved_caption(0)).unwrap(),
+    )
+    .unwrap();
+    let previous = read_meta(&path.join(META)).unwrap();
+    assert_eq!(previous.target, Language::Ko);
+    assert_eq!(
+        read_record(previous, &path).unwrap().captions()[0].korean,
+        "이렇게 하면 되나요?"
+    );
 }

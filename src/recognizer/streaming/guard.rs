@@ -1,6 +1,7 @@
 //! Bounded recovery for known ASR failure modes. Candidate words must come
 //! from a second decode of the same PCM, never from an unconditional edit.
 mod compound;
+mod quantity;
 mod switch;
 
 pub(super) use compound::History as CompoundHistory;
@@ -24,6 +25,7 @@ fn hangul(c: char) -> bool {
 
 pub(super) struct Guard {
     bilingual: bool,
+    pub(super) quantity: Option<quantity::Evidence>,
     pub(super) switch_history: Option<switch::History>,
     terms: Vec<Vec<String>>,
 }
@@ -44,6 +46,8 @@ impl Guard {
         };
         Some(Self {
             bilingual,
+            quantity: (bilingual && context.is_empty() && super::english_captions())
+                .then(quantity::Evidence::default),
             switch_history: (bilingual && context.is_empty()).then(switch::History::default),
             terms,
         })

@@ -62,6 +62,27 @@ fn next_piece(s: &str) -> usize {
     }
 }
 
+/// Only inspect a complete language declaration, never words in the transcript.
+pub(super) fn third_language(ids: &[usize]) -> bool {
+    let Some(end) = ids.iter().take(8).position(|&id| id == ASR_TEXT) else {
+        return false;
+    };
+    let english = language_tokens(Some("English")).unwrap();
+    let korean = language_tokens(Some("Korean")).unwrap();
+    let header = &ids[..=end];
+    end >= 2 && header[0] == english[0] && header != english && header != korean
+}
+
+#[test]
+fn third_language_requires_explicit_complete_header() {
+    for language in ["Korean", "English"] {
+        assert!(!third_language(language_tokens(Some(language)).unwrap()));
+    }
+    assert!(!third_language(&[ASR_TEXT, 11528, 55]));
+    assert!(!third_language(&[11528, 55]));
+    assert!(third_language(&[11528, 55, 66, ASR_TEXT, 33]));
+}
+
 impl Tokenizer {
     pub fn load(root: &Path) -> Result<Self> {
         let vocab = Vocabulary::load(root).map_err(|_| LOAD_ERROR)?;

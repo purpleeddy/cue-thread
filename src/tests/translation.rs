@@ -19,10 +19,14 @@ fn meeting_cases() -> Vec<MeetingCase> {
     serde_json::from_str(include_str!("../../tests/fixtures/meeting.json")).unwrap()
 }
 
+fn english_meeting_cases() -> Vec<MeetingCase> {
+    serde_json::from_str(include_str!("../../tests/fixtures/meeting-en.json")).unwrap()
+}
+
 #[test]
 fn synthetic_meeting_checks_have_distinct_sources_and_valid_patterns() {
     let mut seen = std::collections::HashSet::new();
-    for case in meeting_cases() {
+    for case in meeting_cases().into_iter().chain(english_meeting_cases()) {
         assert!(!case.text.trim().is_empty() && seen.insert(case.text));
         assert!(
             case.context
@@ -39,15 +43,26 @@ fn synthetic_meeting_checks_have_distinct_sources_and_valid_patterns() {
 // Check specific semantics, not a single reference string. The positive
 // and negative patterns can both matter, e.g. mute vs unmute.
 #[test]
-#[ignore = "requires an installed profile, local llama-server and CUETHREAD_TEST_GGUF (1.8B Q8)"]
+#[ignore = "requires installed profile, CUETHREAD_TEST_EXECUTABLE and CUETHREAD_TEST_GGUF (1.8B Q8)"]
 fn installed_meeting_semantics() {
+    check_installed_meeting(meeting_cases(), false);
+}
+
+#[test]
+#[ignore = "requires installed profile, CUETHREAD_TEST_EXECUTABLE and CUETHREAD_TEST_GGUF (1.8B Q8)"]
+fn installed_english_meeting_semantics() {
+    check_installed_meeting(english_meeting_cases(), true);
+}
+
+fn check_installed_meeting(cases: Vec<MeetingCase>, english_target: bool) {
     let file = std::env::var_os("CUETHREAD_TEST_GGUF").unwrap();
     let mut models = Models::new()
         .with_translation_evaluation_model(Some(file.as_ref()))
         .unwrap();
     let mut failed = Vec::new();
-    for case in meeting_cases() {
-        let (result, checks) = translate_checked(&mut models, &case.text, &case.context, true);
+    for case in cases {
+        let (result, checks) =
+            translate_for_target(&mut models, &case.text, &case.context, true, english_target);
         let text = result.expect("installed translator");
         let matches = |pattern: &str| regex::Regex::new(pattern).unwrap().is_match(&text);
         if checks.review(&case.text, &text).is_some()

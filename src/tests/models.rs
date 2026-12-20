@@ -342,7 +342,7 @@ fn language_changes_invalidate_only_the_recognizer() {
 }
 
 #[test]
-fn only_bilingual_asr_overrides_the_inherited_language() {
+fn explicit_asr_mode_overrides_the_inherited_language() {
     let installation = Installation {
         recognizer: PathBuf::new(),
         translator: PathBuf::new(),
@@ -350,7 +350,7 @@ fn only_bilingual_asr_overrides_the_inherited_language() {
     };
     for (mode, bilingual, expected) in [
         ("qwen", true, Some(Some("1"))),
-        ("qwen", false, None),
+        ("qwen", false, Some(Some("0"))),
         ("hy", true, None),
         ("probe", false, None),
     ] {

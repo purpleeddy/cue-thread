@@ -1,0 +1,402 @@
+[
+  {
+    "id": "TkYm33_9ZoQ",
+    "title": "우리는 모의장애훈련에 진심입니다 #우아콘2021 #셋째날_꿈꾸는우아한형제들",
+    "channel": "우아한테크",
+    "category": "기술발표",
+    "split": "development",
+    "checks": [
+      [
+        "2019|이천십구",
+        "2019|twenty nineteen"
+      ],
+      [
+        "장애\\s*대응",
+        "(incident|fault|failure|outage|disruption|emergency|trouble).{0,32}(response|handling|training|drill)|respond.{0,20}(incident|failure|outage)"
+      ]
+    ],
+    "pcm_sha256": "595a323fa668afa275ca481e2606bdb687676b0023fd39f16e44e68596c0cbff",
+    "duration_ms": 12000,
+    "start_ms": 340500
+  },
+  {
+    "id": "wLlAmtbDTco",
+    "title": "외부 벤더 연동 시스템의 안정성과 성능, 비용 모두를 잡기 위한 Mediator 시스템 #우아콘2025 #우아한형제들",
+    "channel": "우아한테크",
+    "category": "기술발표",
+    "split": "development",
+    "checks": [
+      [
+        "시스템.{0,8}장애",
+        "system.{0,24}(failure|outage|breakdown|malfunction|disruption)|(?:failure|outage|breakdown|malfunction|disruption).{0,30}system"
+      ],
+      [
+        "진퇴양난",
+        "dilemma|rock and a hard place|quandary|catch-?22|bind|predicament"
+      ]
+    ],
+    "pcm_sha256": "4368eebe39c856d504ece97c28a601a55213bc2e295428deea145fa0cfced303",
+    "duration_ms": 18000,
+    "start_ms": 340000
+  },
+  {
+    "id": "DY3sUeGu74M",
+    "title": "Kafka를 활용한 이벤트 기반 아키텍처 구축 #우아콘2023 #우아한형제들",
+    "channel": "우아한테크",
+    "category": "기술발표",
+    "split": "development",
+    "checks": [
+      [
+        "구성\\s*요소",
+        "component|constituent|element"
+      ],
+      [
+        "네이버|naver",
+        "\\bnaver"
+      ]
+    ],
+    "pcm_sha256": "90c36d917c4f4dbacc0d55d31aba592038d617dee3d9a83b1c710d3933f0d544",
+    "duration_ms": 16000,
+    "start_ms": 348000
+  },
+  {
+    "id": "7ssJqq0hmBM",
+    "title": "세션1 - 패널토크 2 (잼팟 조광래 CTO, 마이크로소프트 안재훈 팀장)",
+    "channel": "Microsoft Korea",
+    "category": "패널",
+    "split": "development",
+    "checks": [
+      [
+        "클라우드|cloud",
+        "cloud"
+      ],
+      [
+        "시스템\\s*엔지니어|system engineer",
+        "systems? engineer"
+      ]
+    ],
+    "pcm_sha256": "003dbed0698b78089db78922b536b7dbd3b1537d8cea1f3e2bf8c036247a4585",
+    "duration_ms": 14000,
+    "start_ms": 340500
+  },
+  {
+    "id": "YcjEKWYved8",
+    "title": "패널 토의 - Amazon의 개발 문화에 대한 모든 것 :: AWS Communityday online 2020",
+    "channel": "AWS 한국사용자모임 - AWSKRUG",
+    "category": "패널",
+    "split": "development",
+    "checks": [
+      [
+        "호스트\\s*레벨|host level",
+        "host[ -]level"
+      ],
+      [
+        "리포트|레포트|보고서|report",
+        "report"
+      ]
+    ],
+    "pcm_sha256": "41bed079f12579e6bab62754e49498c4dfeda7fd48663560f0a3975444436da2",
+    "duration_ms": 17700,
+    "start_ms": 340300
+  },
+  {
+    "id": "ZvFjvESgCns",
+    "title": "[AI+Engineering] 패널 토의 - 진행: 오혜연 (KAIST 교수)",
+    "channel": "KAIST School of Computing (KAIST SoC)",
+    "category": "패널",
+    "split": "development",
+    "checks": [
+      [
+        "겨울",
+        "winter"
+      ],
+      [
+        "단기\\s*과정",
+        "short.{0,15}(course|program|class|training)"
+      ]
+    ],
+    "pcm_sha256": "b0d04589069e7c3331b4413c99f8cc8bd83fe7bb75d6a984d81a485008af287f",
+    "duration_ms": 16000,
+    "start_ms": 340000
+  },
+  {
+    "id": "vntis4-7Oko",
+    "title": "국가인공지능전략위원회 제2차 전체회의",
+    "channel": "국가인공지능전략위원회",
+    "category": "회의",
+    "split": "development",
+    "checks": [
+      [
+        "성과가\\s*나지\\s*않",
+        "(no|not|n't|without|lack|fail).{0,26}(result|outcome|performance|achievement|progress)|(result|outcome|performance|achievement).{0,24}(not|n't)"
+      ],
+      [
+        "기업",
+        "compan|business|enterprise|corporat|firm"
+      ]
+    ],
+    "pcm_sha256": "a1e50e9228bb49163797366da3f6edee39381663e4bdd5e8474ff444581c363e",
+    "duration_ms": 12500,
+    "start_ms": 340000
+  },
+  {
+    "id": "BAJYF7764Eg",
+    "title": "AI시대 사회변화 대응을 위한 국가AI전략위원회 - 시민사회 간담회",
+    "channel": "국가인공지능전략위원회",
+    "category": "회의",
+    "split": "development",
+    "checks": [
+      [
+        "완벽.{0,20}(않|아니)",
+        "(no|not|n't|hardly).{0,55}(perfect|flawless|complete)"
+      ],
+      [
+        "의견",
+        "feedback|opinion|suggestion|comment|input|thought"
+      ]
+    ],
+    "pcm_sha256": "43f8890b6039652191117587d505d7c6b837243130a4dedd0824af262476409c",
+    "duration_ms": 13000,
+    "start_ms": 340000
+  },
+  {
+    "id": "DITyugq6lh4",
+    "title": "국가인공지능전략위원회 제3차회의",
+    "channel": "국가인공지능전략위원회",
+    "category": "회의",
+    "split": "development",
+    "checks": [
+      [
+        "AI\\s*강국|에이아이\\s*강국",
+        "AI.{0,18}(power|leader|nation|country)|leading.{0,15}AI"
+      ],
+      [
+        "새로운\\s*도전",
+        "new challenge"
+      ]
+    ],
+    "pcm_sha256": "7c5baf1f1bda6ad8aa34942bb126a8f3a96b183875dbf39aa8edd4d5eea1c12b",
+    "duration_ms": 17700,
+    "start_ms": 1400000
+  },
+  {
+    "id": "yqneDmw_HL8",
+    "title": "모두를 위한 하이브리드 클라우드 아키텍처 - 강동환, AWS 솔루션즈 아키텍트::  AWS Summit Online Korea 2020",
+    "channel": "Amazon Web Services Korea",
+    "category": "한영혼합",
+    "split": "development",
+    "checks": [
+      [
+        "(DR|디알)\\s*데이터\\s*센터",
+        "(DR|disaster recovery).{0,12}data cent"
+      ],
+      [
+        "필요\\s*없이",
+        "without|no need|not need|unnecessary|n't need"
+      ]
+    ],
+    "pcm_sha256": "116c06e8ea10a1695c8b64233adabdd1d77e145dc535fcb3c50af81ac22bcb6f",
+    "duration_ms": 13000,
+    "start_ms": 340250
+  },
+  {
+    "id": "_1noF79LofU",
+    "title": "데브원영이 참석한 데이터 엔지니어 밋업 VLOG! 개발자 밋업에서 무슨 일이?",
+    "channel": "데브원영 DVWY",
+    "category": "한영혼합",
+    "split": "development",
+    "checks": [
+      [
+        "카프카|kafka",
+        "kafka"
+      ],
+      [
+        "챗\\s*(GPT|지피티)|chatgpt",
+        "chat[ -]?gpt"
+      ]
+    ],
+    "pcm_sha256": "ba7a4f2a1657fa9e9629175c1d51d55fb4a9327ea48500e75b34d47fac7df428",
+    "duration_ms": 18000,
+    "start_ms": 181000
+  },
+  {
+    "id": "y8u2W9AnZTk",
+    "title": "라인 iOS 개발자에게 무엇이든 물어보세요 | 라인개발실록",
+    "channel": "라인개발실록",
+    "category": "빠른대화",
+    "split": "development",
+    "checks": [
+      [
+        "코로나|코비드",
+        "covid|corona|pandemic"
+      ],
+      [
+        "두\\s*번|2번",
+        "twice|two times|a couple of times|2 times"
+      ]
+    ],
+    "pcm_sha256": "c467c5a7008aa12932e9a5ce14af957307f9469b533297370e193ed023d3cb6c",
+    "duration_ms": 17500,
+    "start_ms": 330000
+  },
+  {
+    "id": "s1HjsIZ0iCY",
+    "title": "라인 개발자들의 재택근무 비하인드 | 라인개발실록",
+    "channel": "라인개발실록",
+    "category": "빠른대화",
+    "split": "development",
+    "checks": [
+      [
+        "아파트",
+        "apartment|condo"
+      ],
+      [
+        "책상.{0,6}(세\\s*번|3번)",
+        "desk.{0,16}(three|3|thrice)|(three|3|thrice).{0,16}desk"
+      ]
+    ],
+    "pcm_sha256": "c1090f3daedc7484a9055ed096576f71ab1c6913590c7a7b4c1651dd39ef44b4",
+    "duration_ms": 14000,
+    "start_ms": 277500
+  },
+  {
+    "id": "iFW4yIy_S0A",
+    "title": "PR(풀 리퀘스트)이란? 코드 리뷰까지 제대로 이해하기 | 개발자 외계어 사전 시즌 2 #5",
+    "channel": "아잇 AIT",
+    "category": "잡음음악",
+    "split": "development",
+    "checks": [
+      [
+        "피알|PR|풀\\s*리퀘스트",
+        "\\bPR\\b|pull request"
+      ],
+      [
+        "커밋|commit",
+        "commit"
+      ]
+    ],
+    "pcm_sha256": "4cabbb5dfa50409c0c4a78d0734ed1983d60172b260cbe03d65b0f051140db4e",
+    "duration_ms": 16500,
+    "start_ms": 82500
+  },
+  {
+    "id": "DLre21evruY",
+    "title": "[UnderUg Vlog 언더우그 브이로그] Samsung Developer Conference 2023 Korea Video 삼성 개발자 컨퍼런스 2023 코리아 참관 영상기",
+    "channel": "₩Under•Ug 언더•우그₩",
+    "category": "잡음음악",
+    "split": "development",
+    "checks": [
+      [
+        "삼성",
+        "samsung"
+      ],
+      [
+        "프로젝[터트]|project",
+        "project"
+      ]
+    ],
+    "pcm_sha256": "55060f6fadad07421f916626badabf8bc8572effa9aa979f43fdd373397e31ec",
+    "duration_ms": 15400,
+    "start_ms": 233000
+  },
+  {
+    "id": "QYDPc-6quN4",
+    "title": "개발 딸깍, 디자인 딸깍, 운영 딸깍 | 2026 당근 빌더 밋업",
+    "channel": "당근 팀",
+    "category": "기술발표",
+    "split": "holdout",
+    "checks": [
+      [
+        "스테이지[ ]*(?:에이|A)|stage[ ]*A",
+        "stage[ -]*A\\b"
+      ],
+      [
+        "매장",
+        "stores?|shops?|merchants?|retail outlets?"
+      ]
+    ],
+    "pcm_sha256": "2a5657ee10d64d18f45d79493dbd8f0c85cbb6ef73672f46e69bfbd893a56f37",
+    "duration_ms": 14000,
+    "start_ms": 340000
+  },
+  {
+    "id": "Fal7o_BdaJk",
+    "title": "[OKKYCON: 2018] 패널토의 및 Q&A",
+    "channel": "OKKY 개발자랑",
+    "category": "패널",
+    "split": "holdout",
+    "checks": [
+      [
+        "T[ .-]*D[ .-]*D|티[ ]*디[ ]*디|테스트[ ]*주도[ ]*개발",
+        "T[ .-]*D[ .-]*D|test[ -]*driven[ -]*development"
+      ],
+      [
+        "리[ ]*팩[ ]*토[ ]*링|refactor",
+        "refactor"
+      ]
+    ],
+    "pcm_sha256": "f04d3d0c57dd3de54f455fb7a2c91c60c4a62dea41a90517a59eb50d659d46b1",
+    "duration_ms": 16000,
+    "start_ms": 340250
+  },
+  {
+    "id": "rXnFgyvFieE",
+    "title": "[다시보기] '인공지능기본법·디지털포용법' 공청회...과학기술정보방송통신위원회 전체회의-9월 24일 (화) 풀영상 [이슈현장] / JTBC News",
+    "channel": "JTBC News",
+    "category": "회의",
+    "split": "holdout",
+    "checks": [
+      [
+        "애플|Apple",
+        "Apple"
+      ],
+      [
+        "메타|Meta",
+        "Meta\\b"
+      ]
+    ],
+    "pcm_sha256": "ce5c8f70156d1f07c5fc8494989d193087af13fa6e946e25dcb862cc604124eb",
+    "duration_ms": 14600,
+    "start_ms": 341000
+  },
+  {
+    "id": "dCCW0N0Z1s4",
+    "title": "[제2회 HMG 개발자 컨퍼런스] ccOS CI/CD Workflow 개발기 (지속적 통합/배포는 왜 중요한가?)",
+    "channel": "HMG Developer Relations",
+    "category": "한영혼합",
+    "split": "holdout",
+    "checks": [
+      [
+        "도커|Docker",
+        "Docker"
+      ],
+      [
+        "C[ .-]*I[ ]*(?:빌드|build)|씨[ ]*아이[ ]*빌드",
+        "C[ .-]*I[ -]*build|continuous integration build"
+      ]
+    ],
+    "pcm_sha256": "1e134ae700552691d8f6121c15289459a63792515835fb93d23e65828a28e624",
+    "duration_ms": 14500,
+    "start_ms": 340000
+  },
+  {
+    "id": "IP6Aiw2FdcI",
+    "title": "라인 개발 솔직 Q&A! 지금 다 밝힙니다! | 라인개발실록",
+    "channel": "라인개발실록",
+    "category": "빠른대화",
+    "split": "holdout",
+    "checks": [
+      [
+        "코드|code",
+        "cod(?:e|ing)"
+      ],
+      [
+        "영어|English",
+        "English"
+      ]
+    ],
+    "pcm_sha256": "14171013976dc96341b7bd4ef3d12cbed1a85dbfd10a5753442882f6154c2287",
+    "duration_ms": 13500,
+    "start_ms": 273000
+  }
+]

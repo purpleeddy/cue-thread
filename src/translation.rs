@@ -7,6 +7,8 @@ use std::sync::{
 };
 
 mod context;
+mod english;
+pub(crate) use english::{latin_only, technical::TechnicalDrafts};
 mod measurements;
 mod retry;
 pub(crate) mod time;
@@ -54,7 +56,10 @@ pub(crate) const CONTEXT_ECHO_REVIEW: &str = Review::ContextEcho.message();
 pub(crate) const SCRIPT_REVIEW: &str = "한국어 번역에 원문이나 용어집에 없는 일본어 표기가 섞였습니다. 원문을 확인하거나 다시 번역해 주세요.";
 
 pub(crate) fn is_caption_review(message: &str) -> bool {
-    matches!(message, CONTEXT_ECHO_REVIEW | SCRIPT_REVIEW)
+    matches!(
+        message,
+        CONTEXT_ECHO_REVIEW | SCRIPT_REVIEW | english::INVALID
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +92,7 @@ pub(crate) fn translate(
             TranslationCommand::Run {
                 session,
                 mut work,
+                english_target,
                 profile,
             } => {
                 if active.load(Ordering::Acquire) != session {
@@ -94,10 +100,24 @@ pub(crate) fn translate(
                 }
                 models.set_cancellation(Arc::clone(&active), session);
                 let draft = work.as_mut().and_then(|w| w.duration_draft.take());
-                let (source, context) = work.as_ref().map_or((WARMUP, &[][..]), |work| {
+                let warmup = if english_target {
+                    "감사합니다."
+                } else {
+                    WARMUP
+                };
+                let (source, context) = work.as_ref().map_or((warmup, &[][..]), |work| {
                     (work.text.as_str(), work.context.as_slice())
                 });
                 let translate = |models: &mut Models, draft| {
+                    if english_target {
+                        return translate_for_target(
+                            models,
+                            source,
+                            context,
+                            work.as_ref().is_some_and(|w| w.is_final),
+                            true,
+                        );
+                    }
                     translate_work(
                         models,
                         source,
@@ -152,6 +172,24 @@ pub(crate) fn translate(
     models.stop();
 }
 
+pub(crate) fn translate_for_target(
+    models: &mut Models,
+    source: &str,
+    context: &[ContextTurn],
+    verify_final: bool,
+    english_target: bool,
+) -> (Result<String, String>, TranslationDiagnostics) {
+    if english_target {
+        let normalized = english::spoken_won(source);
+        let input = english::technical::prepare(&normalized);
+        english::translate(source, context, verify_final, |background, pass| {
+            models.translate_with_review(&input, background, &[], pass, true)
+        })
+    } else {
+        translate_checked(models, source, context, verify_final)
+    }
+}
+
 pub(crate) fn translate_checked(
     models: &mut Models,
     source: &str,
@@ -188,6 +226,7 @@ fn translate_work(
                 context,
                 &terms,
                 pass,
+                false,
             ),
         },
     )

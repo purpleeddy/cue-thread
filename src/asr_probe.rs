@@ -85,15 +85,21 @@ fn one_edit(a: &str, b: &str) -> bool {
     a[n + usize::from(a.len() == b.len())..] == b[n + 1..]
 }
 
-pub fn run(args: Vec<String>) -> Result<(), String> {
+pub fn run(mut args: Vec<String>) -> Result<(), String> {
+    use crate::recognition::RecognitionMode;
+    let english = crate::eval_replay::target_arg(&mut args)?;
+    let recognition = RecognitionMode::for_evaluation(&mut args, english)?;
     let checkpoint = match args.as_slice() {
         [] => None,
         [flag, path] if flag == "--qwen-model" => Some(std::path::Path::new(path)),
-        _ => return Err("Usage: CueThread --probe-asr [--qwen-model <absolute directory>]".into()),
+        _ => return Err("Usage: CueThread --probe-asr [--target en|ko] [--recognition auto|en|ko] [--qwen-model <absolute directory>]".into()),
     };
     let mut models = Models::new().with_asr_evaluation_model(checkpoint)?;
+    models.set_english_captions(english);
+    models.set_bilingual_recognition(recognition == RecognitionMode::Auto);
+    models.set_korean_recognition(recognition == RecognitionMode::Ko);
     if !models.capabilities().1 {
-        return Err("Install an English speech recognition model before running the probe.".into());
+        return Err("Install a speech recognition model before running the probe.".into());
     }
     for line in io::stdin().lock().lines() {
         let clip: Clip =

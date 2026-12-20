@@ -17,6 +17,8 @@ pub struct TranslationDiagnostics {
     #[serde(skip)]
     pub withheld_context: Vec<ContextTurn>,
     #[serde(skip)]
+    pub(crate) english_target: bool,
+    #[serde(skip)]
     pub(crate) glossary_price: bool,
     #[serde(skip)]
     pub(crate) glossary_time: bool,
@@ -36,13 +38,17 @@ impl TranslationDiagnostics {
     }
 
     pub fn review(&self, source: &str, translated: &str) -> Option<&'static str> {
+        if self.english_target {
+            return super::english::review(source, translated).map(Review::message);
+        }
         self.mismatch(source, translated)
             .or_else(|| self.unresolved_duration.then_some(Review::MissingDuration))
             .map(Review::message)
     }
 
     pub(crate) fn context_omits_duration(&self, source: &str, translated: &str) -> bool {
-        (!self.initial_context.is_empty() || !self.withheld_context.is_empty())
+        !self.english_target
+            && (!self.initial_context.is_empty() || !self.withheld_context.is_empty())
             && missing_duration(source, translated).is_some()
     }
 }

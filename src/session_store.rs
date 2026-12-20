@@ -20,7 +20,7 @@ use crate::{
     speakers::Profile,
 };
 
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 const META: &str = "session.json";
 const CAPTIONS: &str = "captions.jsonl";
 const AUDIO: &str = "audio";
@@ -30,6 +30,8 @@ const MAX_META_BYTES: u64 = 16_384;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct SessionMeta {
+    #[serde(default)]
+    pub target: crate::recognition::Language,
     schema_version: u32,
     pub id: String,
     pub title: String,
@@ -126,6 +128,7 @@ impl Draft {
 }
 
 pub(crate) struct Save {
+    pub target: crate::recognition::Language,
     pub id: String,
     pub title: String,
     pub created_at_ms: u64,
@@ -540,7 +543,7 @@ fn read_meta(path: &Path) -> io::Result<SessionMeta> {
     if meta.audio_bytes > 0 {
         meta.audio_bytes = recording_size(&path.with_file_name(AUDIO)).unwrap_or_default();
     }
-    if meta.schema_version != SCHEMA
+    if !(1..=SCHEMA).contains(&meta.schema_version)
         || !valid_id(&meta.id)
         || (meta.caption_count == 0 && meta.audio_bytes == 0)
     {
@@ -612,6 +615,7 @@ fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
             .map(|caption| (caption.source, caption.speaker.as_ref())),
     );
     let meta = SessionMeta {
+        target: save.target,
         audio_bytes: source
             .as_deref()
             .map(recording_size)
@@ -653,7 +657,14 @@ fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
         write_meta(&staging.join(META), &meta)?;
         write_file(&staging.join(CAPTIONS), |out| {
             for caption in &save.captions {
-                serde_json::to_writer(&mut *out, caption)?;
+                let mut row = serde_json::to_value(caption)?;
+                let fields = row.as_object_mut().unwrap();
+                for (legacy, key) in [("english", "source_text"), ("korean", "target_text")] {
+                    if let Some(text) = fields.remove(legacy) {
+                        fields.insert(key.into(), text);
+                    }
+                }
+                serde_json::to_writer(&mut *out, &row)?;
                 writeln!(out)?;
             }
             Ok(())
@@ -722,6 +733,9 @@ fn write_markdown(
                 writeln!(out, "\n**확인 필요**")?;
             }
             writeln!(out, "\n{}", escape(&row.korean))?;
+        }
+        if row.korean == row.english {
+            continue;
         }
         writeln!(out)?;
         for line in row.english.lines() {

@@ -44,7 +44,11 @@ pub(super) fn cpu(root: &std::path::Path, automatic: bool) -> Result<Box<dyn Rec
     let model = cue_qwen_cpu::Recognizer::load(root).map_err(|_| super::LOAD_ERROR)?;
     Ok(Box::new(Windowed::new(Cpu {
         model: std::sync::Arc::new(model),
-        language: (!automatic).then_some("English"),
+        language: (!automatic).then_some(if super::fixed_korean() {
+            "Korean"
+        } else {
+            "English"
+        }),
     })))
 }
 

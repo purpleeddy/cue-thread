@@ -111,6 +111,7 @@ fn microphone_rejects_click_and_hum_then_accepts_speech() {
 
 #[derive(Default)]
 struct MockModel {
+    english: bool,
     languages: Vec<bool>,
     starts: Vec<InputSource>,
     pacing: Vec<(InputSource, bool)>,
@@ -125,6 +126,9 @@ struct MockModel {
 }
 
 impl StreamingModel for MockModel {
+    fn english_captions(&self) -> bool {
+        self.english
+    }
     fn set_bilingual(&mut self, enabled: bool) {
         self.languages.push(enabled);
     }
@@ -877,6 +881,8 @@ fn stop_during_model_loading_and_stale_commands_cannot_revive_a_session() {
     };
     worker.command(
         AsrCommand::Warm {
+            fixed_korean: false,
+            english_captions: false,
             session: 7,
             bilingual: false,
         },
@@ -887,6 +893,8 @@ fn stop_during_model_loading_and_stale_commands_cannot_revive_a_session() {
     assert_eq!(worker.session, None);
     worker.command(
         AsrCommand::Warm {
+            fixed_korean: false,
+            english_captions: false,
             session: 7,
             bilingual: false,
         },
@@ -896,6 +904,8 @@ fn stop_during_model_loading_and_stale_commands_cannot_revive_a_session() {
     assert!(worker.models.starts.is_empty());
     worker.command(
         AsrCommand::Warm {
+            fixed_korean: false,
+            english_captions: false,
             session: 8,
             bilingual: true,
         },
@@ -904,6 +914,8 @@ fn stop_during_model_loading_and_stale_commands_cannot_revive_a_session() {
     );
     worker.command(
         AsrCommand::Warm {
+            fixed_korean: false,
+            english_captions: false,
             session: 8,
             bilingual: false,
         },
@@ -1359,4 +1371,84 @@ fn punctuation_on_a_stale_decode_cannot_split_the_current_clause() {
         assert_eq!(!decoder.gate.open, expected_close);
         assert_eq!(model.appends.len(), usize::from(expected_close));
     }
+}
+
+#[test]
+fn korean_soft_pause_requires_current_sentence_evidence_on_system_audio() {
+    let mut gate = SpeechGate {
+        soft_gap_ms: 320,
+        ..Default::default()
+    };
+    assert!(gate.korean_sentence_pause(5000, 4800, "언제 출발하나요?"));
+    assert!(!gate.korean_sentence_pause(5000, 4400, "언제 출발하나요?"));
+    assert!(!gate.korean_sentence_pause(5000, 4800, "계획을."));
+    assert!(!gate.korean_sentence_pause(5000, 4800, "계획했어요."));
+    assert!(!gate.korean_sentence_pause(5000, 4800, "언제 출발하나요"));
+    assert!(!gate.korean_sentence_pause(5000, 4800, "Are you ready?"));
+    gate.microphone = true;
+    assert!(!gate.korean_sentence_pause(5000, 4800, "언제 출발하나요?"));
+}
+
+#[test]
+fn a_quiet_question_handoff_is_scoped_and_does_not_create_artificial_silence() {
+    for (english, source, behind, split) in [
+        (true, InputSource::System, false, true),
+        (false, InputSource::System, false, false),
+        (true, InputSource::System, true, false),
+        (true, InputSource::Microphone, false, false),
+    ] {
+        let mut model = MockModel {
+            english,
+            ..Default::default()
+        };
+        model.streams[source.index()] = true;
+        let mut decoder = Decoder::new(source, 1);
+        decoder.behind = behind;
+        decoder.measure_decodes = true;
+        decoder.gate.settings = GateSettings::default();
+        decoder.gate.vad = None;
+        decoder.gate.open = true;
+        decoder.gate.recent_voice_level = 2_000.;
+        decoder.gate.strong_until_ms = 12_000;
+        decoder.hypothesis = "설명해 주실 수 있나요?".into();
+        decoder.preview_through_ms = 4200;
+        let quiet = RefCell::new(None);
+        for time in [4000, 4080, 4160, 4240] {
+            decoder
+                .push(&mut model, time, &[135; 1280], &|event| {
+                    if let AsrEvent::DecodeTiming {
+                        trailing_quiet_ms, ..
+                    } = event
+                    {
+                        *quiet.borrow_mut() = trailing_quiet_ms;
+                    }
+                    true
+                })
+                .unwrap();
+        }
+        assert_eq!(!decoder.gate.open, split);
+        assert_eq!(*quiet.borrow(), split.then_some(0));
+    }
+}
+
+#[test]
+fn formal_sentence_needs_a_sustained_pause_and_recent_audio() {
+    let mut gate = SpeechGate {
+        formal_gap_ms: 480,
+        ..Default::default()
+    };
+    assert!(gate.formal_pause(7000, 6800, 1));
+    assert!(!gate.formal_pause(7000, 6300, 1));
+    assert!(!gate.formal_pause(3500, 3400, 1));
+    gate.formal_gap_ms = 320;
+    assert!(!gate.formal_pause(7000, 6800, 1));
+    assert!(!gate.formal_pause(7000, 6800, 2));
+    assert!(!gate.formal_pause(9500, 9300, 1));
+    assert!(gate.formal_pause(9500, 9300, 2));
+    assert!(!gate.formal_pause(9500, 9100, 2));
+    gate.formal_gap_ms = 480;
+    gate.microphone = true;
+    assert!(!gate.formal_pause(7000, 6800, 1));
+    gate.reset();
+    assert_eq!(gate.formal_gap_ms, 0);
 }

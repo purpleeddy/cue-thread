@@ -9,13 +9,13 @@ const captionModels = (() => {
 
   function parts(profile) {
     if (profile.id === 'speaker') {
-      return [{ role: 'speaker', label: '화자 구분', id: 'speaker', name: profile.model_name,
+      return [{ role: 'speaker', label: uiText('화자 구분'), id: 'speaker', name: profile.model_name,
         installed: profile.installed, bytes: profile.installed_bytes }];
     }
     return [
-      { role: 'asr', label: '음성 인식', id: recognizer(profile), name: profile.asr,
+      { role: 'asr', label: uiText('음성 인식'), id: recognizer(profile), name: profile.asr,
         installed: profile.asr_installed ?? profile.installed, bytes: profile.asr_bytes },
-      { role: 'mt', label: '한국어 번역', id: translator(profile), name: profile.translation,
+      { role: 'mt', label: uiText('한국어 번역'), id: translator(profile), name: profile.translation,
         installed: profile.mt_installed ?? profile.installed, bytes: profile.mt_bytes }
     ];
   }
@@ -68,13 +68,13 @@ const captionModels = (() => {
   function selectionAfterRemoval(models, affected, remaining) {
     // A quick pick relies on the saved default, even when both use the same recognizer.
     if (affected.includes(models.active)) {
-      if (!remaining.length) return '다시 번역하려면 자막 구성을 설치해야 합니다.';
+      if (!remaining.length) return uiText('다시 번역하려면 자막 구성을 설치해야 합니다.');
       return models.current && !affected.includes(models.current)
-        ? '기본 구성이 삭제됩니다. 다음 번역 전에 사용할 구성을 다시 선택하세요.'
-        : '다음 번역을 시작하려면 다른 구성을 선택하세요.';
+        ? uiText('기본 구성이 삭제됩니다. 다음 번역 전에 사용할 구성을 다시 선택하세요.')
+        : uiText('다음 번역을 시작하려면 다른 구성을 선택하세요.');
     }
     const base = remaining.find(p => p.id === models.active);
-    return base && affected.includes(models.current) ? '‘' + base.name + '’ 구성으로 돌아갑니다.' : '';
+    return base && affected.includes(models.current) ? '‘' + base.name + uiText('’ 구성으로 돌아갑니다.') : '';
   }
 
   function removalPlan(models, id) {
@@ -89,29 +89,29 @@ const captionModels = (() => {
     const remaining = models.profiles.filter(p => p.installed && !affected.includes(p.id));
     const info = [];
     if (speaker) {
-      info.push('화자를 다시 구분하려면 이 모델을 설치해야 합니다.');
+      info.push(uiText('화자를 다시 구분하려면 이 모델을 설치해야 합니다.'));
     } else {
       info.push(selectionAfterRemoval(models, affected, remaining));
       if (bulk) {
-        if (components.some(p => !keys.includes(p.id))) info.push('이전 버전의 원본 파일은 유지됩니다.');
+        if (components.some(p => !keys.includes(p.id))) info.push(uiText('이전 버전의 원본 파일은 유지됩니다.'));
       } else {
         for (const part of components) {
           if (keys.includes(part.id)) continue;
           const shared = remaining.filter(p => parts(p).some(other => other.id === part.id));
           if (shared.length) part.note = '‘' + shared[0].name + '’' +
-            (shared.length === 1 ? '에서도 사용' : ' 외 ' + (shared.length - 1) + '개 구성에서 사용');
+            (shared.length === 1 ? uiText('에서도 사용') : uiText(' 외 ') + (shared.length - 1) + uiText('개 구성에서 사용'));
         }
         const impact = affected.slice(1).map(key => models.profiles.find(p => p.id === key)?.name || key);
-        if (impact.length) info.push('다시 설치해야 하는 구성 · ' + impact.slice(0, 3).join(', ') +
-          (impact.length > 3 ? ' 외 ' + (impact.length - 3) + '개' : ''));
+        if (impact.length) info.push(uiText('다시 설치해야 하는 구성 · ') + impact.slice(0, 3).join(', ') +
+          (impact.length > 3 ? uiText(' 외 ') + (impact.length - 3) + uiText('개') : ''));
       }
       if (models.speaker_profile?.installed) components.push(...parts(models.speaker_profile));
     }
-    const what = speaker ? '모델' : '구성';
+    const what = speaker ? uiText('모델') : uiText('구성');
     return {
       id, keys, components, info: info.filter(Boolean).join('\n'),
-      title: bulk ? '음성 인식·번역 모델을 삭제할까요?' : '‘' + profile.name + '’ ' + what + '을 삭제할까요?',
-      confirm: bulk ? '일괄 삭제' : what + ' 삭제',
+      title: bulk ? uiText('음성 인식·번역 모델을 삭제할까요?') : '‘' + profile.name + '’ ' + what + uiText('을 삭제할까요?'),
+      confirm: bulk ? uiText('일괄 삭제') : what + uiText(' 삭제'),
       command: bulk ? 'clear_models' : id === models.active ? 'remove_current_profile' : 'remove_profile',
       token: bulk ? models.clear_token : profile.removal_token,
       bytes: bulk ? models.clear_bytes : profile.removal_bytes
@@ -127,12 +127,12 @@ const captionModels = (() => {
       return other && choices.find(p => translator(p) === translator(other));
     };
     const current = reuse(models.current);
-    if (current) return { profile: current, reason: '사용 중인 번역 모델을 그대로 써요.' };
+    if (current) return { profile: current, reason: uiText('사용 중인 번역 모델을 그대로 써요.') };
     const installed = choices.find(p => p.installed) || choices.find(p => p.mt_installed);
-    if (installed) return { profile: installed, reason: '이미 설치된 번역 모델을 선택했어요.' };
+    if (installed) return { profile: installed, reason: uiText('이미 설치된 번역 모델을 선택했어요.') };
     const recommended = reuse(models.recommended);
-    if (recommended) return { profile: recommended, reason: '추천 구성의 번역 모델을 선택했어요.' };
-    return { profile: choices[0], reason: '함께 쓸 수 있는 번역 모델을 선택했어요.' };
+    if (recommended) return { profile: recommended, reason: uiText('추천 구성의 번역 모델을 선택했어요.') };
+    return { profile: choices[0], reason: uiText('함께 쓸 수 있는 번역 모델을 선택했어요.') };
   }
 
   function options(part, state, { enoughSpace, size, space, modelLocked, busy }) {
@@ -155,23 +155,23 @@ const captionModels = (() => {
       const downloading = command === 'download_models';
       const changedPair = asr && translator(current) !== translator(p);
       const warning = p.load_warning || (quick ? quick.warning : p.suitability === 'possible_lag' &&
-        (p.suitability_reason || '자막이 늦어질 수 있습니다.'));
+        (p.suitability_reason || uiText('자막이 늦어질 수 있습니다.')));
       let blocked = '';
       if (!selected) {
-        if (!supported(p)) blocked = p.failed ? '확인 필요' : '사용 불가';
-        else if (!quick && busy) blocked = '작업 중';
-        else if (!quick && modelLocked(command, p.id)) blocked = '중지 후 변경';
-        else if (!p.installed && !enoughSpace(p)) blocked = '공간 부족';
-        else if (!asr && p.installed && !quick) blocked = '확인 필요';
+        if (!supported(p)) blocked = p.failed ? uiText('확인 필요') : uiText('사용 불가');
+        else if (!quick && busy) blocked = uiText('작업 중');
+        else if (!quick && modelLocked(command, p.id)) blocked = uiText('중지 후 변경');
+        else if (!p.installed && !enoughSpace(p)) blocked = uiText('공간 부족');
+        else if (!asr && p.installed && !quick) blocked = uiText('확인 필요');
       }
       const needsFiles = !p.installed && !quick;
       const amount = Number.isFinite(p.download_bytes) && p.download_bytes > 0 && size(p.download_bytes);
-      const detail = selected ? '현재 선택' : blocked || (needsFiles
-        ? (downloading ? '받기' : '설치') + (amount ? ' ' + amount : '') : '설치됨');
+      const detail = selected ? uiText('현재 선택') : blocked || (needsFiles
+        ? (downloading ? uiText('받기') : uiText('설치')) + (amount ? ' ' + amount : '') : uiText('설치됨'));
       const consequences = [
         needsFiles && space(p),
-        downloading && '파일만 받습니다. 번역을 중지한 뒤 적용할 수 있습니다.',
-        !downloading && changedPair && '한국어 번역도 ' + p.translation + ' 모델로 바뀝니다.',
+        downloading && uiText('파일만 받습니다. 번역을 중지한 뒤 적용할 수 있습니다.'),
+        !downloading && changedPair && uiText('한국어 번역도 ') + p.translation + uiText(' 모델로 바뀝니다.'),
         !downloading && warning
       ].filter(Boolean);
       return {
@@ -179,7 +179,7 @@ const captionModels = (() => {
         provider: 'local', profile: p.id, command, selected, blocked, detail, load_warning: p.load_warning,
         name: asr ? p.asr : p.translation, preset: quick?.preset || p.name, warning,
         confirm: consequences.join('\n'),
-        action: downloading ? '미리 받기' : needsFiles ? '설치 후 사용' : '이 모델 사용'
+        action: downloading ? uiText('미리 받기') : needsFiles ? uiText('설치 후 사용') : uiText('이 모델 사용')
       };
     });
   }

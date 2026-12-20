@@ -67,6 +67,8 @@ pub struct Models {
     user_terms: Vec<(String, String)>,
     asr_glossary: bool,
     bilingual: bool,
+    fixed_korean: bool,
+    pub(crate) english_captions: bool,
     pub(crate) translation_experiment: crate::experiments::TranslationMode,
 }
 
@@ -92,6 +94,8 @@ impl Models {
             user_terms: Vec::new(),
             asr_glossary: false,
             bilingual: false,
+            fixed_korean: false,
+            english_captions: false,
             translation_experiment: crate::experiments::TranslationMode::from(
                 crate::experiments::OPTIONS
                     .translation
@@ -108,6 +112,8 @@ impl Models {
             user_terms: self.user_terms.clone(),
             asr_glossary: self.asr_glossary,
             bilingual: self.bilingual,
+            fixed_korean: self.fixed_korean,
+            english_captions: self.english_captions,
             translation_experiment: self.translation_experiment,
             ..Self::new()
         }
@@ -127,6 +133,20 @@ impl Models {
         if self.bilingual != enabled {
             self.qwen.take();
             self.bilingual = enabled;
+        }
+    }
+
+    pub(crate) fn set_korean_recognition(&mut self, enabled: bool) {
+        if self.fixed_korean != enabled {
+            self.qwen.take();
+            self.fixed_korean = enabled;
+        }
+    }
+
+    pub(crate) fn set_english_captions(&mut self, enabled: bool) {
+        if self.english_captions != enabled {
+            self.qwen.take();
+            self.english_captions = enabled;
         }
     }
 
@@ -260,7 +280,7 @@ impl Models {
 
     pub fn translate(&mut self, english: &str, context: &[String]) -> Result<String, String> {
         let terms = self.translation_terms(english);
-        self.translate_with_review(english, context, &terms, TranslationPass::Standard)
+        self.translate_with_review(english, context, &terms, TranslationPass::Standard, false)
     }
 
     // The output check and both translation attempts must use exactly the
@@ -281,15 +301,16 @@ impl Models {
 
     pub(crate) fn translate_with_review(
         &mut self,
-        english: &str,
+        source: &str,
         context: &[String],
         terminology: &[(String, String)],
         pass: TranslationPass,
+        english_target: bool,
     ) -> Result<String, String> {
-        if english.trim().is_empty() {
+        if source.trim().is_empty() {
             return Err("번역할 원문이 없습니다.".into());
         }
-        if english.len() > 6000 {
+        if source.len() > 6000 {
             return Err("번역 입력이 너무 깁니다. 발화를 더 짧게 나누세요.".into());
         }
         let context: Vec<String> = context
@@ -310,7 +331,8 @@ impl Models {
             self.hy = Some(hy::Server::start(&install.server, weights, cancellation)?);
         }
         let request = hy::Request {
-            text: english.to_owned(),
+            text: source.to_owned(),
+            english_target,
             context,
             terminology: terminology.to_vec(),
             review: pass == TranslationPass::Review,
@@ -443,7 +465,18 @@ impl Models {
                 install.recognizer = candidate.clone();
             }
             self.qwen = Some(Worker::spawn(
-                install.command("qwen", self.bilingual)?,
+                {
+                    let mut command = install.command("qwen", self.bilingual)?;
+                    command.env(
+                        "CUETHREAD_ENGLISH_CAPTIONS",
+                        if self.english_captions { "1" } else { "0" },
+                    );
+                    command.env(
+                        "CUETHREAD_FIXED_KOREAN",
+                        if self.fixed_korean { "1" } else { "0" },
+                    );
+                    command
+                },
                 cancellation.as_ref(),
             )?);
         }
@@ -792,8 +825,8 @@ impl Installation {
 
     fn command(&self, mode: &str, bilingual: bool) -> Result<Command, String> {
         let mut command = local_command(&crate::runtime_process::worker_path()?);
-        if mode == "qwen" && bilingual {
-            command.env("CUETHREAD_BILINGUAL", "1");
+        if mode == "qwen" {
+            command.env("CUETHREAD_BILINGUAL", if bilingual { "1" } else { "0" });
         }
         command.arg("--recognizer").arg(mode).arg(&self.recognizer);
         Ok(command)

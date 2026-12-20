@@ -63,6 +63,7 @@ const TICK: Duration = Duration::from_millis(40);
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Request {
+    SetLanguage(recognition::Settings),
     SetBilingual {
         enabled: bool,
     },
@@ -294,9 +295,12 @@ struct ModelView {
     message: String,
 }
 
+// Work is the frequent variant. Keep it inline to avoid allocating on every preview.
+#[allow(clippy::large_enum_variant)]
 enum TranslationCommand {
     Vocabulary(recognition::Vocabulary),
     Run {
+        english_target: bool,
         session: u64,
         work: Option<Work>,
         profile: Option<chooser::LocalProfile>,
@@ -430,6 +434,8 @@ fn interface() -> String {
         .replace(
             "/*__CUE_SCRIPT__*/",
             concat!(
+                include_str!("../ui/locale.js"),
+                "\n",
                 include_str!("../ui/shortcuts.js"),
                 "\n",
                 include_str!("../ui/caption-models.js"),
@@ -574,10 +580,19 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
     #[cfg(feature = "private-cli")]
     app.pipeline.chooser.external.install(events.clone());
     // CLI evaluations use only their explicit environment, never the UI preference.
-    if cfg!(target_os = "macos") {
-        app.language = Some(recognition::LanguagePreference::load(
+    {
+        #[cfg(target_os = "macos")]
+        let system = Some(if platform::prefers_korean() {
+            recognition::Language::Ko
+        } else {
+            recognition::Language::En
+        });
+        #[cfg(not(target_os = "macos"))]
+        let system = None;
+        app.language = Some(recognition::LanguagePreference::load_with_system(
             storage::data_dir(),
             std::env::var("CUETHREAD_BILINGUAL").as_deref() == Ok("1"),
+            system,
         ));
     }
     let (library, wait_library) = session_store::start(events.clone());
@@ -849,6 +864,15 @@ impl App {
                     .unwrap_or_else(recognition::Vocabulary::load);
                 self.update_vocabulary(loaded, false);
             }
+            Event::Ui(Request::SetLanguage(settings)) => {
+                if let Some(pref) = &mut self.language {
+                    pref.update(settings, self.pipeline.phase.session_active());
+                    #[cfg(feature = "private-cli")]
+                    if pref.settings.target == recognition::Language::En {
+                        self.pipeline.chooser.external.reset_session();
+                    }
+                }
+            }
             Event::Ui(Request::SetBilingual { enabled }) => {
                 if !self.pipeline.phase.session_active()
                     && let Some(language) = &mut self.language
@@ -892,6 +916,7 @@ impl App {
                 }
                 self.pipeline.chooser.reset_session();
                 self.library_request(session_store::Command::Save(session_store::Save {
+                    target: self.pipeline.target,
                     id: self.library.draft.id.clone(),
                     title,
                     created_at_ms: self.library.draft.created_at_ms,
@@ -960,11 +985,17 @@ impl App {
                 #[cfg(feature = "private-cli")]
                 if selection.id.starts_with("local:") {
                     self.pipeline.chooser.external.return_local();
-                } else if selection.automatic
-                    && !matches!(
-                        self.pipeline.phase,
-                        Phase::Idle | Phase::Starting | Phase::Live
-                    )
+                } else if self
+                    .language
+                    .as_ref()
+                    .is_some_and(|l| l.settings.target == recognition::Language::En)
+                    || self.pipeline.target == recognition::Language::En
+                        && self.pipeline.phase != Phase::Idle
+                    || selection.automatic
+                        && !matches!(
+                            self.pipeline.phase,
+                            Phase::Idle | Phase::Starting | Phase::Live
+                        )
                 {
                     return;
                 }
@@ -1000,7 +1031,8 @@ impl App {
                 version,
                 confirmed,
             }) => {
-                if !self.library.busy
+                if self.pipeline.target == recognition::Language::Ko
+                    && !self.library.busy
                     && !self.library.show
                     && self.library.selected.is_none()
                     && matches!(
@@ -1186,11 +1218,29 @@ impl App {
         if self.library.commands.is_some() {
             self.library.draft = session_store::Draft::start();
         }
-        let bilingual = self
+        let settings = self
             .language
             .as_ref()
-            .is_some_and(|language| language.bilingual);
-        self.pipeline.start(now, bilingual);
+            .map(|l| l.settings)
+            .unwrap_or_default();
+        // The glossary belongs to the English-to-Korean profile. Reset ASR
+        // hints on entry to other profiles and restore them on return.
+        if let Some(v) = self.applied_vocabulary.as_ref().filter(|v| v.enabled) {
+            let hints = if settings.target == recognition::Language::Ko
+                && settings.recognition != recognition::RecognitionMode::Ko
+            {
+                v.clone()
+            } else {
+                recognition::Vocabulary::default()
+            };
+            let _ = self.pipeline.asr.send(AsrCommand::Vocabulary(hints));
+        }
+        self.pipeline.target = settings.target;
+        self.pipeline.fixed_korean = settings.recognition == recognition::RecognitionMode::Ko;
+        self.pipeline.start(
+            now,
+            settings.recognition == recognition::RecognitionMode::Auto,
+        );
         #[cfg(target_os = "macos")]
         if self.library.commands.is_some() {
             self.library
@@ -1314,6 +1364,7 @@ impl App {
             "elapsed_ms": elapsed_ms,
             "models": self.model_view,
             "language": self.language,
+            "caption_target": self.library.selected.as_ref().map_or(self.pipeline.target, |record|record.meta.target),
             "ptt": self.pipeline.ptt_view(),
             "translations": self.pipeline.chooser.view(),
             "inputs": { "system": self.pipeline.inputs[0], "microphone": self.pipeline.inputs[1] },

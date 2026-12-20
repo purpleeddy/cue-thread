@@ -147,6 +147,8 @@ pub(super) struct TranslationDispatch {
 }
 
 pub(super) struct Pipeline {
+    pub(super) target: crate::recognition::Language,
+    pub(super) fixed_korean: bool,
     pub(super) capture: Arc<dyn Capture>,
     pub(super) changed: bool,
     pub(super) phase: Phase,
@@ -195,6 +197,8 @@ impl Pipeline {
             capture_issue: None,
             translation_warm_error: None,
             session: 0,
+            target: Default::default(),
+            fixed_korean: false,
             captions: Captions::default(),
             inputs: [InputLane::new(true), InputLane::new(false)],
             ptt: ptt::Controller::default(),
@@ -276,9 +280,11 @@ impl Pipeline {
                         is_final,
                         text,
                     } if self.phase.processes_audio() => {
+                        let english_target = self.target == crate::recognition::Language::En;
                         let Some(lane) = self.transcript_lane(source, epoch) else {
                             return;
                         };
+                        lane.sentences.english_target = english_target;
                         let piece = Piece {
                             id: (epoch << 32) | id,
                             start_ms: lane.offset_ms + start_ms,
@@ -516,12 +522,17 @@ impl Pipeline {
             // A review in a stopped or failed meeting belongs only to that meeting.
             self.chooser.external.reset_session();
         }
+        #[cfg(feature = "private-cli")]
+        if self.target == crate::recognition::Language::En {
+            self.chooser.external.reset_session();
+        }
         self.chooser.start();
         self.lag_started = None;
         self.sustained_lag = false;
         self.session += 1;
         self.active.store(self.session, Ordering::Release);
         self.captions = Captions::default();
+        self.captions.english_target = self.target == crate::recognition::Language::En;
         self.elapsed_ms = 0;
         self.started_at = Some(self.capture.media_time(now));
         self.translation_warm = false;
@@ -532,10 +543,13 @@ impl Pipeline {
         self.phase = Phase::Starting;
         self.status = "음성 인식 모델을 불러오는 중입니다.".into();
         let _ = self.asr.send(AsrCommand::Warm {
+            fixed_korean: self.fixed_korean,
+            english_captions: self.target == crate::recognition::Language::En,
             bilingual,
             session: self.session,
         });
         let _ = self.translator.send(TranslationCommand::Run {
+            english_target: self.target == crate::recognition::Language::En,
             session: self.session,
             profile: self.chooser.profile_at(0),
             work: None,
@@ -847,6 +861,7 @@ impl Pipeline {
             context_turns: work.context.len(),
         };
         if let Err(error) = self.translator.send(TranslationCommand::Run {
+            english_target: self.target == crate::recognition::Language::En,
             session: self.session,
             profile: self.chooser.profile_at(work.onset_ms),
             work: Some(work),
@@ -1015,7 +1030,8 @@ impl Pipeline {
             .is_some_and(|through| piece.start_ms <= lane.offset_ms.saturating_add(through))
         {
             self.captions.exclude_automatic(piece.id);
-        } else if piece.finality == crate::sentences::Finality::Confirmed
+        } else if self.target == crate::recognition::Language::Ko
+            && piece.finality == crate::sentences::Finality::Confirmed
             && self.phase == Phase::Live
         {
             self.chooser.external.on_final(&mut self.captions, piece.id);
@@ -1131,6 +1147,7 @@ impl Pipeline {
     pub(super) fn reset(&mut self, now: Instant) {
         self.end(Phase::Idle, now);
         self.captions = Captions::default();
+        self.captions.english_target = self.target == crate::recognition::Language::En;
         self.status.clear();
         self.capture_issue = None;
         self.translation_warm_error = None;
@@ -1154,6 +1171,7 @@ impl Pipeline {
         }
         if self.translation_warm_error.is_some() {
             let warm = TranslationCommand::Run {
+                english_target: self.target == crate::recognition::Language::En,
                 session: self.session,
                 profile: self.chooser.profile_at(i64::MAX),
                 work: None,

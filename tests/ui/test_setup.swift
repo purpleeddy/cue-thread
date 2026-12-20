@@ -291,7 +291,8 @@ let html = try source("index.html")
   .replacingOccurrences(of: "<!--__CUE_SPEAKER_AVATARS__-->", with: source("speaker-avatars.svg"))
   .replacingOccurrences(
     of: "/*__CUE_SCRIPT__*/",
-    with: mock + "\n" + source("shortcuts.js") + "\n" + source("caption-models.js") + "\n"
+    with: mock + "\n" + source("locale.js") + "\n" + source("shortcuts.js") + "\n"
+      + source("caption-models.js") + "\n"
       + source("translation-picker.js") + "\n"
       + source("app.js"))
 
@@ -535,6 +536,7 @@ func inspectLayout(
       """
           el('models-dialog').close(); el('settings-button').click();
           cueReceive({phase:'idle', models:model, language:{bilingual:true,forced:false}});
+          el('recognition-language').open=true;
           el('speech-language').scrollIntoView({block:'center'})
       """, "#close-settings, #speech-language, #language-help"
     ),
@@ -1220,7 +1222,14 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       el('settings-dialog').close(); model.active=''; refresh(); el('models-button').click(); el('model-details').open=true;
       const beforeBrowse=sent.length;
       highTiers();
-      optionIds().join()===model.tiers.join() && selected('advanced') &&
+      cueReceive({phase:'idle',models:model,language:{target:'en',recognition:'auto',locale:'en',
+        show_original:false,supported:true}});
+      const englishFits=[...document.querySelectorAll('.model-option[data-id]')].filter(o=>!o.hidden);
+      const translatedFits=englishFits.length>0 && englishFits.every(o=>
+        !/[가-힣]/.test(o.querySelector('.model-fit').textContent) &&
+        !/원활|확인 필요|자막 지연 가능|실행 불가/.test(o.getAttribute('aria-label')));
+      refresh();
+      translatedFits && optionIds().join()===model.tiers.join() && selected('advanced') &&
       presetMatches('advanced') && el('preset-models').innerText.includes('Hy-MT3 7B Q4_K_M')
       """)
     check(

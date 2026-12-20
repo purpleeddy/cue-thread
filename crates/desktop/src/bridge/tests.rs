@@ -364,3 +364,11 @@ fn vocabulary_is_translation_only_and_limits_pairs() {
         Some(json!({"type":"save_vocabulary","vocabulary":{"enabled":false,"terms":terms}}))
     );
 }
+
+#[test]
+fn portable_locale_is_independent_of_caption_support() {
+    let mut payload = json!({"type":"set_language","target":"ko","recognition":"en","locale":"en","show_original":true});
+    valid(payload.clone());
+    payload["target"] = "en".into();
+    reject(payload);
+}

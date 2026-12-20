@@ -51,7 +51,8 @@ sudo apt install ./CueThread-linux-x64.deb
 | 누르는 동안만 마이크 켜기 | 오른쪽 Option 기본 | F8 기본 |
 | 설치된 번역 모델 빠른 전환 | 지원 | 지원 |
 | 영어 원문과 한국어 자막 표시 | 지원 | 지원 |
-| 영어·한국어 자동 인식 | 지원 | 영어 고정 |
+| 한국어 고정 및 영어·한국어 자동 인식 | 지원 | 영어 고정 |
+| 한국어 음성의 영어 자막 | 지원 | 미지원 |
 | 음성 인식 모델 | Qwen3-ASR 4비트·8비트, Whisper Small·Large v3 Turbo | CPU용 Qwen3-ASR, Whisper Small·Large v3 Turbo |
 | 번역 모델 | Hy-MT3 1.8B·7B | Hy-MT3 1.8B·7B |
 | 등록한 용어 활용 | 번역, Qwen3-ASR 영어 인식 | 번역 |

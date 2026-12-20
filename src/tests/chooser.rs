@@ -378,6 +378,7 @@ fn packaged_worker_switches_installed_translators_without_activating_a_new_base(
         );
         commands
             .send(TranslationCommand::Run {
+                english_target: false,
                 session: 1,
                 profile,
                 work: Some(work),

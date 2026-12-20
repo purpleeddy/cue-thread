@@ -785,6 +785,7 @@ fn meeting_replay_flags_changed_values_units_and_negation() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn language_is_saved_only_on_explicit_changes_outside_a_session() {
     let dir = std::env::temp_dir().join(format!("cue-language-{}", std::process::id()));
@@ -1148,4 +1149,149 @@ fn a_slow_system_input_leaves_live_microphone_translation_available_and_vice_ver
         assert_eq!(work.id >> 32, 2 - delayed.index() as u64);
         assert!(!work.is_final);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn language_route_is_locked_but_display_preferences_are_independent() {
+    use recognition::{Language, LanguagePreference, Locale, RecognitionMode};
+    let dir = tempfile::tempdir().unwrap();
+    let load = || LanguagePreference::load(Some(dir.path().to_owned()), false);
+    std::fs::write(dir.path().join("bilingual.json"), b"true").unwrap();
+    let mut pref = load();
+    assert_eq!(pref.settings.recognition, RecognitionMode::Auto);
+    let Request::SetLanguage(mut next)=serde_json::from_str(r#"{"type":"set_language","locale":"en","recognition":"ko","target":"en","show_original":false}"#).unwrap() else{panic!()};
+    pref.update(next, true);
+    assert_eq!(load().settings.target, Language::Ko);
+    pref.update(next, false);
+    assert_eq!(load().settings, next);
+    assert_eq!(
+        serde_json::to_value(load()).unwrap()["other"]["recognition"],
+        "auto"
+    );
+    next.locale = Locale::Ko;
+    next.show_original = true;
+    pref.update(next, true);
+    assert_eq!(load().settings, next);
+    assert_eq!(
+        std::fs::read(dir.path().join("bilingual.json")).unwrap(),
+        b"true"
+    );
+}
+
+#[test]
+fn english_output_and_korean_input_clear_asr_hints_and_restore_them_on_return() {
+    use recognition::{Language, RecognitionMode, Vocabulary};
+    let (asr, commands) = mpsc::channel();
+    let mut app = App::new(
+        Arc::new(AtomicU64::new(0)),
+        asr,
+        mpsc::channel().0,
+        mpsc::sync_channel(1).0,
+        Arc::new(capture::Silent),
+        Models::new(),
+    );
+    app.model_view.hy = true;
+    app.model_view.qwen = true;
+    app.pipeline.inputs[0].enabled = true;
+    let hints = Vocabulary {
+        enabled: true,
+        terms: vec![("Beam".into(), "빔".into())],
+    };
+    app.applied_vocabulary = Some(hints.clone());
+    for (target, mode, enabled) in [
+        (Language::En, RecognitionMode::Auto, false),
+        (Language::Ko, RecognitionMode::Ko, false),
+        (Language::Ko, RecognitionMode::En, true),
+    ] {
+        let mut language = recognition::LanguagePreference::load(None, false);
+        language.settings.target = target;
+        language.settings.recognition = mode;
+        app.language = Some(language);
+        app.start(Instant::now());
+        let mut jobs = commands.try_iter();
+        let Some(AsrCommand::Vocabulary(v)) = jobs.next() else {
+            panic!("missing ASR hints")
+        };
+        assert_eq!(
+            v,
+            if enabled {
+                hints.clone()
+            } else {
+                Vocabulary::default()
+            }
+        );
+        assert!(
+            matches!(jobs.next(),Some(AsrCommand::Warm{english_captions,fixed_korean,bilingual,..})
+            if english_captions==(target==Language::En) && fixed_korean==(mode==RecognitionMode::Ko) && bilingual==(mode==RecognitionMode::Auto))
+        );
+        app.pipeline.reset(Instant::now());
+        commands.try_iter().for_each(drop);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_language_defaults_are_seeded_once_and_respect_legacy_choices() {
+    use recognition::{Language, LanguagePreference, Locale, RecognitionMode};
+    for (first, second) in [(Language::Ko, Language::En), (Language::En, Language::Ko)] {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |lang| {
+            LanguagePreference::load_with_system(Some(dir.path().to_owned()), false, Some(lang))
+        };
+        let mut pref = load(first);
+        assert_eq!(pref.settings.target, first);
+        assert_eq!(pref.settings.locale, Locale::System);
+        assert_eq!(pref.settings.recognition, RecognitionMode::Auto);
+        assert!(!pref.settings.show_original);
+        assert_eq!(load(second).settings, pref.settings);
+        let mut next = pref.settings;
+        next.target = second;
+        next.locale = Locale::Ko;
+        next.recognition = RecognitionMode::Ko;
+        next.show_original = true;
+        pref.update(next, false);
+        assert_eq!(pref.settings, next);
+        next.recognition = RecognitionMode::Auto;
+        assert_eq!(load(first).settings, next);
+        std::fs::remove_file(dir.path().join("language.json")).unwrap();
+        std::fs::write(dir.path().join("bilingual.json"), b"false").unwrap();
+        let legacy = load(Language::En);
+        assert_eq!(legacy.settings.target, Language::Ko);
+        assert_eq!(legacy.settings.recognition, RecognitionMode::Auto);
+        assert!(legacy.settings.show_original);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_clears_hidden_input_overrides_for_both_targets_only() {
+    use recognition::{Language, LanguagePreference, Locale, RecognitionMode};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("language.json");
+    let old = br#"{"target":"ko","locale":"en","recognition":"en","show_original":true,"other":{"recognition":"ko","show_original":false}}"#;
+    std::fs::write(&path, old).unwrap();
+    let load =
+        || LanguagePreference::load_with_system(Some(dir.path().into()), false, Some(Language::En));
+    let mut pref = load();
+    assert!(pref.bilingual && pref.settings.show_original);
+    assert_eq!(pref.settings.target, Language::Ko);
+    assert_eq!(pref.settings.locale, Locale::En);
+    assert_eq!(
+        serde_json::to_value(&pref).unwrap()["other"],
+        serde_json::json!({"recognition":"auto","show_original":false})
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), old);
+    let mut manual = pref.settings;
+    manual.recognition = RecognitionMode::En;
+    pref.update(manual, false);
+    assert!(!pref.bilingual);
+    manual.target = Language::En;
+    manual.recognition = RecognitionMode::Ko;
+    pref.update(manual, false);
+    assert_eq!(pref.settings, manual);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["recognition"], "auto");
+    assert_eq!(saved["other"]["recognition"], "auto");
+    assert!(load().bilingual);
 }

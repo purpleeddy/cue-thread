@@ -12,9 +12,24 @@ const LIMIT: usize = 13 * RATE;
 // Leave more room for context to resolve them. In automatic mode a longer
 // rewind also revisits the language marker, increasing script switches.
 pub(super) const MAX_DRAFT: usize = 10;
-pub(super) fn revision(language: Option<&str>) -> usize {
+pub(super) fn english_captions() -> bool {
+    // The worker is replaced on a profile change. Never change the rewind
+    // for the legacy automatic or fixed-English recognition paths.
+    static ENGLISH_CAPTIONS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("CUETHREAD_ENGLISH_CAPTIONS").is_some_and(|v| v == "1")
+    });
+    *ENGLISH_CAPTIONS
+}
+
+pub(super) fn revision(language: Option<&str>, korean: bool) -> usize {
+    rewind(language, korean, english_captions())
+}
+
+fn rewind(language: Option<&str>, korean: bool, english_captions: bool) -> usize {
     if language == Some("English") {
         MAX_DRAFT
+    } else if korean && english_captions {
+        12
     } else {
         5
     }
@@ -22,6 +37,12 @@ pub(super) fn revision(language: Option<&str>) -> usize {
 
 pub(super) trait Model {
     type State: Default;
+
+    // A backend may identify an unstable language declaration separately
+    // from its words. Never discard the audio or suppress a final result.
+    fn uncertain_language(_state: &Self::State) -> bool {
+        false
+    }
 
     /// A single retry of exactly the same decoded PCM, before the next
     /// append. The new prompt must never see prior predictions or text KV.
@@ -115,6 +136,9 @@ impl<S: Default> Lane<S> {
             // Only a strictly earlier prediction may corroborate the
             // result. A zero-length finish can arrive on its own packet.
             if self.decoded != 0 {
+                if let Some(history) = self.guard.as_mut().and_then(|g| g.quantity.as_mut()) {
+                    history.observe(&self.text);
+                }
                 if let Some(history) = self.guard.as_mut().and_then(|g| g.switch_history.as_mut()) {
                     history.observe(&self.text, self.decoded);
                 }
@@ -128,10 +152,14 @@ impl<S: Default> Lane<S> {
     }
 }
 
+pub(super) fn has_hangul(text: &str) -> bool {
+    text.chars().any(|c| ('가'..='힣').contains(&c))
+}
+
 // Count whole words conservatively here. The actual decoder rewinds BPE
 // tokens, and the IPC layer rechecks this prefix against each transcript.
 fn stable_prefix<'a>(text: &'a str, language: Option<&str>) -> &'a str {
-    let keep_open = revision(language);
+    let keep_open = revision(language, language != Some("English") && has_hangul(text));
     if text.contains(char::is_whitespace) {
         let mut head = text;
         for _ in 0..keep_open {
@@ -167,7 +195,11 @@ impl<M: Model> Streaming<M> {
         Self {
             model,
             lanes: [None, None],
-            language: (!automatic).then_some("English"),
+            language: (!automatic).then_some(if super::fixed_korean() {
+                "Korean"
+            } else {
+                "English"
+            }),
             warmed: false,
             later,
         }
@@ -216,6 +248,7 @@ impl<M: Model> Recognizer for Streaming<M> {
             lane.compound = None;
             if let Some(guard) = &mut lane.guard {
                 guard.switch_history = None;
+                guard.quantity = None;
             }
         }
         let mut chunks = lane.update(&mut self.model, finish)?;
@@ -252,7 +285,13 @@ impl<M: Model> Recognizer for Streaming<M> {
                 chunks += 1;
             } else if finish {
                 drop(std::mem::take(&mut lane.state));
-                if let Some(recovered) =
+                if let Some(recovered) = guard
+                    .quantity
+                    .as_ref()
+                    .and_then(|q| q.recover(&mut self.model, &lane.audio, &lane.text, &mut chunks))
+                {
+                    lane.text = recovered;
+                } else if let Some(recovered) =
                     guard.recover_switch(&mut self.model, &lane.audio, &lane.text, &mut chunks)
                 {
                     lane.text = recovered;
@@ -280,6 +319,14 @@ impl<M: Model> Recognizer for Streaming<M> {
             && let Some(interval) = self.later.or(behind.then_some(RATE))
         {
             lane.interval = lane.interval.max(interval);
+        }
+        if !finish
+            && lane.language.is_none()
+            && lane.decoded < RATE * 3 / 2
+            && M::uncertain_language(&lane.state)
+        {
+            withhold = true;
+            lane.stable.clear();
         }
         let result = Transcript {
             // An empty flush already returns the cached hypothesis. If

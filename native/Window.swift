@@ -225,7 +225,7 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
     "choose_model_folder", "restore_model_folder",
     "open_permissions", "open_microphone_permissions", "refresh", "retry_system",
     "retry_microphone",
-    "prepare_session", "open_library", "set_bilingual", "save_vocabulary", "save_session",
+    "prepare_session", "open_library", "set_language", "set_bilingual", "save_vocabulary", "save_session",
     "open_session", "reveal_session", "trash_session",
     "set_recording", "set_recording_default", "set_audio_included", "trash_audio", "recover_audio",
     "play_audio", "pause_audio", "follow_audio",
@@ -322,46 +322,49 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
     NSApp.activate(ignoringOtherApps: true)
   }
 
+  private var englishUI = false
+
   private func makeMenu() {
+    func label(_ ko: String, _ en: String) -> String { englishUI ? en : ko }
     let menu = NSMenu()
     let appItem = NSMenuItem()
     let appMenu = NSMenu(title: "CueThread")
     appMenu.addItem(
-      withTitle: "CueThread에 관하여",
+      withTitle: label("CueThread에 관하여", "About CueThread"),
       action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
     appMenu.addItem(.separator())
-    let settings = NSMenuItem(title: "설정…", action: #selector(openSettings), keyEquivalent: ",")
+    let settings = NSMenuItem(title: label("설정…", "Settings…"), action: #selector(openSettings), keyEquivalent: ",")
     settings.target = self
     appMenu.addItem(settings)
     appMenu.addItem(.separator())
     appMenu.addItem(
-      withTitle: "CueThread 가리기", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+      withTitle: label("CueThread 가리기", "Hide CueThread"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     let hideOthers = NSMenuItem(
-      title: "기타 가리기", action: #selector(NSApplication.hideOtherApplications(_:)),
+      title: label("기타 가리기", "Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)),
       keyEquivalent: "h")
     hideOthers.keyEquivalentModifierMask = [.command, .option]
     appMenu.addItem(hideOthers)
     appMenu.addItem(
-      withTitle: "모두 보기", action: #selector(NSApplication.unhideAllApplications(_:)),
+      withTitle: label("모두 보기", "Show All"), action: #selector(NSApplication.unhideAllApplications(_:)),
       keyEquivalent: "")
     appMenu.addItem(.separator())
     appMenu.addItem(
-      withTitle: "CueThread 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+      withTitle: label("CueThread 종료", "Quit CueThread"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     appItem.submenu = appMenu
     menu.addItem(appItem)
     let editItem = NSMenuItem()
-    let editMenu = NSMenu(title: "편집")
-    editMenu.addItem(withTitle: "복사", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    let editMenu = NSMenu(title: label("편집", "Edit"))
+    editMenu.addItem(withTitle: label("복사", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
     editMenu.addItem(
-      withTitle: "전체 선택", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+      withTitle: label("전체 선택", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
     editItem.submenu = editMenu
     menu.addItem(editItem)
     let windowItem = NSMenuItem()
-    let windowMenu = NSMenu(title: "윈도우")
+    let windowMenu = NSMenu(title: label("윈도우", "Window"))
     windowMenu.addItem(
-      withTitle: "최소화", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+      withTitle: label("최소화", "Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
     windowMenu.addItem(
-      withTitle: "확대/축소", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+      withTitle: label("확대/축소", "Zoom"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
     windowItem.submenu = windowMenu
     menu.addItem(windowItem)
     NSApp.mainMenu = menu
@@ -407,8 +410,10 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
       panel.canChooseFiles = false
       panel.canChooseDirectories = true
       panel.canCreateDirectories = true
-      panel.prompt = "선택"
-      panel.message = "선택한 위치에 CueThread Models 폴더를 만듭니다. 기존 파일은 유지됩니다."
+      panel.prompt = englishUI ? "Choose" : "선택"
+      panel.message = englishUI
+        ? "CueThread will create a CueThread Models folder here. Existing files will be kept."
+        : "선택한 위치에 CueThread Models 폴더를 만듭니다. 기존 파일은 유지됩니다."
       guard panel.runModal() == .OK, let url = panel.url,
         (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
       else { return }
@@ -434,6 +439,16 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
       "follow_audio":
       guard let enabled = payload["enabled"] as? Bool else { return }
       request["enabled"] = enabled
+    case "set_language":
+      guard let target = payload["target"] as? String, ["en", "ko"].contains(target),
+        let recognition = payload["recognition"] as? String, ["auto", "en", "ko"].contains(recognition),
+        let locale = payload["locale"] as? String, ["system", "en", "ko"].contains(locale),
+        let original = payload["show_original"] as? Bool
+      else { return }
+      request["target"] = target
+      request["recognition"] = recognition
+      request["locale"] = locale
+      request["show_original"] = original
     case "save_vocabulary":
       guard let value = payload["vocabulary"] as? [String: Any],
         let enabled = value["enabled"] as? Bool,
@@ -511,6 +526,15 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
       let object = try? JSONSerialization.jsonObject(with: data),
       let snapshot = object as? [String: Any]
     else { return }
+    if let language = snapshot["language"] as? [String: Any],
+      let locale = language["locale"] as? String
+    {
+      let english = locale == "en" || (locale == "system" && !ctPrefersKorean())
+      if englishUI != english {
+        englishUI = english
+        makeMenu()
+      }
+    }
     if interfaceReady, let ptt = snapshot["ptt"] as? [String: Any] { shortcut.configure(ptt) }
     if let inputs = snapshot["inputs"] as? [String: Any],
       let mic = inputs["microphone"] as? [String: Any],
@@ -670,6 +694,11 @@ public func ctTrashRecord(_ path: UnsafePointer<CChar>?) -> Int32 {
 }
 
 private let recordingPreference = "CueThread.recordByDefault"
+
+@_cdecl("ct_prefers_korean")
+public func ctPrefersKorean() -> Bool {
+  Locale.preferredLanguages.first?.split(separator: "-").first == "ko"
+}
 
 @_cdecl("ct_recording_default")
 public func ctRecordingDefault() -> Bool {

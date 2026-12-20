@@ -62,7 +62,13 @@ impl Whisper {
         Ok(Self {
             api,
             context,
-            language: if automatic { c"auto" } else { c"en" },
+            language: if automatic {
+                c"auto"
+            } else if super::fixed_korean() {
+                c"ko"
+            } else {
+                c"en"
+            },
         })
     }
 }

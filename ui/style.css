@@ -199,6 +199,8 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   line-height: 1.5;
 }
 
+#language-menu:has([data-target]:not([hidden])) { width: 186px; }
+#language-menu p:empty, #language-help:empty { display: none; }
 #language-menu strong, #language-menu p {
   display: block;
   padding: 6px 10px;
@@ -2369,7 +2371,9 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 .profile-option p { line-height: 1.55; margin-top: var(--space-1); overflow-wrap: anywhere; }
 .profile-option .model-state { margin-left: var(--space-2); }
 .text-button:disabled { color: var(--text-tertiary); }
-#theme, #speech-language {
+html:lang(en) #settings-dialog .setting-row > select { min-width: 192px; }
+#theme, #caption-display, #app-locale, #speech-language {
+  min-width: 140px;
   appearance: none;
   flex-shrink: 0;
   height: 32px;
@@ -2395,7 +2399,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   transform: rotate(45deg);
   pointer-events: none;
 }
-#theme:focus-visible, #speech-language:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+#theme:focus-visible, #caption-display:focus-visible, #app-locale:focus-visible, #speech-language:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 :is(#settings-dialog, #models-dialog) { width: min(536px, calc(100vw - 48px)); }
 /* Center the initial chooser once. Keep tabs and arrows still when
    another preset adds a download button or a list expands below them. */
@@ -2445,8 +2449,8 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   .model-option { padding-block: 6px; }
 }
 
-#vocabulary { border-top: 1px solid var(--border-subtle); padding: var(--space-2) 0; }
-#vocabulary summary {
+:is(#vocabulary, #recognition-language) { border-top: 1px solid var(--border-subtle); padding: var(--space-2) 0; }
+:is(#vocabulary, #recognition-language) summary {
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -2457,8 +2461,8 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   list-style: none;
   cursor: pointer;
 }
-#vocabulary summary::-webkit-details-marker { display: none; }
-#vocabulary summary::after {
+:is(#vocabulary, #recognition-language) summary::-webkit-details-marker { display: none; }
+:is(#vocabulary, #recognition-language) summary::after {
   content: '';
   width: 6px;
   height: 6px;
@@ -2468,7 +2472,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   transform: rotate(45deg);
   transition: transform var(--duration-fast);
 }
-#vocabulary[open] summary::after { margin-bottom: -3px; transform: rotate(-135deg); }
+:is(#vocabulary, #recognition-language)[open] summary::after { margin-bottom: -3px; transform: rotate(-135deg); }
 #term-count { color: var(--text-tertiary); font-size: var(--text-small); font-weight: 400; }
 #vocabulary p { font-size: 13px; line-height: 1.55; color: var(--text-tertiary); margin: 2px 0 0; word-break: keep-all; }
 #term-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
@@ -3417,3 +3421,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 @media (max-width: 565px) {
   #models-button:not(.has-preset) #models-role { display: none; }
 }
+
+#language-menu { max-height: calc(100vh - 78px); overflow-y: auto; }
+html:lang(en) .model-option.recommended[aria-pressed=false]::after { content: 'Suggested'; }
+html:lang(en) .model-option[aria-current=true][aria-pressed=false]::after { content: 'Current'; }

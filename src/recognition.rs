@@ -8,10 +8,98 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Language {
+    En,
+    #[default]
+    Ko,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RecognitionMode {
+    #[default]
+    En,
+    Auto,
+    Ko,
+}
+
+impl RecognitionMode {
+    pub(crate) fn for_evaluation(
+        args: &mut Vec<String>,
+        english_target: bool,
+    ) -> Result<Self, String> {
+        let Some(index) = args.iter().position(|s| s == "--recognition") else {
+            return Ok(
+                if english_target || std::env::var("CUETHREAD_BILINGUAL").as_deref() == Ok("1") {
+                    Self::Auto
+                } else {
+                    Self::En
+                },
+            );
+        };
+        let mode = match args.get(index + 1).map(String::as_str) {
+            Some("auto") => Self::Auto,
+            Some("ko") => Self::Ko,
+            Some("en") => Self::En,
+            _ => return Err("Expected --recognition auto, en or ko".into()),
+        };
+        args.drain(index..index + 2);
+        Ok(mode)
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Locale {
+    En,
+    Ko,
+    #[default]
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Settings {
+    pub target: Language,
+    pub recognition: RecognitionMode,
+    pub locale: Locale,
+    pub show_original: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            target: Language::Ko,
+            recognition: RecognitionMode::En,
+            locale: Locale::Ko,
+            show_original: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct PreviousTarget {
+    recognition: RecognitionMode,
+    show_original: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredSettings {
+    #[serde(flatten)]
+    settings: Settings,
+    other: Option<PreviousTarget>,
+}
+
 #[derive(Serialize)]
 pub(crate) struct LanguagePreference {
+    #[serde(flatten)]
+    pub settings: Settings,
+    system_language: Option<Language>,
     pub bilingual: bool,
+    other: Option<PreviousTarget>,
     forced: bool,
+    supported: bool,
     error: Option<&'static str>,
     #[serde(skip)]
     dir: Option<PathBuf>,
@@ -19,45 +107,149 @@ pub(crate) struct LanguagePreference {
 
 impl LanguagePreference {
     pub fn load(dir: Option<PathBuf>, forced: bool) -> Self {
+        Self::load_with_system(dir, forced, None)
+    }
+
+    pub fn load_with_system(
+        dir: Option<PathBuf>,
+        forced: bool,
+        system_language: Option<Language>,
+    ) -> Self {
         let mut value = Self {
-            bilingual: forced,
+            system_language,
+            settings: Settings::default(),
+            other: None,
+            bilingual: false,
             forced,
+            supported: cfg!(target_os = "macos"),
             error: None,
             dir,
         };
-        if !forced {
-            let saved = value
-                .dir
-                .as_ref()
-                .map(|dir| fs::read(dir.join("bilingual.json")));
-            match saved {
-                Some(Ok(bytes)) if bytes == b"true" => value.bilingual = true,
-                Some(Ok(bytes)) if bytes == b"false" => (),
-                Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => (),
-                _ => value.error = Some("음성 인식 언어 설정을 읽지 못해 영어로 시작합니다."),
+        if let Some(dir) = &value.dir {
+            match fs::read(dir.join("language.json")) {
+                Ok(bytes) => match serde_json::from_slice(&bytes) {
+                    Ok(StoredSettings { settings, other }) => {
+                        value.settings = settings;
+                        value.other = other;
+                    }
+                    Err(_) => value.error = Some("언어 설정을 읽지 못했습니다."),
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    match fs::read(dir.join("bilingual.json")) {
+                        Ok(bytes) if bytes == b"true" => {
+                            value.settings.recognition = RecognitionMode::Auto
+                        }
+                        Ok(bytes) if bytes == b"false" => (),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            // Only the desktop app seeds a new profile. Legacy choices and
+                            // evaluation runs retain their original recognition defaults.
+                            if let Some(target) = system_language.filter(|_| value.supported) {
+                                value.settings = Settings {
+                                    target,
+                                    locale: Locale::System,
+                                    recognition: RecognitionMode::Auto,
+                                    show_original: false,
+                                };
+                                if !value.persist(value.settings, None) {
+                                    value.error = Some(
+                                        "언어 설정을 저장하지 못했습니다. 폴더 권한과 여유 공간을 확인하세요.",
+                                    );
+                                }
+                            }
+                        }
+                        _ => value.error = Some("언어 설정을 읽지 못했습니다."),
+                    }
+                }
+                Err(_) => value.error = Some("언어 설정을 읽지 못했습니다."),
             }
         }
+        if !value.supported {
+            value.settings.recognition = RecognitionMode::En;
+            value.settings.target = Language::Ko;
+        }
+        // Desktop troubleshooting overrides last only until the app exits.
+        // Never restore a hidden fixed input, including the inactive target.
+        if value.supported && system_language.is_some() {
+            value.settings.recognition = RecognitionMode::Auto;
+            if let Some(other) = &mut value.other {
+                other.recognition = RecognitionMode::Auto;
+            }
+        }
+        if forced {
+            value.settings.recognition = RecognitionMode::Auto;
+        }
+        value.bilingual = value.settings.recognition == RecognitionMode::Auto;
         value
     }
 
     pub fn save(&mut self, bilingual: bool) {
-        if self.forced || (self.bilingual == bilingual && self.error.is_none()) {
-            return;
+        if !self.forced {
+            self.update(
+                Settings {
+                    recognition: if bilingual {
+                        RecognitionMode::Auto
+                    } else {
+                        RecognitionMode::En
+                    },
+                    ..self.settings
+                },
+                false,
+            );
         }
-        let saved = self.dir.as_ref().is_some_and(|dir| {
+    }
+
+    fn persist(&self, saved: Settings, other: Option<PreviousTarget>) -> bool {
+        self.dir.as_ref().is_some_and(|dir| {
             storage::private_dir().recursive(true).create(dir).is_ok()
                 && crate::models::atomic_write(
-                    &dir.join("bilingual.json"),
-                    if bilingual { b"true" } else { b"false" },
+                    &dir.join("language.json"),
+                    &serde_json::to_vec(&StoredSettings {
+                        settings: saved,
+                        other,
+                    })
+                    .unwrap(),
                 )
                 .is_ok()
-        });
-        if saved {
-            self.bilingual = bilingual;
+        })
+    }
+
+    pub fn update(&mut self, next: Settings, active: bool) {
+        if (active || !self.supported || self.forced)
+            && (next.target != self.settings.target
+                || next.recognition != self.settings.recognition)
+        {
+            return;
+        }
+        if self.settings == next && self.error.is_none() {
+            return;
+        }
+        let mut saved = next;
+        if self.forced {
+            saved.recognition = Self::load(self.dir.clone(), false).settings.recognition;
+        }
+        let other = if self.settings.target != next.target {
+            Some(PreviousTarget {
+                recognition: self.settings.recognition,
+                show_original: self.settings.show_original,
+            })
+        } else {
+            self.other
+        };
+        let mut stored_other = other;
+        if self.supported && self.system_language.is_some() {
+            saved.recognition = RecognitionMode::Auto;
+            if let Some(previous) = &mut stored_other {
+                previous.recognition = RecognitionMode::Auto;
+            }
+        }
+        if self.persist(saved, stored_other) {
+            self.settings = next;
+            self.other = other;
+            self.bilingual = next.recognition == RecognitionMode::Auto;
             self.error = None;
         } else {
             self.error =
-                Some("음성 인식 언어를 저장하지 못했습니다. 폴더 권한과 여유 공간을 확인하세요.");
+                Some("언어 설정을 저장하지 못했습니다. 폴더 권한과 여유 공간을 확인하세요.");
         }
     }
 }

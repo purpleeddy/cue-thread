@@ -22,9 +22,9 @@ function createShortcutControls({ $, dom, getState, post, setText, modalOpen, po
     return commandKeys.get(e.code) || (e.key.length === 1 ? e.key.toUpperCase() : e.key);
   }
   const rightKeys = {
-    AltRight: ['오른쪽 Option', '오른쪽 ⌥'],
-    ControlRight: ['오른쪽 Control', '오른쪽 ⌃'],
-    MetaRight: ['오른쪽 Command', '오른쪽 ⌘']
+    AltRight: [uiText('오른쪽 Option'), uiText('오른쪽 ⌥')],
+    ControlRight: [uiText('오른쪽 Control'), uiText('오른쪽 ⌃')],
+    MetaRight: [uiText('오른쪽 Command'), uiText('오른쪽 ⌘')]
   };
   const modifierFlag = { AltRight: 'altKey', ControlRight: 'ctrlKey', MetaRight: 'metaKey' };
   for (const el of document.querySelectorAll('[data-command]')) {
@@ -50,33 +50,33 @@ function createShortcutControls({ $, dom, getState, post, setText, modalOpen, po
   const isFunction = key => /^(Shift\+)?F([1-9]|1\d|20)$/.test(key)
     && (mac || !key.endsWith('F12'));
   const isModifier = key => mac && Object.hasOwn(rightKeys, key);
-  const label = (key, short = false) => isModifier(key) ? rightKeys[key][short ? 1 : 0] : key;
+  const label = (key, short = false) => isModifier(key) ? uiText(rightKeys[key][short ? 1 : 0]) : key;
   // Portable bindings only exist while translating. In particular, a
   // Wayland portal can assign a different trigger for the next session.
   const display = (value, short = false) => value.session && value.label && value.label !== label(value.key)
     ? value.label : label(value.key, short);
   const limited = value => (value.session || isModifier(value.key)) && value.scope === 'window' && !!value.reason;
-  const instructions = mac
-    ? '오른쪽 Option·Control·Command 또는 F1–F20을 누르세요. 기능 키에는 Shift도 쓸 수 있어요.'
-    : 'F12를 제외한 F1–F20을 누르세요. Shift와 함께 쓸 수 있어요.';
+  const instructions = () => mac
+    ? uiText('오른쪽 Option·Control·Command 또는 F1–F20을 누르세요. 기능 키에는 Shift도 쓸 수 있어요.')
+    : uiText('F12를 제외한 F1–F20을 누르세요. Shift와 함께 쓸 수 있어요.');
   const reset = $('reset-key');
-  reset.title = '단축키 기본값으로 복원 (' + label(defaultKey) + ')';
+  reset.title = uiText('단축키 기본값으로 복원 (') + label(defaultKey) + ')';
   reset.setAttribute('aria-label', reset.title);
-  if (!mac) setText($('mic-fast-hint'), '마이크를 연결해 두고 누르는 동안만 음성을 인식합니다.');
+  if (!mac) setText($('mic-fast-hint'), uiText('마이크를 연결해 두고 누르는 동안만 음성을 인식합니다.'));
   let editing = false;
   let hold = null;
   let nativePress = null;
 
   function holdFeedback(value, pressing) {
     const { state, signal } = getState().inputs.microphone;
-    if (!$('mic-lid-notice').hidden) return ['warning', '덮개 닫힘'];
-    if (state === 'error') return ['error', '다시 연결'];
+    if (!$('mic-lid-notice').hidden) return ['warning', uiText('덮개 닫힘')];
+    if (state === 'error') return ['error', uiText('다시 연결')];
     if (value.held && state === 'active' && getState().phase === 'live') {
-      return signal === 'stalled' ? ['warning', '신호 없음'] : ['live', '입력 중'];
+      return signal === 'stalled' ? ['warning', uiText('신호 없음')] : ['live', uiText('입력 중')];
     }
-    if (value.held) return ['pressed', '연결 중'];
-    if (pressing) return ['pressed', '눌림'];
-    return ['idle', limited(value) ? '이 창에서만' : '길게 누르기'];
+    if (value.held) return ['pressed', uiText('연결 중')];
+    if (pressing) return ['pressed', uiText('눌림')];
+    return ['idle', limited(value) ? uiText('이 창에서만') : uiText('길게 누르기')];
   }
 
   // Paint the keystroke before the host opens the device. Only the real
@@ -161,7 +161,7 @@ function createShortcutControls({ $, dom, getState, post, setText, modalOpen, po
       if (e.isComposing || e.repeat || e.key === 'Shift') return;
       const key = keyFrom(e);
       if (key) change(key, ptt().fast);
-      else setText($('key-guidance'), '이 조합은 쓸 수 없습니다. ' + instructions);
+      else setText($('key-guidance'), uiText('이 조합은 쓸 수 없습니다. ') + instructions());
       return;
     }
     const code = keyCode(e);
@@ -254,45 +254,45 @@ function createShortcutControls({ $, dom, getState, post, setText, modalOpen, po
     alert.hidden = !value?.notice || dom.controls.hidden;
     setText(alert, value?.notice || '');
     mic.dataset.mode = mode || '';
-    mic.setAttribute('aria-label', armed ? '누른 채 말하기' : '마이크');
+    mic.setAttribute('aria-label', armed ? uiText('누른 채 말하기') : uiText('마이크'));
     mic.setAttribute('aria-keyshortcuts', modifier + '+2');
     options.removeAttribute('aria-keyshortcuts');
     if (armed) {
       const name = display(value);
-      const scope = limited(value) ? ' · 이 창에서만' : '';
+      const scope = limited(value) ? uiText(' · 이 창에서만') : '';
       setText(key, display(value, true));
       const error = state.inputs.microphone.state === 'error';
-      mic.title = error ? '마이크 다시 연결'
-        : mic.dataset.holdState === 'live' ? '마이크 · ' + dom.microphoneState.textContent + scope
-        : name + ' 또는 마이크 버튼을 누른 채 말하세요' + scope;
+      mic.title = error ? uiText('마이크 다시 연결')
+        : mic.dataset.holdState === 'live' ? uiText('마이크 · ') + dom.microphoneState.textContent + scope
+        : name + uiText(' 또는 마이크 버튼을 누른 채 말하세요') + scope;
       if (isFunction(value.key) && (name === value.key || platform === 'windows')) mic.setAttribute('aria-keyshortcuts', value.key);
       else mic.removeAttribute('aria-keyshortcuts');
       options.setAttribute('aria-keyshortcuts', modifier + '+2');
     }
-    options.title = '마이크 입력 방식 · 켜기/끄기 ' + commandText('2');
+    options.title = uiText('마이크 입력 방식 · 켜기/끄기 ') + commandText('2');
     if (!menu.open || !value) return;
     for (const button of modes) button.setAttribute('aria-pressed', String(button.dataset.micMode === mode));
-    setText($('mic-mode-help'), armed ? '번역 중 단축키나 마이크 버튼을 길게 누르세요.'
-      : mode === 'always' ? '번역 중 마이크를 계속 사용합니다.' : '');
+    setText($('mic-mode-help'), armed ? uiText('번역 중 단축키나 마이크 버튼을 길게 누르세요.')
+      : mode === 'always' ? uiText('번역 중 마이크를 계속 사용합니다.') : '');
     $('hold-options').hidden = !armed;
     if (armed) {
       capture.setAttribute('aria-pressed', String(editing));
-      setText(capture, editing ? '키 누르기…' : display(value));
-      setText($('key-guidance'), editing ? instructions + ' · Esc 취소' : '');
-      capture.title = editing ? '단축키 변경 취소' : '단축키 변경';
+      setText(capture, editing ? uiText('키 누르기…') : display(value));
+      setText($('key-guidance'), editing ? instructions() + uiText(' · Esc 취소') : '');
+      capture.title = editing ? uiText('단축키 변경 취소') : uiText('단축키 변경');
       reset.disabled = value.key === defaultKey;
       $('mic-fast').checked = value.fast;
       const monitoring = isModifier(value.key);
       const reason = limited(value) ? value.reason : '';
       setText($('shortcut-scope'), value.held ? $('mic-feedback').textContent :
-        reason ? 'CueThread 창에서만 사용' :
-        !value.session ? '번역 시작 시 사용 범위 확인' :
-        !value.label ? '단축키 등록 확인 중' :
-        value.scope === 'global' ? '다른 앱에서도 사용 가능' : 'CueThread 창에서만 사용');
+        reason ? uiText('CueThread 창에서만 사용') :
+        !value.session ? uiText('번역 시작 시 사용 범위 확인') :
+        !value.label ? uiText('단축키 등록 확인 중') :
+        value.scope === 'global' ? uiText('다른 앱에서도 사용 가능') : uiText('CueThread 창에서만 사용'));
       setText($('shortcut-reason'), reason);
       const retry = $('shortcut-retry');
       retry.hidden = !reason;
-      setText(retry, monitoring ? '권한 설정' : '다시 확인');
+      setText(retry, monitoring ? uiText('권한 설정') : uiText('다시 확인'));
     }
     positionMenu(menu, options, true);
   }

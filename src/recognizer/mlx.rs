@@ -39,6 +39,7 @@ pub(super) struct State {
     prefix: Option<Prefix>,
     prompt: Option<(Vec<i32>, Vec<i32>)>,
     ids: Vec<usize>,
+    korean: bool,
     updates: usize,
     recheck: Option<Acoustics>,
 }
@@ -104,6 +105,10 @@ impl Model {
 impl streaming::Model for Model {
     type State = State;
 
+    fn uncertain_language(state: &State) -> bool {
+        streaming::english_captions() && tokenizer::third_language(&state.ids)
+    }
+
     fn for_recheck(previous: State) -> State {
         // Retries use the very same PCM. Reuse the fixed mel and convolution
         // rows for the next append, never the previous prompt or text KV.
@@ -128,9 +133,17 @@ impl streaming::Model for Model {
             return Err(INPUT_ERROR);
         }
         let (input, freeze) = self.acoustic_input(s, samples, limit)?;
-        let draft = if s.updates >= 2 {
+        // Do not freeze a spurious third-language header from the first
+        // second. Let the next scheduled update reconsider it with more
+        // audio, without adding a decode or forcing English into Korean.
+        let reconsider = language.is_none()
+            && limit == 256
+            && streaming::english_captions()
+            && samples.len() <= 3 * super::RATE
+            && tokenizer::third_language(&s.ids);
+        let draft = if s.updates >= 2 && !reconsider {
             self.tokenizer
-                .rollback(&mut s.ids, streaming::revision(language))
+                .rollback(&mut s.ids, streaming::revision(language, s.korean))
         } else {
             std::mem::take(&mut s.ids)
         };
@@ -156,7 +169,9 @@ impl streaming::Model for Model {
             s.recheck = Some(input);
         }
         s.updates += 1;
-        Ok(self.tokenizer.display_text(&s.ids, language))
+        let text = self.tokenizer.display_text(&s.ids, language);
+        s.korean = language != Some("English") && streaming::has_hangul(&text);
+        Ok(text)
     }
 }
 

@@ -205,6 +205,12 @@ impl Audio {
                 .create_new(true)
                 .open(path.join(".active"))?;
             lock.try_lock()?;
+            if pipeline.target == crate::recognition::Language::En {
+                storage::private_file_options()
+                    .write(true)
+                    .create_new(true)
+                    .open(path.join("target-en"))?;
+            }
             Ok((path, lock))
         };
         match acquire() {
@@ -237,6 +243,7 @@ impl Audio {
                 && let Some(root) = path.parent()
             {
                 let _ = fs::remove_file(root.join(".active"));
+                let _ = fs::remove_file(root.join("target-en"));
                 let _ = fs::remove_dir(root);
             }
             self.mask = 0;
@@ -279,6 +286,11 @@ fn recovered(draft: &Draft) -> io::Result<session_store::Save> {
         vec![]
     };
     Ok(session_store::Save {
+        target: if dir.join("target-en").is_file() {
+            crate::recognition::Language::En
+        } else {
+            Default::default()
+        },
         id: draft.id.clone(),
         title: String::new(),
         created_at_ms: draft.created_at_ms,

@@ -40,6 +40,7 @@ pub(crate) fn quoted(text: &str) -> bool {
 #[cfg_attr(test, derive(serde::Deserialize), serde(default))]
 pub(super) struct Request {
     pub text: String,
+    pub english_target: bool,
     pub context: Vec<String>,
     pub terminology: Vec<(String, String)>,
     pub review: bool,
@@ -54,7 +55,8 @@ struct Replies(std::collections::VecDeque<(String, String)>);
 
 impl Replies {
     fn accepts(request: &Request) -> bool {
-        request.context.is_empty()
+        !request.english_target
+            && request.context.is_empty()
             && request.terminology.is_empty()
             && !request.review
             && !request.script_review
@@ -130,6 +132,10 @@ mod tests {
             assert!(Replies::accepts(&request(s)));
         }
         for r in [
+            Request {
+                english_target: true,
+                ..request("Okay.")
+            },
             request("Okay?"),
             request("Yeah, don't."),
             request("Thanks, Jane."),

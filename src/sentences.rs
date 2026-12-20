@@ -49,11 +49,13 @@ pub(crate) struct Withdrawal {
 /// This is a bounded grammar heuristic; timestamps alone never authorize a join.
 #[derive(Default)]
 pub struct SentenceAssembler {
+    pub(crate) english_target: bool,
     pending: Option<Sentence>,
     history: VecDeque<Sentence>,
 }
 
 struct Sentence {
+    english_target: bool,
     id: u64,
     parts: Vec<Piece>,
     deadline: Instant,
@@ -61,13 +63,112 @@ struct Sentence {
     preview_invalidated: bool,
 }
 
+// A particle may also be part of an ordinary word. Require the expected
+// Hangul final consonant (jongseong) and a tightly adjacent continuation.
+fn korean_particle(word: &str) -> bool {
+    let mut chars = word.chars().rev();
+    let (Some(particle), Some(stem @ '가'..='힣')) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    let consonant = !(stem as u32 - '가' as u32).is_multiple_of(28);
+    match particle {
+        '은' | '을' => consonant,
+        '는' | '를' => !consonant,
+        // Short forms include ordinary nouns (결과) and commands (나와).
+        '과' => consonant && chars.next().is_some(),
+        '와' => !consonant && chars.next().is_some(),
+        _ => false,
+    }
+}
+
+// A pause before a Korean negative auxiliary can reverse an entire request.
+// Only wait on explicit dependencies, never on a generic polite ending.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KoreanTail {
+    Negative,
+    Connective,
+    Nominal,
+}
+
+fn korean_tail(text: &str) -> Option<KoreanTail> {
+    let text = text.trim_end_matches(['.', ',', '…', ' ']);
+    let last = text.split_whitespace().next_back()?;
+    if ["하지", "되지는", "하지는", "하지도", "되지", "하지를"]
+        .iter()
+        .any(|s| last.ends_with(s))
+    {
+        return Some(KoreanTail::Negative);
+    }
+    if [
+        "아니라",
+        "아니고",
+        "아니면",
+        "때문에",
+        "하면",
+        "한다면",
+        "된다면",
+        "하려면",
+    ]
+    .iter()
+    .any(|s| last.ends_with(s))
+    {
+        return Some(KoreanTail::Connective);
+    }
+    (!has_internal_boundary(text) && (last == "및" || korean_particle(last)))
+        .then_some(KoreanTail::Nominal)
+}
+
+// A first syllable in a draft may still grow into a new sentence
+// ("마지막으로", "말씀"). Join only a recognizable negative auxiliary.
+fn negative_auxiliary(next: &Piece) -> bool {
+    let first = next
+        .text
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(['.', ',', '?', '!']);
+    if first == "마" || first == "못" {
+        return next.finality.is_final();
+    }
+    first.starts_with("않")
+        || [
+            "마세요",
+            "마십시오",
+            "마시",
+            "마셔",
+            "마라",
+            "마요",
+            "말고",
+            "말아",
+            "말자",
+            "말지",
+            "말았",
+            "맙시다",
+            "못하",
+            "못한",
+            "못합",
+            "못했",
+            "못해",
+            "못할",
+        ]
+        .iter()
+        .any(|word| first.starts_with(word))
+}
+
 impl Sentence {
+    fn unfinished(&self, text: &str) -> bool {
+        if self.english_target && !crate::translation::latin_only(text) {
+            return korean_tail(text).is_some();
+        }
+        unfinished(text)
+    }
+
     fn text(&self) -> String {
         let mut text = String::new();
         for part in &self.parts {
             if !text.is_empty() {
                 // ASR may put a period on a grammatically unfinished final.
-                if unfinished(&text) {
+                if self.unfinished(&text) {
                     text = text
                         .trim_end_matches(['.', '?', '!', ',', ';', ':'])
                         .to_string();
@@ -97,16 +198,17 @@ impl Sentence {
             && self.end_ms().saturating_sub(self.parts[0].start_ms) >= JOINED_CLAUSE_MS
             && self.all_final()
             && self.parts.last().is_some_and(|last| {
-                matches!(
-                    words(&last.text).last().map(String::as_str),
-                    Some("and" | "or" | "but")
-                )
+                (self.english_target && korean_tail(&last.text) == Some(KoreanTail::Nominal))
+                    || matches!(
+                        words(&last.text).last().map(String::as_str),
+                        Some("and" | "or" | "but")
+                    )
             })
     }
 
     fn publish(&mut self, force_final: bool) -> Option<Piece> {
         let mut text = self.text();
-        let incomplete = unfinished(&text);
+        let incomplete = self.unfinished(&text);
         if incomplete && !force_final {
             if let Some((last, _)) = &self.published {
                 // Keep the display stable as a sentence grows. A correction
@@ -120,7 +222,14 @@ impl Sentence {
             if self.all_final() {
                 return None;
             }
-            text.truncate(opening_preview(&text)?.len());
+            // A causal clause can be shown on its own while the consequence
+            // is still arriving. Keep waiting for the complement at final.
+            let cause = self.english_target
+                && text.ends_with("기 때문에.")
+                && text.split_whitespace().nth(3).is_some();
+            if !cause {
+                text.truncate(opening_preview(&text)?.len());
+            }
         }
         let finality = if self.all_final() {
             Finality::Confirmed
@@ -197,9 +306,32 @@ impl Sentence {
             && (-200..=MAX_COMPLEMENT_GAP_MS).contains(&gap)
             && self.parts.len() < MAX_PARTS
             && text.len() + next.text.len() < 4_096
-            && unfinished(&text)
-            && !turn_restart(&text, &next.text, gap)
-            && plausible_complement(&next.text)
+            && self.unfinished(&text)
+            && if self.english_target
+                && let Some(tail) = korean_tail(&text)
+            {
+                match tail {
+                    KoreanTail::Negative => negative_auxiliary(next),
+                    _ => {
+                        let next = next.text.trim_start();
+                        let first = next
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or_default()
+                            .trim_end_matches(['.', ',', '?', '!', '…']);
+                        (tail != KoreanTail::Nominal
+                            || (gap <= 500
+                                && self.end_ms() - self.parts[0].start_ms < JOINED_CLAUSE_MS))
+                            && next.starts_with(|c| ('가'..='힣').contains(&c))
+                            && !matches!(
+                                first,
+                                "네" | "예" | "아니요" | "아뇨" | "감사합니다" | "안녕하세요"
+                            )
+                    }
+                }
+            } else {
+                !turn_restart(&text, &next.text, gap) && plausible_complement(&next.text)
+            }
     }
 }
 
@@ -282,6 +414,22 @@ impl SentenceAssembler {
             return output;
         }
 
+        // Do not flush or join a pending negative on an ambiguous first
+        // syllable. A longer draft or final will decide before the deadline.
+        if !piece.finality.is_final()
+            && matches!(
+                piece.text.trim_end_matches(['.', ',', '…']),
+                "마" | "말" | "못" | "맙"
+            )
+            && self.pending.as_ref().is_some_and(|s| {
+                s.english_target
+                    && s.all_final()
+                    && korean_tail(&s.text()) == Some(KoreanTail::Negative)
+                    && (-200..=MAX_COMPLEMENT_GAP_MS).contains(&(piece.start_ms - s.end_ms()))
+            })
+        {
+            return output;
+        }
         let joins = self
             .pending
             .as_ref()
@@ -295,6 +443,7 @@ impl SentenceAssembler {
             sentence.deadline = now + COMPLEMENT_WAIT;
         } else {
             self.pending = Some(Sentence {
+                english_target: self.english_target,
                 id: piece.id,
                 parts: vec![piece],
                 deadline: now + COMPLEMENT_WAIT,

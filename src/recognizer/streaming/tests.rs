@@ -424,3 +424,63 @@ fn stable_prefix_never_splits_a_code_point() {
     assert_eq!(stable_prefix("a b c d e f g", Some("English")), "");
     assert_eq!(stable_prefix("a b c d e f g h i j k", Some("English")), "a");
 }
+
+#[test]
+fn only_korean_speech_in_the_english_caption_profile_uses_the_extended_rewind() {
+    for language in [Some("Korean"), None] {
+        assert_eq!(rewind(language, true, true), 12);
+        assert_eq!(rewind(language, true, false), 5);
+        assert_eq!(rewind(language, false, true), 5);
+    }
+    assert_eq!(rewind(Some("English"), true, true), MAX_DRAFT);
+    assert_eq!(rewind(Some("English"), false, false), MAX_DRAFT);
+}
+
+#[test]
+fn unstable_language_header_hides_only_early_automatic_drafts() {
+    #[derive(Default)]
+    struct Uncertain;
+    impl Model for Uncertain {
+        type State = ();
+        fn uncertain_language(_: &()) -> bool {
+            true
+        }
+        fn decode(
+            &mut self,
+            _: &mut (),
+            _: &[f32],
+            _: &str,
+            _: Option<&str>,
+            _: usize,
+        ) -> Result<String> {
+            Ok("A short utterance.".into())
+        }
+    }
+    let mut auto = Streaming::new(Uncertain, true);
+    auto.start(0, "", false).unwrap();
+    let first = auto.append(0, &[0.; FIRST], false, false).unwrap();
+    assert!(first.text.is_empty() && first.stable.is_empty());
+    assert_eq!(
+        auto.append(0, &[], true, false).unwrap().text,
+        "A short utterance."
+    );
+    auto.start(0, "", false).unwrap();
+    for _ in 0..2 {
+        assert!(
+            auto.append(0, &[0.; FIRST], false, false)
+                .unwrap()
+                .text
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        auto.append(0, &[0.; FIRST], false, false).unwrap().text,
+        "A short utterance."
+    );
+    let mut fixed = Streaming::new(Uncertain, false);
+    fixed.start(0, "", false).unwrap();
+    assert_eq!(
+        fixed.append(0, &[0.; FIRST], false, false).unwrap().text,
+        "A short utterance."
+    );
+}

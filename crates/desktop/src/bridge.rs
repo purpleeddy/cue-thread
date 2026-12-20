@@ -142,6 +142,18 @@ pub(crate) fn parse(raw: &str) -> Option<Action> {
                 out["token"] = token.into();
             }
         }
+        "set_language" => {
+            if string("target")? != "ko"
+                || string("recognition")? != "en"
+                || !matches!(string("locale")?, "en" | "ko" | "system")
+            {
+                return None;
+            }
+            out["target"] = "ko".into();
+            out["recognition"] = "en".into();
+            out["locale"] = string("locale")?.into();
+            out["show_original"] = boolean("show_original")?.into();
+        }
         "save_vocabulary" => {
             let vocabulary = &data["vocabulary"];
             vocabulary["enabled"].as_bool()?;

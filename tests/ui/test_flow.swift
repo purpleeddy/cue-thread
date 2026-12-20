@@ -117,7 +117,8 @@ let html = try source("index.html")
   .replacingOccurrences(of: "<!--__CUE_SPEAKER_AVATARS__-->", with: source("speaker-avatars.svg"))
   .replacingOccurrences(
     of: "/*__CUE_SCRIPT__*/",
-    with: mock + "\n" + source("shortcuts.js") + "\n" + source("caption-models.js") + "\n"
+    with: mock + "\n" + source("locale.js") + "\n" + source("shortcuts.js") + "\n"
+      + source("caption-models.js") + "\n"
       + source("translation-picker.js") + "\n"
       + source("app.js"))
 
@@ -315,6 +316,41 @@ final class FlowTest: NSObject, WKNavigationDelegate {
               return 'last caption clipped';
           }
         """, "#mic-lid-notice,#microphone-input,#record-button,#transcript-scroll"
+      ),
+      (
+        "caption-languages",
+        """
+          cueReceive({phase:'idle',models:{hy:true,qwen:true},language:{
+            target:'en',recognition:'auto',locale:'en',supported:true,show_original:false}});
+          el('language-route').click();
+        """,
+        "#language-route,#language-menu,button[data-target=en],button[data-target=ko]"
+      ),
+      (
+        "translation-settings",
+        """
+          el('language-route').click();
+          cueReceive({phase:'idle',models:{hy:true,qwen:true},language:{
+            target:'ko',recognition:'en',locale:'ko',supported:true,show_original:true}});
+          el('settings-button').click();
+          el('settings-dialog').scrollTop=0;
+        """, "#translation-settings-heading,#caption-display"
+      ),
+      (
+        "speech-troubleshooting",
+        """
+          el('recognition-language').open=true;
+          el('settings-dialog').scrollTop=9999;
+          if (!el('speech-language').getClientRects().length) return 'manual input inaccessible';
+        """, "#speech-language,#language-help"
+      ),
+      (
+        "english-live",
+        """
+          el('close-settings').click();
+          cueReceive({phase:'live',models:{hy:true,qwen:true},language:{
+            target:'ko',recognition:'auto',locale:'en',supported:true,show_original:true}});
+        """, "#record-button,#system-input,#microphone-input,#transcript-scroll,#language-route"
       ),
       (
         "recovery",
@@ -779,6 +815,94 @@ final class FlowTest: NSObject, WKNavigationDelegate {
           if (!singleReply(show(reply,reply,'final',true))) return 'duplicate archived reply';
           const [english] = show('Yes, we can see it.',reply,'final',true);
           if (english.hidden || english.lang!=='en') return 'archived English';
+          const settings={target:'ko',recognition:'en',locale:'ko',supported:true,show_original:true};
+          const modern=(props={},data={})=>cueReceive({phase:'idle',models:{hy:true,qwen:true},
+            language:{...settings,...props},...data});
+          modern();
+          const targetNames=()=>Array.from(document.querySelectorAll('#language-menu [data-target]'),b=>b.textContent).join(',');
+          if (targetNames()!=='한국어,영어') return 'Korean menu labels';
+          const speechOptions=()=>Array.from(el('speech-language').options).filter(o=>!o.hidden).map(o=>o.textContent).join(',');
+          if (el('recognition-language').open || el('detect-speech') ||
+              el('speech-language').closest('details')!==el('recognition-language') ||
+              speechOptions()!=='자동,영어,한국어') return 'troubleshooting controls';
+          modern({locale:'system',system_language:'en'});
+          if (document.documentElement.lang!=='en' || el('source-language').textContent!=='Translate to Korean') return 'system language changed target';
+          modern({locale:'system',system_language:'ko'});
+          if (el('source-language').textContent!=='한국어로 번역') return 'Korean target';
+          el('language-route').click();
+          if (el('language-menu').querySelector('details, input, select') ||
+              el('route-notice').getClientRects().length) return 'extra menu controls';
+          document.querySelector('[data-target=en]').click();
+          if (sent.at(-1).type!=='set_language' || sent.at(-1).target!=='en' ||
+              sent.at(-1).recognition!=='auto' || sent.at(-1).show_original || sent.at(-1).locale!=='system') return 'target request';
+          const output={target:'en', recognition:'auto'};
+          modern(output);
+          if (el('source-language').textContent!=='영어로 번역' ||
+              !el('vocabulary').hidden || el('language-heading').textContent!=='다음 언어로 번역') return 'Korean UI';
+          if (el('current-mt').previousElementSibling.textContent!=='영어 번역') return 'model target';
+          el('language-route').click();
+          document.querySelector('[data-target=ko]').click();
+          if (sent.at(-1).recognition!=='en' || !sent.at(-1).show_original) return 'restore recognition';
+          modern({...output,other:{recognition:'ko',show_original:false}});
+          el('language-route').click();
+          document.querySelector('[data-target=ko]').click();
+          if (sent.at(-1).recognition!=='ko'||sent.at(-1).show_original) return 'saved preferences';
+          modern(output);
+          if (el('original-setting').hidden || el('recognition-language').hidden ||
+              el('speech-language').value!=='auto' || el('caption-display').value!=='both') return 'settings sync';
+          el('recognition-language').open=true;
+          el('speech-language').value='ko';
+          el('speech-language').dispatchEvent(new Event('change'));
+          if (sent.at(-1).recognition!=='ko' || sent.at(-1).target!=='en') return 'settings recognition';
+          modern({...output, recognition:'ko'});
+          el('speech-language').value='auto';
+          el('speech-language').dispatchEvent(new Event('change'));
+          if (sent.at(-1).recognition!=='auto' || sent.at(-1).target!=='en') return 'restore automatic';
+          el('recognition-language').open=false;
+          modern(output);
+          el('caption-display').value='translation';
+          el('caption-display').dispatchEvent(new Event('change'));
+          if (sent.at(-1).show_original!==false) return 'settings originals';
+          modern(output);
+          el('app-locale').value='en';
+          el('app-locale').dispatchEvent(new Event('change'));
+          if (sent.at(-1).target!=='en'||sent.at(-1).locale!=='en') return 'locale request';
+          const row={...captions[0],english:'설정',korean:'Settings',status:'final'};
+          const live={phase:'live',captions:[row],caption_target:'en'};
+          modern({...output,locale:'en'},live);
+          if (speechOptions()!=='Auto,English,Korean') return 'English speech options';
+          if (targetNames()!=='Korean,English') return 'English menu labels';
+          if (document.documentElement.lang!=='en'||el('library-title').textContent!=='History' ||
+              el('record-label').textContent!=='Stop translation' ||
+              !el('speech-language').disabled || !document.querySelector('[data-target=ko]').disabled ||
+              el('source-language').textContent!=='Translate to English' ||
+              el('caption-display').disabled) return 'English UI';
+          const list=el('caption-list');
+          if (list.querySelector('.original-text').textContent!=='설정' ||
+              list.querySelector('.caption-text').lang!=='en') return 'original modified';
+          el('caption-display').value='translation';
+          el('caption-display').dispatchEvent(new Event('change'));
+          if (sent.at(-1).show_original!==false) return 'original request';
+          modern({...output,locale:'en',show_original:false},live);
+          if (!list.querySelector('.original-text').hidden) return 'original visible';
+          for (const status of ['partial','untranslated']) {
+            modern({...output,locale:'en',show_original:false},{...live,
+              captions:[{...row,id:'pending',korean:'',status,reason:'빈 번역 응답을 받았습니다.'}]});
+            if (!list.querySelector('.original-text').hidden || !list.querySelector('.caption-text').innerText)
+              return 'pending original visible';
+          }
+          if (list.querySelector('.caption-state').innerText!=='Translation failed' ||
+              list.querySelector('.caption-text').innerText!=='The translator returned no text.')
+            return 'missing translation failure';
+          modern({...output,locale:'en',show_original:false},{...live,
+            captions:[{...row,id:'failed',korean:'',status:'untranslated',reason:'영어 번역을 사용할 수 없습니다: 번역 모델이 영어 문장을 반환하지 않았습니다.'}]});
+          if (list.querySelector('.caption-text').innerText!=='English translation unavailable. The model did not return English text.')
+            return 'nested failure';
+          modern({locale:'ko'},{...live,phase:'stopped',library:{selected:sessions[0]}});
+          if (list.querySelector('.caption-text').lang!=='en' ||
+              el('library-title').textContent!=='번역 기록') return 'archived target';
+          modern({locale:'en',supported:false});
+          if (!el('language-route').disabled||el('locale-setting').hidden) return 'locale only';
           return 'ok';
         })()
         """) as? String

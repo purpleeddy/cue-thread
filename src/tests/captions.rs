@@ -2199,3 +2199,161 @@ fn a_changed_or_incomplete_clause_does_not_inherit_a_pause() {
     c.preview_pause(InputSource::System, 1);
     assert!(!c.entries[0].pause_after_preview);
 }
+
+#[test]
+fn english_target_preserves_english_and_rejects_late_korean_work() {
+    let now = Instant::now();
+    let mut captions = Captions {
+        english_target: true,
+        ..Default::default()
+    };
+    captions.ingest(1, 0, 700, true, "준비됐나요?", vec![], false, now);
+    let work = captions
+        .next_translation(now + Duration::from_secs(2))
+        .unwrap();
+    captions.ingest(1, 0, 710, true, "Renée, don’t wait.", vec![], false, now);
+    assert!(!captions.translated(&work, Ok("Ready?".into())));
+    assert!(
+        captions
+            .next_translation(now + Duration::from_secs(3))
+            .is_none()
+    );
+    let row = &captions.archive()[0];
+    assert_eq!(row.korean, row.english);
+    assert!(row.status == CaptionStatus::Final);
+    assert!(captions.entries[0].translated_as_final);
+    #[cfg(feature = "private-cli")]
+    assert!(!captions.entries[0].can_review());
+}
+
+#[test]
+fn english_target_withdraws_misrecognized_latin_draft_until_replaced() {
+    let now = Instant::now();
+    for error in [
+        None,
+        Some("번역 모델이 영어 문장을 반환하지 않았습니다."),
+        Some("offline"),
+    ] {
+        let mut captions = Captions {
+            english_target: true,
+            ..Default::default()
+        };
+        captions.ingest(1, 0, 1676, false, "Yeah, yeah.", vec![], false, now);
+        assert_eq!(captions.views()[0].korean, "Yeah, yeah.");
+        captions.ingest(1, 0, 2198, false, "안녕하", vec![], false, now);
+        let cleared = |captions: &Captions| {
+            assert!(captions.entries[0].translated_source.is_empty());
+            assert!(captions.views()[0].korean.is_empty());
+            assert!(captions.views()[0].clear_translation);
+        };
+        cleared(&captions);
+        captions.ingest(1, 0, 2600, true, "안녕하세요.", vec![], false, now);
+        let work = captions
+            .next_translation(now + Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(work.text, "안녕하세요.");
+        cleared(&captions);
+        if let Some(message) = error {
+            assert!(captions.translated(&work, Err(message.into())));
+            cleared(&captions);
+            assert!(captions.views()[0].reason.contains(message));
+            assert!(captions.archive()[0].korean.is_empty());
+        } else {
+            assert!(captions.translated(&work, Ok("Hello.".into())));
+            assert_eq!(captions.views()[0].korean, "Hello.");
+            assert!(!captions.views()[0].clear_translation);
+        }
+    }
+}
+
+#[test]
+fn english_target_preserves_passthrough_punctuation_and_valid_prefixes() {
+    let now = Instant::now();
+    let mut captions = Captions {
+        english_target: true,
+        ..Default::default()
+    };
+    for text in ["Yeah, yeah.", "Really?!", "“Really?”"] {
+        captions.ingest(1, 0, 700, false, text, vec![], false, now);
+        assert_eq!(captions.views()[0].korean, text);
+        assert!(!captions.views()[0].clear_translation);
+    }
+    captions.ingest(1, 0, 900, false, "“Really?” 확인", vec![], false, now);
+    assert_eq!(captions.views()[0].korean, "“Really?”");
+    assert!(!captions.views()[0].clear_translation);
+    captions.ingest(1, 0, 1000, true, "“Really?”", vec![], false, now);
+    assert_eq!(captions.archive()[0].korean, "“Really?”");
+    assert!(
+        captions
+            .next_translation(now + Duration::from_secs(3))
+            .is_none()
+    );
+}
+
+#[test]
+fn english_refresh_budget_does_not_delay_final_corrections() {
+    let now = Instant::now();
+    let mut captions = Captions {
+        english_target: true,
+        ..Default::default()
+    };
+    captions.ingest(1, 0, 800, false, "안녕하세요.", vec![], false, now);
+    // Supply a stable preview as it would be published at a pause.
+    captions.entries[0].preview_text = "안녕하세요.".into();
+    let first = now + Duration::from_millis(200);
+    let work = captions.next_translation(first).unwrap();
+    assert!(captions.translated(&work, Ok("Hello.".into())));
+    captions.ingest(
+        1,
+        0,
+        1200,
+        false,
+        "안녕하세요. 준비됐나요?",
+        vec![],
+        false,
+        first,
+    );
+    captions.entries[0].preview_text = "안녕하세요. 준비됐나요?".into();
+    let second = first + PREVIEW_INTERVAL;
+    let work = captions.next_translation(second).unwrap();
+    assert_eq!(captions.entries[0].next_preview, second + UPDATE_INTERVAL);
+    assert!(captions.translated(&work, Ok("Hello. Ready?".into())));
+    captions.ingest(
+        1,
+        0,
+        1300,
+        true,
+        "안녕하세요. 모두 준비됐나요?",
+        vec![],
+        false,
+        second,
+    );
+    let final_work = captions.next_translation(second).unwrap();
+    assert!(final_work.is_final);
+}
+
+#[test]
+fn short_korean_questions_are_ready_when_confirmed_in_english_mode() {
+    let now = Instant::now();
+    for (target, text, ready) in [
+        (true, "언제쯤?", true),
+        (false, "언제쯤?", false),
+        (true, "일단은.", false),
+    ] {
+        let mut c = Captions {
+            english_target: target,
+            ..Default::default()
+        };
+        c.ingest(1, 0, 1200, true, text, vec![], false, now);
+        assert_eq!(c.next_translation(now).is_some(), ready, "{text}");
+    }
+}
+
+#[test]
+fn short_korean_openings_require_an_earlier_anchor_and_safe_ending() {
+    assert!(korean_opening("한마디로.", "한마디로 평상시."));
+    assert!(!korean_opening("처음.", "한마디로 평상시."));
+    assert!(!korean_opening("배포를.", "배포를 하지."));
+    assert!(!korean_opening("배포를.", "배포를 한다면."));
+    assert!(!korean_opening("데이터.", "데이터 10개."));
+}

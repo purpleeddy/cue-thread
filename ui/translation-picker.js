@@ -33,13 +33,13 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
   const manual = $('manual-review');
   const auto = $('auto-review');
   const host = dom.modelsButton;
-  const labels = { local: '이 기기', codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
+  const labels = { get local() { return uiText('이 기기'); }, codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' };
   const services = Object.keys(labels).filter(id => id !== 'local');
   // Installation hints are display-only. They must never become selectable
   // providers or authorize a connection via the desktop bridge.
-  const effortNames = { none: '사용 안 함', minimal: '최소', low: '낮음', medium: '보통', high: '높음',
-    xhigh: '매우 높음', max: '최대', ultra: '울트라' };
-  const effortLabel = level => Object.hasOwn(effortNames, level) ? effortNames[level] : level || '모델 기본값';
+  const effortNames = { get none() { return uiText('사용 안 함'); }, get minimal() { return uiText('최소'); }, get low() { return uiText('낮음'); }, get medium() { return uiText('보통'); }, get high() { return uiText('높음'); },
+    get xhigh() { return uiText('매우 높음'); }, get max() { return uiText('최대'); }, get ultra() { return uiText('울트라'); } };
+  const effortLabel = level => Object.hasOwn(effortNames, level) ? effortNames[level] : level || uiText('모델 기본값');
   const rememberedEffort = new Map();
   let choices = new Map();
   let components = new Map();
@@ -74,12 +74,13 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
   };
   const includes = (arr, id) => Array.isArray(arr) && arr.includes(id);
   const canScan = () => ['checking', 'ready'].includes(data.provider_scan);
-  const hasLabs = () => canScan() || services.some(id => includes(data.providers, id));
+  const hasLabs = () => getState().language?.target !== 'en'
+    && (canScan() || services.some(id => includes(data.providers, id)));
   const external = item => !!item && item.provider !== 'local';
   const unavailable = item => external(item) && !!data.provider_issues?.[item.provider];
   const direct = () => external(current) && data.automatic === true;
   const fallback = item => direct() && item.selected && item.command === 'select_translation';
-  const modeLabel = () => direct() ? '자동 번역' : '수동 재번역';
+  const modeLabel = () => direct() ? uiText('자동 번역') : uiText('수동 재번역');
   const quickSwitch = item => external(item) && item.id !== current.id
     && includes(data.approved, item.provider) && !data.automatic;
   const title = item => [labels[item.provider], item.preset, item.name].filter(Boolean).join(' · ');
@@ -119,7 +120,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     return inLabs ? labsTab : parts[part] || asr;
   }
 
-  const riskLabel = (warning, load) => load ? '여유 적음' : warning ? '지연 주의' : '';
+  const riskLabel = (warning, load) => load ? uiText('여유 적음') : warning ? uiText('지연 주의') : '';
 
   function renderPair() {
     const { models } = getState();
@@ -130,23 +131,23 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       wave.replaceChildren(modelWave(tier, true));
       wave.dataset.tier = String(tier);
     }
-    setText(pairHeading.querySelector('.pair-current'), direct() ? '이 기기의 구성' : '현재 구성');
-    setText(mt.querySelector('.pair-label'), direct() ? '기기 번역' : '한국어 번역');
-    setText($('pair-name'), local.preset || '직접 선택');
+    setText(pairHeading.querySelector('.pair-current'), direct() ? uiText('이 기기의 구성') : uiText('현재 구성'));
+    setText(mt.querySelector('.pair-label'), direct() ? uiText('기기 번역') : uiText('한국어 번역'));
+    setText($('pair-name'), local.preset || uiText('직접 선택'));
     const status = $('pair-status');
     const recommended = models.current && models.current === models.recommended;
     const risk = riskLabel(local.warning, profile?.load_warning);
     status.hidden = !risk && !recommended;
     status.className = risk ? 'choice-risk' : recommended ? 'choice-recommended' : '';
     status.title = profile?.load_warning || local.warning || '';
-    setText(status, risk || (recommended ? '추천' : ''));
+    setText(status, risk || (recommended ? uiText('추천') : ''));
     mt.dataset.id = local.id;
-    setText($('current-asr'), profile?.asr || '직접 선택');
+    setText($('current-asr'), profile?.asr || uiText('직접 선택'));
     setText($('current-mt'), label(local));
     for (const [id, button] of Object.entries(parts)) {
       const name = button.querySelector('.pair-label').textContent;
       button.setAttribute('aria-expanded', String(id === part));
-      button.title = name + ' 모델 변경 · ' + $('current-' + id).textContent;
+      button.title = name + uiText(' 모델 변경 · ') + $('current-' + id).textContent;
       button.setAttribute('aria-label', button.title);
     }
   }
@@ -163,7 +164,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const options = item.efforts.map(level => new Option(effortLabel(level), level));
     if (!options.length) options.push(new Option(effortLabel(''), ''));
     if (item.has_persistent) {
-      const unavailable = new Option('장기 실행 (자막 미지원)', 'persistent');
+      const unavailable = new Option(uiText('장기 실행 (자막 미지원)'), 'persistent');
       unavailable.disabled = true;
       options.push(unavailable);
     }
@@ -215,12 +216,12 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     if (!item) return;
     const provider = labels[item.provider];
     setText($('external-scope'), auto.checked
-      ? '다음 문장부터 영어 원문을 ' + provider + '에 보내 한국어로 번역합니다. 그사이 들어온 문장은 기기에서 번역합니다.'
-      : '자막에서 ‘다시 번역’을 누르면\n해당 문장의 영어 원문만 ' + provider + '에 보냅니다.');
+      ? uiText('다음 문장부터 영어 원문을 ') + provider + uiText('에 보내 한국어로 번역합니다. 그사이 들어온 문장은 기기에서 번역합니다.')
+      : uiText('자막에서 ‘다시 번역’을 누르면\n해당 문장의 영어 원문만 ') + provider + uiText('에 보냅니다.'));
     const limit = $('automatic-limit');
     limit.hidden = !auto.checked || !Number.isInteger(data.live_timeout_s);
-    if (!limit.hidden) setText(limit, data.live_timeout_s + '초 안에 응답이 없으면 기기 번역으로 전환합니다.');
-    setText($('confirm-translation'), auto.checked ? '자동 번역 켜기' : '선택한 문장만 허용');
+    if (!limit.hidden) setText(limit, data.live_timeout_s + uiText('초 안에 응답이 없으면 기기 번역으로 전환합니다.'));
+    setText($('confirm-translation'), auto.checked ? uiText('자동 번역 켜기') : uiText('선택한 문장만 허용'));
   }
 
   function showActiveService() {
@@ -232,7 +233,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     $('labs-active').hidden = !outside;
     const name = outside ? [labels[current.provider], label(current)].join(' · ') : '';
     const full = outside ? name + ' · ' + effortLabel(data.effort) : '';
-    setText($('labs-model'), configuring && automatic ? '자동 전송 중 · ' + name : full);
+    setText($('labs-model'), configuring && automatic ? uiText('자동 전송 중 · ') + name : full);
     $('labs-model').title = full;
   }
 
@@ -264,8 +265,8 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       setText($('confirm-local'), item.action);
       return;
     }
-    setText($('external-account'), '이 기기에서 로그인한 ' + labels[item.provider] + ' 계정의 사용 한도가 적용됩니다.'
-      + (item.provider === 'claude' ? ' 모델과 추론 수준은 계정 설정에 따라 달라질 수 있습니다.' : ''));
+    setText($('external-account'), uiText('이 기기에서 로그인한 ') + labels[item.provider] + uiText(' 계정의 사용 한도가 적용됩니다.')
+      + (item.provider === 'claude' ? uiText(' 모델과 추론 수준은 계정 설정에 따라 달라질 수 있습니다.') : ''));
     renderEffort(item);
     const selected = item.id === current.id;
     automaticAvailable = canAutomate();
@@ -305,7 +306,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     button.setAttribute('aria-pressed', String(selected));
     const risk = riskLabel(item.warning, item.load_warning);
     const detail = external(item) ? selected && effortLabel(data.effort)
-      : backup ? '기기 번역으로 전환' : item.detail;
+      : backup ? uiText('기기 번역으로 전환') : item.detail;
     button.setAttribute('aria-label', [title(item), detail, risk].filter(Boolean).join(' · '));
     button.title = [title(item), item.warning].filter(Boolean).join(' · ');
     const copy = make('span', 'choice-copy');
@@ -326,14 +327,14 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     star.innerHTML = '<svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><use href="#favorite-star"/></svg>';
     star.dataset.id = item.id;
     star.setAttribute('aria-pressed', String(favorite));
-    star.title = favorite ? '즐겨찾기 해제' : '즐겨찾기에 추가';
+    star.title = favorite ? uiText('즐겨찾기 해제') : uiText('즐겨찾기에 추가');
     star.setAttribute('aria-label', label(item) + ' ' + star.title);
     // A first selection already opens settings. Only a one-click switch
     // needs an alternative route for picking a different reasoning level.
     if (quickSwitch(item) && !unavailable(item)) {
       const options = make('button', 'choice-options', effortLabel(preferredEffort(item)));
       options.dataset.id = item.id;
-      options.title = '추론 수준 및 번역 방식 변경';
+      options.title = uiText('추론 수준 및 번역 방식 변경');
       options.setAttribute('aria-label', [label(item), options.textContent, options.title].join(' · '));
       options.disabled = !!locked();
       line.append(options);
@@ -392,11 +393,11 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       requestedSource = '';
       if (menu.open && !configuring) renderBrowser();
     };
-    attempt.timer = setTimeout(() => fail('앱에서 응답이 없습니다. 다시 시도해 주세요.'), 5000);
+    attempt.timer = setTimeout(() => fail(uiText('앱에서 응답이 없습니다. 다시 시도해 주세요.')), 5000);
     renderBrowser();
     if (!post('connect_translation', { provider: id, enabled })) {
       clearTimeout(attempt.timer);
-      fail('요청을 보내지 못했습니다. 앱을 다시 열어 주세요.');
+      fail(uiText('요청을 보내지 못했습니다. 앱을 다시 열어 주세요.'));
     }
   }
 
@@ -434,9 +435,9 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       const failed = !button.hidden && !pending && !!failure;
       status.hidden = !failed && !button.hidden && !issue;
       status.classList.toggle('failed', failed);
-      setText(status, failed ? (linked ? '해제 실패' : '연결 실패')
-        : checking ? '확인 중…' : issue === 'invalid' ? '서명 확인 불가'
-        : issue === 'failed' ? '확인 실패' : '찾지 못함');
+      setText(status, failed ? (linked ? uiText('해제 실패') : uiText('연결 실패'))
+        : checking ? uiText('확인 중…') : issue === 'invalid' ? uiText('서명 확인 불가')
+        : issue === 'failed' ? uiText('확인 실패') : uiText('찾지 못함'));
       error.hidden = !failed;
       setText(error, failed ? failure : '');
       if (failed) button.setAttribute('aria-describedby', error.id);
@@ -444,29 +445,29 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       else if (linked || button.hidden) button.removeAttribute('aria-describedby');
       else button.setAttribute('aria-describedby', 'labs-help');
       count.hidden = !linked || !!issue || failed;
-      setText(count, count.hidden ? '' : '연결됨 · 모델 ' + counts[id] + '개');
+      setText(count, count.hidden ? '' : uiText('연결됨 · 모델 ') + counts[id] + uiText('개'));
       // A verified CLI that is not linked yet says so beside its connect action.
       ready.hidden = linked || !status.hidden;
       entry.dataset.state = failed ? 'failed' : pending ? 'pending' : !status.hidden ? (checking ? 'checking' : 'issue')
         : linked ? 'linked' : 'ready';
-      const action = pending ? (linked ? '해제 중…' : '연결 중…')
-        : linked ? '연결 해제' : failed ? '다시 연결' : '연결';
+      const action = pending ? (linked ? uiText('해제 중…') : uiText('연결 중…'))
+        : linked ? uiText('연결 해제') : failed ? uiText('다시 연결') : uiText('연결');
       setText(button, action);
       button.classList.toggle('linked', linked);
       button.setAttribute('aria-label', labels[id] + ' ' + action);
       if ((!found && !issue) || issue === 'missing') missing = true;
-      if (found && !linked && !issue) help = connectionHelp;
+      if (found && !linked && !issue) help = uiText(connectionHelp);
     }
     refreshProviders.hidden = !canScan();
     refreshProviders.disabled = checking || !!data.connecting || !!sending;
-    if (checking) help = '설치된 CLI를 찾고 있습니다.';
-    else if (reviewing) help = '번역이 끝나면 새 CLI를 연결할 수 있습니다.';
+    if (checking) help = uiText('설치된 CLI를 찾고 있습니다.');
+    else if (reviewing) help = uiText('번역이 끝나면 새 CLI를 연결할 수 있습니다.');
     else if (!help && services.some(id => data.provider_issues?.[id] === 'invalid'))
-      help = '공식 CLI를 설치한 뒤 다시 찾아보세요.';
+      help = uiText('공식 CLI를 설치한 뒤 다시 찾아보세요.');
     else if (!help && services.some(id => data.provider_issues?.[id] === 'failed'))
-      help = '잠시 후 다시 찾아보세요.';
+      help = uiText('잠시 후 다시 찾아보세요.');
     else if (!help && missing) help = services.some(id => counts[id])
-      ? '새 CLI를 설치했다면 다시 찾아보세요.' : '사용할 CLI를 설치한 뒤 다시 찾아보세요.';
+      ? uiText('새 CLI를 설치했다면 다시 찾아보세요.') : uiText('사용할 CLI를 설치한 뒤 다시 찾아보세요.');
     setText($('labs-help'), help);
     const paths = $('provider-paths');
     paths.hidden = checking || !missing || !canScan();
@@ -475,7 +476,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
 
   function renderSources(counts, connected, showLabs) {
     const outside = external(current);
-    const key = JSON.stringify([inLabs, managing, provider, counts, part, components.size, data.providers, data.connecting,
+    const key = JSON.stringify([document.documentElement.lang, inLabs, managing, provider, counts, part, components.size, data.providers, data.connecting,
       data.provider_scan, data.provider_issues, data.connection_error, !!reviewing,
       connectionAttempt?.id, connectionAttempt?.error,
       data.selected, current.name, data.automatic, data.effort]);
@@ -484,15 +485,15 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     $('back-to-choices').hidden = true;
     tabs.hidden = !showLabs;
     $('translation-heading').hidden = showLabs;
-    setText($('translation-heading'), '실시간 자막');
+    setText($('translation-heading'), uiText('실시간 자막'));
     const selectedTab = inLabs ? labsTab : liveTab;
     for (const tab of [liveTab, labsTab]) {
       tab.setAttribute('aria-selected', String(tab === selectedTab));
       tab.tabIndex = tab === selectedTab ? 0 : -1;
     }
     labsTab.classList.toggle('enabled', outside);
-    labsTab.setAttribute('aria-label', unavailable(current) ? '실험실 · 연결 확인 필요'
-      : outside ? '실험실 · ' + modeLabel() + ' 사용 중' : '실험실');
+    labsTab.setAttribute('aria-label', unavailable(current) ? uiText('실험실 · 연결 확인 필요')
+      : outside ? uiText('실험실 · ') + modeLabel() + uiText(' 사용 중') : uiText('실험실'));
     browse.setAttribute('role', showLabs ? 'tabpanel' : 'group');
     browse.setAttribute('aria-labelledby', showLabs ? selectedTab.id : 'translation-heading');
     $('model-destinations').hidden = inLabs;
@@ -500,10 +501,10 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     showActiveService();
     $('labs-description').hidden = outside && !managing;
     $('labs-status').classList.toggle('enabled', outside);
-    setText($('labs-status'), unavailable(current) ? '연결 확인 필요' : outside ? modeLabel() : '꺼짐');
+    setText($('labs-status'), unavailable(current) ? uiText('연결 확인 필요') : outside ? modeLabel() : uiText('꺼짐'));
     manage.hidden = !connected.length;
     manage.setAttribute('aria-expanded', String(managing));
-    setText(manage, managing ? '모델 목록' : '연결 관리');
+    setText(manage, managing ? uiText('모델 목록') : uiText('연결 관리'));
 
     const showConnections = inLabs && (managing || !connected.length);
     providers.hidden = !showConnections;
@@ -517,16 +518,16 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     }
     searchBox.hidden = groupPanel.hidden || (!inLabs && components.size < 3);
     $('pair-wave').hidden = !inLabs && !searchBox.hidden;
-    const category = part === 'asr' ? '음성 인식' : '한국어 번역';
-    search.placeholder = inLabs ? labels[provider] + ' 모델 검색' : '모델 검색';
-    search.setAttribute('aria-label', inLabs ? search.placeholder : category + ' 모델 검색');
-    list.setAttribute('aria-label', (inLabs ? labels[provider] : category) + ' 모델 목록');
+    const category = part === 'asr' ? uiText('음성 인식') : uiText('한국어 번역');
+    search.placeholder = inLabs ? labels[provider] + uiText(' 모델 검색') : uiText('모델 검색');
+    search.setAttribute('aria-label', inLabs ? search.placeholder : category + uiText(' 모델 검색'));
+    list.setAttribute('aria-label', (inLabs ? labels[provider] : category) + uiText(' 모델 목록'));
     filters.hidden = !inLabs || showConnections || connected.length < 2;
     for (const button of filters.children) {
       const id = button.dataset.provider;
       button.hidden = !counts[id];
       setText(button.lastElementChild, String(counts[id]));
-      button.setAttribute('aria-label', labels[id] + ' 모델 ' + counts[id] + '개');
+      button.setAttribute('aria-label', labels[id] + uiText(' 모델 ') + counts[id] + uiText('개'));
       button.setAttribute('aria-pressed', String(id === provider));
     }
     renderProviders(counts);
@@ -564,15 +565,15 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     if (!connectionAttempt && !data.connecting
         && (data.connection_error || !includes(data.providers, requestedSource))) requestedSource = '';
     let help = '';
-    if (locked()) help = '번역을 준비할 때 변경할 수 있습니다.';
+    if (locked()) help = uiText('번역을 준비할 때 변경할 수 있습니다.');
     else if (inLabs && !managing && data.provider_issues?.[provider])
-      help = 'CLI를 확인할 수 없습니다. 연결 관리에서 다시 찾아보세요.';
-    else if (!inLabs && !part && direct()) help = labels[current.provider] + '의 응답을 기다릴 때는 기기에서 번역합니다.';
+      help = uiText('CLI를 확인할 수 없습니다. 연결 관리에서 다시 찾아보세요.');
+    else if (!inLabs && !part && direct()) help = labels[current.provider] + uiText('의 응답을 기다릴 때는 기기에서 번역합니다.');
     else if (!inLabs && part) {
       if (part === 'asr' && ['live', 'starting'].includes(getState().phase))
-        help = '음성 인식은 번역을 중지한 뒤 바꿀 수 있습니다.';
-      else if (external(current)) help = '모델을 바꾸면 ' + modeLabel() + '이 꺼집니다.';
-      else if (part === 'mt' && ['live', 'starting'].includes(getState().phase)) help = '설치된 번역 모델은 다음 발화부터 적용됩니다.';
+        help = uiText('음성 인식은 번역을 중지한 뒤 바꿀 수 있습니다.');
+      else if (external(current)) help = uiText('모델을 바꾸면 ') + modeLabel() + uiText('이 꺼집니다.');
+      else if (part === 'mt' && ['live', 'starting'].includes(getState().phase)) help = uiText('설치된 번역 모델은 다음 발화부터 적용됩니다.');
     }
     setText($('choice-help'), help);
     renderSources(counts, connected, showLabs);
@@ -585,7 +586,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const query = search.value.trim().toLocaleLowerCase();
     const source = inLabs ? provider : 'local';
     const inventory = inLabs ? choices : components;
-    const key = JSON.stringify([source, query, list.hidden, part, inLabs ? data.items : [...components.values()],
+    const key = JSON.stringify([document.documentElement.lang, source, query, list.hidden, part, inLabs ? data.items : [...components.values()],
       data.selected, data.local, data.effort, data.approved, data.automatic, data.provider_issues,
       data.favorites, data.recent, !!locked()]);
     if (key === listKey) return;
@@ -609,11 +610,11 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
         rendered.add(id);
       }
     };
-    if (inLabs) group('현재 선택', [current.id]);
+    if (inLabs) group(uiText('현재 선택'), [current.id]);
     else group('', [...inventory.values()].filter(item => item.selected).map(item => item.id));
-    group(inLabs ? '즐겨찾기' : '', data.favorites || []);
-    if (inLabs) group('최근 사용', data.recent || []);
-    group(inLabs && rendered.size ? '다른 모델' : '', inventory.keys());
+    group(inLabs ? uiText('즐겨찾기') : '', data.favorites || []);
+    if (inLabs) group(uiText('최근 사용'), data.recent || []);
+    group(inLabs && rendered.size ? uiText('다른 모델') : '', inventory.keys());
     list.replaceChildren(rows);
     $('translation-empty').hidden = list.hidden || !query || rendered.size > 0;
     if (previous && ['translation-choice','choice-star','choice-options'].includes(previousClass)) {
@@ -642,10 +643,13 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const state = getState();
     lastStatus = status;
     data = state.translations || {};
+    if (state.language?.target === 'en') {
+      data = { local: data.local, selected: data.local, items: data.items?.filter(item => item.provider === 'local') };
+    }
     choices = new Map((data.items || []).filter(item => item && typeof item.name === 'string'
       && typeof item.id === 'string' && Object.hasOwn(labels, item.provider)
       && (!external(item) || (includes(data.providers, item.provider)
-        && Array.isArray(item.efforts)))).map(item => [item.id, item]));
+        && Array.isArray(item.efforts)))).map(item => [item.id, item.preset ? { ...item, preset: uiText(item.preset) } : item]));
     current = choices.get(data.selected);
     local = choices.get(data.local);
     acknowledgeConnection();
@@ -665,25 +669,25 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     host.classList.toggle('has-preset', available && !direct() && !!local.preset);
     $('models-role').hidden = !available;
     if (available) {
-      setText($('models-role'), direct() ? labels[current.provider] : local.preset || '번역');
+      setText($('models-role'), direct() ? labels[current.provider] : local.preset || uiText('번역'));
       setText($('models-label'), direct() ? label(current) : headerName(local));
-      const description = direct() ? '자동 번역 · ' + title(current) + ' · 기기 번역 · ' + title(local)
-        : '실시간 자막 · ' + title(local) + (outside ? ' · 수동 재번역 · ' + title(current) : '');
+      const description = direct() ? uiText('자동 번역 · ') + title(current) + uiText(' · 기기 번역 · ') + title(local)
+        : uiText('실시간 자막 · ') + title(local) + (outside ? uiText(' · 수동 재번역 · ') + title(current) : '');
       host.title = description + (transfer ? ' · ' + status.title : '');
       host.setAttribute('aria-label', host.title);
     } else {
       setText($('models-label'), status.label);
       host.title = status.title;
-      host.setAttribute('aria-label', '모델 선택 · ' + status.title);
+      host.setAttribute('aria-label', uiText('모델 선택 · ') + status.title);
     }
     setText($('settings-intro'), hasLabs()
-      ? '음성은 이 기기에서만 처리합니다. 실험실에서는 허용한 영어 원문만 외부로 보냅니다.'
-      : localPrivacy);
+      ? uiText('음성은 이 기기에서만 처리합니다. 실험실에서는 허용한 영어 원문만 외부로 보냅니다.')
+      : uiText(localPrivacy));
     const strip = $('translation-strip');
     const notice = data.notice || '';
     strip.hidden = !!state.library.selected || (!outside && !notice);
     $('return-local').hidden = !outside;
-    const stop = direct() ? '기기 번역으로 전환' : '재번역 끄기';
+    const stop = direct() ? uiText('기기 번역으로 전환') : uiText('재번역 끄기');
     setText($('return-local'), stop);
     setText($('stop-review'), stop);
     if (!strip.hidden) {
@@ -693,10 +697,10 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       const lost = unavailable(current);
       const named = outside && !lost && !direct();
       const name = named ? label(current) : service;
-      const mode = lost || !outside ? '' : direct() ? '자동 번역' : reviewing ? '재번역 중…' : '재번역';
-      const meta = lost ? ['CLI를 확인할 수 없습니다.'] : !outside ? []
-        : [named && !name.includes(service.split(' ')[0]) && service, '추론 ' + effortLabel(data.effort),
-          !direct() && '선택한 문장만', data.skipped && '기기 번역 ' + data.skipped + '문장'].filter(Boolean);
+      const mode = lost || !outside ? '' : direct() ? uiText('자동 번역') : reviewing ? uiText('재번역 중…') : uiText('재번역');
+      const meta = lost ? [uiText('CLI를 확인할 수 없습니다.')] : !outside ? []
+        : [named && !name.includes(service.split(' ')[0]) && service, uiText('추론 ') + effortLabel(data.effort),
+          !direct() && uiText('선택한 문장만'), data.skipped && uiText('기기 번역 ') + data.skipped + uiText('문장')].filter(Boolean);
       const warning = lost ? '' : notice;
       strip.dataset.mode = lost ? 'issue' : !outside ? 'notice' : direct() ? 'auto' : 'manual';
       strip.toggleAttribute('data-busy', named && !!reviewing);
@@ -757,14 +761,14 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const button = node.reviewButton;
     const pending = reviewing === caption.id;
     const done = caption.reviewed_by === model.id;
-    const action = pending ? '재번역 중…' : done ? '재번역 완료' : '다시 번역';
+    const action = pending ? uiText('재번역 중…') : done ? uiText('재번역 완료') : uiText('다시 번역');
     button.disabled = done || !!reviewing || !!data.connecting || !!getState().library.busy;
     button.dataset.state = pending ? 'pending' : done ? 'done' : 'ready';
     // The byline names the model, so the visible action stays short.
     setText(button.lastElementChild, action);
     const name = label(model) + ' · ' + action;
     button.setAttribute('aria-label', name);
-    button.title = done || pending ? name : title(model) + '에 이 문장의 영어 원문을 보내 다시 번역';
+    button.title = done || pending ? name : title(model) + uiText('에 이 문장의 영어 원문을 보내 다시 번역');
     return changed;
   }
 
@@ -791,7 +795,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const row = make('div', 'provider-row');
     row.dataset.id = id;
     const count = make('small', 'connection-count');
-    const ready = make('small', 'connection-ready', '설치됨');
+    const ready = make('small', 'connection-ready', uiText('설치됨'));
     const status = make('small', 'connection-status');
     status.id = id + '-connection-status';
     const button = make('button', 'connect-provider');

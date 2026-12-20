@@ -36,14 +36,16 @@
       <span class="brand"><svg viewBox="42 41 181 174" aria-hidden="true"><use href="#cue-mark"/></svg>CueThread</span>
       <div id="header-actions">
         <button type="button" id="language-route" class="language-route" aria-expanded="false" aria-controls="language-menu">
-          <span id="source-language">영어</span><span class="route-arrow" aria-hidden="true">→</span>한국어
+          <span id="source-language">영어</span><span id="legacy-target"><span class="route-arrow" aria-hidden="true">→</span> 한국어</span>
           <svg width="10" height="6" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m1 1 4 4 4-4"/></svg>
         </button>
         <div id="language-menu" role="group" aria-label="음성 인식 언어" hidden>
-          <strong>음성 인식 언어</strong>
+          <strong id="language-heading">음성 인식 언어</strong>
+          <button type="button" data-target="ko" hidden>한국어</button>
+          <button type="button" data-target="en" hidden>영어</button>
           <button type="button" data-mode="en">영어 고정<small>영어 회의에 권장합니다.</small></button>
           <button type="button" data-mode="auto">영어·한국어 자동<small>한국어는 그대로 표시합니다.</small></button>
-          <p id="route-notice"></p>
+          <p id="route-notice" role="status"></p>
         </div>
         <button id="models-button" type="button" aria-haspopup="dialog" aria-controls="models-dialog">
           <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
@@ -188,7 +190,7 @@
             <button id="suggest-model" class="text-button" type="button" hidden></button>
           </div>
         </section>
-        <section id="caption-list" class="caption-list" role="log" aria-label="실시간 한국어 번역" aria-live="off" aria-relevant="additions text"></section>
+        <section id="caption-list" class="caption-list" role="log" aria-label="실시간 자막" aria-live="off" aria-relevant="additions text"></section>
         <div id="listening-hint" class="listening-hint" hidden><span class="activity-dot" aria-hidden="true"></span><span id="listening-text">재생되는 영어를 기다리는 중</span></div>
         <div id="transcript-end" class="transcript-end" aria-hidden="true"></div>
       </div>
@@ -461,7 +463,7 @@
       </div>
       <div id="model-customize" hidden>
         <label>음성 인식<select id="model-asr"></select></label>
-        <label>한국어 번역<select id="model-mt" aria-describedby="model-pair"></select></label>
+        <label>번역<select id="model-mt" aria-describedby="model-pair"></select></label>
         <p id="model-pair" role="status"></p>
         <div class="custom-result" aria-live="polite">
           <div><strong id="custom-name"></strong><span id="custom-fit" class="model-fit"></span></div>
@@ -510,19 +512,16 @@
   </dialog>
   <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title" aria-describedby="settings-intro">
     <div class="dialog-heading"><h2 id="settings-title" tabindex="-1" autofocus><svg viewBox="42 41 181 174" aria-hidden="true"><use href="#cue-mark"/></svg>설정 <span class="app-version">CueThread 버전 <!--__CUE_VERSION__--></span></h2><button id="close-settings" class="icon-button" type="button" aria-label="설정 닫기"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
-    <h3 class="settings-group">번역</h3>
-    <section id="recognition-language" class="setting-row settings-section" hidden>
-      <div>
-        <label for="speech-language">음성 인식 언어</label>
-        <p id="language-help" role="status"></p>
-      </div>
-      <select id="speech-language" aria-describedby="language-help">
-        <option value="en">영어 고정</option>
-        <option value="auto">영어·한국어 자동</option>
+    <h3 class="settings-group" id="translation-settings-heading">번역</h3>
+    <section id="original-setting" class="setting-row settings-section" hidden>
+      <label for="caption-display">번역 표시</label>
+      <select id="caption-display">
+        <option value="translation">번역문만</option>
+        <option value="both">번역문과 원문</option>
       </select>
     </section>
     <details id="vocabulary">
-      <summary>전문용어와 이름 <span class="section-caption" id="term-count"></span></summary>
+      <summary>영어 용어와 이름 <span class="section-caption" id="term-count"></span></summary>
       <p>영어 용어는 최대 8개까지 저장합니다. 번역할 때 한국어 표기를 참고합니다.</p>
       <fieldset id="term-fields" aria-label="전문용어 편집">
         <div id="term-rows"></div>
@@ -543,6 +542,14 @@
       <input id="recording-default" type="checkbox" role="switch" aria-describedby="recording-help">
     </section>
     <h3 class="settings-group">앱</h3>
+    <section id="locale-setting" class="setting-row settings-section" hidden>
+      <div><label for="app-locale">앱 표시 언어</label><p id="locale-error" role="status"></p></div>
+      <select id="app-locale">
+        <option value="system">시스템 설정 따르기</option>
+        <option value="ko" lang="ko">한국어</option>
+        <option value="en" lang="en">English</option>
+      </select>
+    </section>
     <section class="setting-row settings-section">
       <label for="theme">앱 테마</label>
       <select id="theme">
@@ -575,6 +582,20 @@
       </div>
       <p id="settings-unavailable" role="status" hidden></p>
     </section>
+    <details id="recognition-language" hidden>
+      <summary>문제 해결</summary>
+      <section class="setting-row settings-section">
+        <div>
+          <label for="speech-language">말하는 언어</label>
+          <p id="language-help" role="status"></p>
+        </div>
+        <select id="speech-language" aria-describedby="language-help">
+          <option value="auto">자동</option>
+          <option value="en">영어</option>
+          <option value="ko" id="recognize-korean">한국어</option>
+        </select>
+      </section>
+    </details>
     <div class="dialog-footer">
       <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3.5" y="8" width="13" height="10" rx="2.5"/><path d="M6 8V5.8a4 4 0 0 1 8 0V8M10 12v2.5" stroke-linecap="round"/></svg>
       <span id="settings-intro">음성과 자막은 외부로 보내지 않습니다.</span>
