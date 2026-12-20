@@ -36,21 +36,10 @@ fn dotted(s: &str) -> Option<String> {
 pub(crate) fn spoken_number(source: &str) -> Option<String> {
     let s = source.trim();
     let n = s.strip_suffix('.').unwrap_or(s).trim_end();
-    if n.contains('점') {
-        if n == "이점이" {
-            return None;
-        }
+    if n.matches('점').count() >= 2 {
         return dotted(n);
     }
-    // Two-syllable 백/천 compounds also include common nouns (백일, 천사).
-    // Without a unit or more digits, leave those to the language model.
-    if !n.contains(['십', '백', '천'])
-        || n.chars().count() < 2
-        || (n.starts_with(['백', '천']) && n.chars().count() == 2 && !n.ends_with(['십', '백']))
-    {
-        return None;
-    }
-    technical::count(n).map(|value| value.to_string())
+    crate::translation::amount::korean(source).map(|amount| amount.en)
 }
 
 static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
@@ -110,6 +99,9 @@ pub(super) fn version_mismatch(source: &str, output: &str) -> bool {
 }
 
 pub(crate) fn display_source(source: &str) -> Option<String> {
+    if let Some(amount) = crate::translation::amount::korean(source) {
+        return Some(amount.ko);
+    }
     // Already-formatted speech (e.g. "16 GB") must stay byte-identical
     // to its passthrough target so the UI never renders a duplicate line.
     if !source.contains([
@@ -117,16 +109,22 @@ pub(crate) fn display_source(source: &str) -> Option<String> {
     ]) {
         return None;
     }
-    if let Some(number) = spoken_number(source) {
+    if source.matches('점').count() >= 2
+        && let Some(number) = spoken_number(source)
+    {
         return Some(number);
     }
-    let formatted = quantities(source);
+    let normalized = crate::translation::amount::korean_in_sentence(source);
+    let formatted = quantities(&normalized);
     if let Cow::Owned(specs) = technical::hardware(&formatted) {
         return (specs != source).then_some(specs);
     }
     match formatted {
         Cow::Owned(text) if text != source => Some(text),
-        _ => None,
+        _ => match normalized {
+            Cow::Owned(text) if text != source => Some(text),
+            _ => None,
+        },
     }
 }
 
@@ -156,6 +154,7 @@ mod tests {
                 "이천이십육년 십육 기가바이트 삼십이 코어",
                 "2026년 16GB 32코어",
             ),
+            ("일 점 오 기가바이트", "1.5GB"),
             ("십육.", "16"),
             ("백이십팔", "128"),
             ("영점 일점 일.", "0.1.1"),
@@ -175,7 +174,6 @@ mod tests {
             "이점이.",
             "백일.",
             "이번 회의",
-            "일 점 오 기가바이트",
             "일만 이천년",
             "이천년대",
             "삼점",

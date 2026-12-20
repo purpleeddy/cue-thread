@@ -1621,6 +1621,12 @@ impl Captions {
                     !work.is_final && work.diagnostics.context_omits_duration(&work.text, &text);
                 caption.retry_requested =
                     retry_final && caption.preview_omits_duration && caption.english == work.text;
+                if !caption.english_target
+                    && work.text == caption.english
+                    && let Some(amount) = crate::translation::amount::english(&work.text)
+                {
+                    caption.display_source = (text == amount.ko).then_some(amount.en);
+                }
                 caption.korean = text;
                 caption.translated_source = work.text.clone();
                 caption.translated_as_final = work.is_final;

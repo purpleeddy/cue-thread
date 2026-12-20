@@ -6,6 +6,7 @@ use std::sync::{
     mpsc::{Receiver, Sender},
 };
 
+pub(crate) mod amount;
 mod context;
 mod english;
 pub(crate) use english::{
@@ -184,7 +185,8 @@ pub(crate) fn translate_for_target(
     english_target: bool,
 ) -> (Result<String, String>, TranslationDiagnostics) {
     if english_target {
-        let normalized = english::spoken_won(source);
+        let phrases = amount::korean_in_sentence(source);
+        let normalized = english::spoken_won(&phrases);
         let quantities = english::numbers::quantities(&normalized);
         let input = english::technical::prepare(&quantities);
         english::translate(source, context, verify_final, |background, pass| {
@@ -215,7 +217,9 @@ fn translate_work(
     let terms = models.translation_terms(source);
     let price = terms
         .is_empty()
-        .then(|| measurements::normalized_price(source))
+        .then(|| {
+            measurements::normalized_price(source).or_else(|| amount::english_in_sentence(source))
+        })
         .flatten();
     retry::translate_excluding(
         source,

@@ -853,7 +853,7 @@ fn korean_replies_bypass_translation_but_mixed_requests_do_not() {
     for source in [
         "이번 주에는 check the budget 부탁드립니다.",
         "Check the budget.",
-        "2026",
+        "Check the 2026 budget.",
     ] {
         let mut called = false;
         let _ = translate_checked_with(source, &[], true, Experiment::Default, |_, _, _| {
@@ -861,6 +861,28 @@ fn korean_replies_bypass_translation_but_mixed_requests_do_not() {
             Ok("예산을 확인해 주세요.".into())
         });
         assert!(called);
+    }
+}
+
+#[test]
+fn unambiguous_numbers_and_amounts_preserve_digits_without_a_model_call() {
+    for (source, expected) in [
+        ("2026", "2026"),
+        ("0016.", "0016"),
+        ("Sixteen point nine.", "16.9"),
+        ("One hundred fifty million won.", "150,000,000원"),
+        ("One hundred fifty million yen.", "150,000,000엔"),
+        (
+            "Three million two hundred sixty-seven thousand five hundred twenty-one.",
+            "3,267,521",
+        ),
+    ] {
+        let (result, trace) =
+            translate_checked_with(source, &[], true, Experiment::Default, |_, _, _| {
+                panic!("unexpected model call: {source}")
+            });
+        assert_eq!(result.unwrap(), expected);
+        assert_eq!(trace.review(source, expected), None);
     }
 }
 

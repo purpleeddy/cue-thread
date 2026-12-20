@@ -205,6 +205,11 @@ pub(super) fn translate_excluding(
     {
         return (Ok(code), TranslationDiagnostics::default());
     }
+    if terms.is_empty()
+        && let Some(amount) = super::amount::english(source)
+    {
+        return (Ok(amount.ko), TranslationDiagnostics::default());
+    }
     let context = translation_context(source, recent, verify_final, experiment);
     // Keep echo detection independent of the context sent to the model.
     let suppress = !rejected.is_empty() && context.iter().map(|turn| &turn.english).eq(rejected);

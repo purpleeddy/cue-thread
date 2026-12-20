@@ -2396,3 +2396,37 @@ fn english_numeric_display_is_scoped_and_ignores_late_work() {
     assert_eq!(c.views()[0].korean, "16");
     assert!(c.next_translation(now + Duration::from_secs(3)).is_none());
 }
+
+#[test]
+fn numeric_utterances_keep_value_currency_and_original_in_both_directions() {
+    let now = Instant::now();
+    for (raw, display, output) in [
+        ("일 억 오 천만 원.", "150,000,000원", "150,000,000 won"),
+        ("삼백이십육만 칠천 오백이십일.", "3,267,521", "3,267,521"),
+        ("어 십육점구는.", "16.9", "16.9"),
+        ("십육 기가바이트.", "16GB", "16GB"),
+    ] {
+        let mut captions = Captions {
+            english_target: true,
+            ..Default::default()
+        };
+        captions.ingest(1, 0, 1100, true, raw, vec![], false, now);
+        assert!(
+            captions
+                .next_translation(now + Duration::from_secs(3))
+                .is_none()
+        );
+        assert_eq!(captions.views()[0].english, display);
+        assert_eq!(captions.views()[0].korean, output);
+        assert_eq!(captions.archive()[0].english, raw);
+    }
+    let mut captions = Captions::default();
+    let raw = "One hundred and fifty million won.";
+    captions.ingest(1, 0, 1100, true, raw, vec![], false, now);
+    let work = captions
+        .next_translation(now + Duration::from_secs(3))
+        .unwrap();
+    assert!(captions.translated(&work, Ok("150,000,000원".into())));
+    assert_eq!(captions.views()[0].english, "150,000,000 won");
+    assert_eq!(captions.archive()[0].english, raw);
+}

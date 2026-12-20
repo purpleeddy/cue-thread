@@ -4,7 +4,7 @@ use std::{borrow::Cow, sync::LazyLock};
 
 // Read canonical Sino-Korean integers below 10,000. Reject digit strings,
 // repeated scales, and partial parses rather than guessing at a quantity.
-pub(super) fn count(text: &str) -> Option<u32> {
+pub(in crate::translation) fn count(text: &str) -> Option<u32> {
     if let Ok(n) = text.parse::<u32>() {
         return (n > 0).then_some(n);
     }
@@ -135,7 +135,7 @@ static SPEC: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-pub(super) fn whole_start(source: &str, start: usize) -> bool {
+pub(in crate::translation) fn whole_start(source: &str, start: usize) -> bool {
     // A fragment of a decimal, grouped value, or spaced compound is unsafe.
     let prefix = &source[..start];
     let prev = prefix.split_whitespace().next_back().unwrap_or("");

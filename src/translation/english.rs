@@ -117,7 +117,8 @@ pub(super) fn review(source: &str, output: &str) -> Option<super::Review> {
         // the thousands notation only for the reverse-direction check.
         static THOUSANDS: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(\d+억) *([1-9])천만 *원").unwrap());
-        let normalized = spoken_won(source);
+        let normalized = super::amount::korean_in_sentence(source);
+        let normalized = spoken_won(&normalized);
         let expected = amounts(&THOUSANDS.replace_all(&normalized, "${1} ${2}000만 원"));
         if !expected.is_empty() {
             let output = output.to_ascii_lowercase();

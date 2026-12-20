@@ -575,6 +575,13 @@ fn read_record(meta: SessionMeta, folder: &Path) -> io::Result<Opened> {
     // diagnostics in captions.jsonl, including on records from older builds.
     if meta.target == crate::recognition::Language::En {
         for row in &mut captions {
+            if row.status == CaptionStatus::Final
+                && let Some(amount) = crate::translation::amount::korean(&row.english)
+            {
+                row.english = amount.ko;
+                row.korean = amount.en;
+                continue;
+            }
             if row.status == CaptionStatus::Untranslated
                 && row.korean.is_empty()
                 && row.reason == crate::translation::INVALID_ENGLISH
@@ -586,6 +593,14 @@ fn read_record(meta: SessionMeta, folder: &Path) -> io::Result<Opened> {
             }
             if let Some(display) = crate::translation::display_source(&row.english) {
                 row.english = display;
+            }
+        }
+    } else {
+        for row in &mut captions {
+            if let Some(amount) = crate::translation::amount::english(&row.english)
+                && row.korean == amount.ko
+            {
+                row.english = amount.en;
             }
         }
     }
@@ -752,9 +767,13 @@ fn write_markdown(
             }
             writeln!(out, "\n{}", escape(&row.korean))?;
         }
-        let display = (meta.target == crate::recognition::Language::En)
-            .then(|| crate::translation::display_source(&row.english))
-            .flatten();
+        let display = if meta.target == crate::recognition::Language::En {
+            crate::translation::display_source(&row.english)
+        } else {
+            crate::translation::amount::english(&row.english)
+                .filter(|amount| amount.ko == row.korean)
+                .map(|a| a.en)
+        };
         let original = display.as_deref().unwrap_or(&row.english);
         if row.korean == original {
             continue;
