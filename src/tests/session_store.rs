@@ -543,3 +543,39 @@ fn reverse_archives_use_text_roles_and_legacy_archives_open_as_korean() {
         "이렇게 하면 되나요?"
     );
 }
+
+#[test]
+fn english_history_displays_numbers_without_rewriting_saved_recognition() {
+    let draft = Draft::start();
+    let parent = TestDirectory(std::env::temp_dir().join(format!("cue-numbers-{}", draft.id)));
+    let mut number = saved_caption(1);
+    number.english = "십육.".into();
+    number.korean.clear();
+    number.status = CaptionStatus::Untranslated;
+    number.reason = crate::translation::INVALID_ENGLISH.into();
+    let mut version = saved_caption(0);
+    version.english = "현재 정식 다운로드는 영점 일점 일 버전입니다.".into();
+    version.korean = "The current official download is version 0.1.1.".into();
+    let (meta, path) = save_record(
+        &parent.0,
+        Save {
+            target: crate::recognition::Language::En,
+            id: draft.id,
+            title: "숫자".into(),
+            created_at_ms: draft.created_at_ms,
+            elapsed_ms: 2000,
+            include_audio: false,
+            captions: vec![version, number],
+        },
+    )
+    .unwrap();
+    let before = fs::read_to_string(path.join(CAPTIONS)).unwrap();
+    assert!(before.contains("영점 일점 일") && before.contains("십육."));
+    let opened = read_record(meta, &path).unwrap();
+    let rows = opened.page().0;
+    assert_eq!(rows[0].english, "현재 정식 다운로드는 0.1.1 버전입니다.");
+    assert_eq!(rows[1].korean, "16");
+    assert_eq!(rows[1].english, "16");
+    assert!(rows[1].status == CaptionStatus::Final && rows[1].reason.is_empty());
+    assert_eq!(before, fs::read_to_string(path.join(CAPTIONS)).unwrap());
+}

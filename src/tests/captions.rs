@@ -2357,3 +2357,42 @@ fn short_korean_openings_require_an_earlier_anchor_and_safe_ending() {
     assert!(!korean_opening("배포를.", "배포를 한다면."));
     assert!(!korean_opening("데이터.", "데이터 10개."));
 }
+
+#[test]
+fn english_numeric_answer_skips_translation_and_preserves_asr() {
+    let now = Instant::now();
+    let mut c = Captions {
+        english_target: true,
+        ..Default::default()
+    };
+    c.ingest(1, 0, 700, true, "십육.", vec![], false, now);
+    assert!(c.next_translation(now + Duration::from_secs(3)).is_none());
+    assert_eq!(c.views()[0].english, "16");
+    assert_eq!(c.views()[0].korean, "16");
+    let row = &c.archive()[0];
+    assert_eq!(row.english, "십육.");
+    assert_eq!(row.korean, "16");
+    assert!(row.status == CaptionStatus::Final);
+    c.ingest(1, 0, 900, true, "십육 코어입니다.", vec![], false, now);
+    let work = c.next_translation(now + Duration::from_secs(3)).unwrap();
+    assert_eq!(work.text, "십육 코어입니다.");
+    assert_eq!(c.views()[0].english, "16코어입니다.");
+}
+
+#[test]
+fn english_numeric_display_is_scoped_and_ignores_late_work() {
+    let now = Instant::now();
+    let mut c = Captions::default();
+    c.ingest(1, 0, 700, true, "십육.", vec![], false, now);
+    assert_eq!(c.views()[0].english, "십육.");
+    let mut c = Captions {
+        english_target: true,
+        ..Default::default()
+    };
+    c.ingest(1, 0, 700, true, "준비됐나요?", vec![], false, now);
+    let work = c.next_translation(now + Duration::from_secs(2)).unwrap();
+    c.ingest(1, 0, 710, true, "십육.", vec![], false, now);
+    assert!(!c.translated(&work, Ok("Ready?".into())));
+    assert_eq!(c.views()[0].korean, "16");
+    assert!(c.next_translation(now + Duration::from_secs(3)).is_none());
+}

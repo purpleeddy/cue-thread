@@ -1,4 +1,6 @@
 [
+  {"text":"십육.", "expect":"^16$"},
+  {"text":"안녕하세요. 현재 정식 다운로드는 영점 일점 일 버전입니다.", "expect":"(?i)version.*0[.]1[.]1\\b"},
   {"text":"감사합니다.", "expect":"(?i)thank"},
   {"text":"다음 회의는 오후 3시에 시작합니다.", "expect":"(?i)meeting.*3.*p\\.?m"},
   {"text":"그거 어디에서 하나요?", "context":[{"english":"다음 회의는 오후 3시에 시작합니다.", "korean":"The next meeting begins at 3 p.m."}], "expect":"(?i)where.*(held|meeting|take place)", "reject":"(?i)come from"},

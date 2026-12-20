@@ -8,7 +8,11 @@ use std::sync::{
 
 mod context;
 mod english;
-pub(crate) use english::{latin_only, technical::TechnicalDrafts};
+pub(crate) use english::{
+    INVALID as INVALID_ENGLISH, latin_only,
+    numbers::{display_source, spoken_number},
+    technical::TechnicalDrafts,
+};
 mod measurements;
 mod retry;
 pub(crate) mod time;
@@ -181,7 +185,8 @@ pub(crate) fn translate_for_target(
 ) -> (Result<String, String>, TranslationDiagnostics) {
     if english_target {
         let normalized = english::spoken_won(source);
-        let input = english::technical::prepare(&normalized);
+        let quantities = english::numbers::quantities(&normalized);
+        let input = english::technical::prepare(&quantities);
         english::translate(source, context, verify_final, |background, pass| {
             models.translate_with_review(&input, background, &[], pass, true)
         })

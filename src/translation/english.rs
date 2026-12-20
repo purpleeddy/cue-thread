@@ -1,5 +1,6 @@
 //! Korean-to-English captions. The existing history stores source and output
 //! in the legacy `english` and `korean` fields, regardless of direction.
+pub(super) mod numbers;
 pub(super) mod technical;
 use super::{
     ContextTurn, TranslationDiagnostics, TranslationPass, translation_punctuation,
@@ -8,7 +9,7 @@ use super::{
 use regex::Regex;
 use std::sync::LazyLock;
 
-pub(super) const INVALID: &str = "번역 모델이 영어 문장을 반환하지 않았습니다.";
+pub(crate) const INVALID: &str = "번역 모델이 영어 문장을 반환하지 않았습니다.";
 
 pub(crate) fn latin_only(text: &str) -> bool {
     static OTHER: LazyLock<Regex> =
@@ -75,7 +76,7 @@ pub(super) fn review(source: &str, output: &str) -> Option<super::Review> {
     if latin_only(source) {
         return None;
     }
-    if technical::mismatch(source, output) {
+    if technical::mismatch(source, output) || numbers::version_mismatch(source, output) {
         return Some(Review::NumberMismatch);
     }
     static PROHIBITION: LazyLock<Regex> = LazyLock::new(|| {
@@ -149,7 +150,7 @@ pub(super) fn review(source: &str, output: &str) -> Option<super::Review> {
                 .filter_map(|(n, u)| (u == Some(Unit::Percent)).then_some(n))
                 .collect::<Vec<_>>()
         };
-        let expected = percentages(source);
+        let expected = percentages(&numbers::quantities(source));
         if !expected.is_empty() && output.chars().any(|c| c.is_ascii_digit()) {
             let actual = percentages(output);
             if actual.is_empty() {
@@ -178,6 +179,9 @@ pub(super) fn translate(
     }
     if latin_only(source) {
         return (Ok(source.to_owned()), trace);
+    }
+    if let Some(number) = numbers::spoken_number(source) {
+        return (Ok(number), trace);
     }
     // Restrict context to explicit references. Short acknowledgements in
     // particular can easily elicit a translation of the previous turn.
@@ -333,6 +337,19 @@ mod tests {
         assert!(trace.review(source, &out.unwrap()).is_none());
         assert!(review("비율이 30%입니다.", "The rate is 3%.").is_some());
         assert!(review("비율이 30%입니다.", "The rate is 30%.").is_none());
+    }
+
+    #[test]
+    fn numeric_utterances_need_no_completion() {
+        for (source, expected) in [("십육.", "16"), ("영점 일점 일.", "0.1.1")] {
+            let (out, trace) = translate(source, &[], true, |_, _| {
+                panic!("unexpected translation call")
+            });
+            assert_eq!(out.unwrap(), expected);
+            assert!(trace.review(source, expected).is_none());
+        }
+        assert!(review("구십구 점 구 퍼센트입니다.", "It is 9.9%.").is_some());
+        assert!(review("구십구 점 구 퍼센트입니다.", "It is 99.9%.").is_none());
     }
 
     #[test]

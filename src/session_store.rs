@@ -571,6 +571,24 @@ fn read_record(meta: SessionMeta, folder: &Path) -> io::Result<Opened> {
     {
         speaker.refresh_generated_name();
     }
+    // Only the in-memory reader view changes. Keep the original ASR and
+    // diagnostics in captions.jsonl, including on records from older builds.
+    if meta.target == crate::recognition::Language::En {
+        for row in &mut captions {
+            if row.status == CaptionStatus::Untranslated
+                && row.korean.is_empty()
+                && row.reason == crate::translation::INVALID_ENGLISH
+                && let Some(number) = crate::translation::spoken_number(&row.english)
+            {
+                row.korean = number;
+                row.status = CaptionStatus::Final;
+                row.reason.clear();
+            }
+            if let Some(display) = crate::translation::display_source(&row.english) {
+                row.english = display;
+            }
+        }
+    }
     let page_end = captions.len();
     Ok(Opened {
         meta,
@@ -734,11 +752,15 @@ fn write_markdown(
             }
             writeln!(out, "\n{}", escape(&row.korean))?;
         }
-        if row.korean == row.english {
+        let display = (meta.target == crate::recognition::Language::En)
+            .then(|| crate::translation::display_source(&row.english))
+            .flatten();
+        let original = display.as_deref().unwrap_or(&row.english);
+        if row.korean == original {
             continue;
         }
         writeln!(out)?;
-        for line in row.english.lines() {
+        for line in original.lines() {
             writeln!(out, "> {}", escape(line))?;
         }
         writeln!(out)?;

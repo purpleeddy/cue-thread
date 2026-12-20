@@ -4,7 +4,7 @@ use std::{borrow::Cow, sync::LazyLock};
 
 // Read canonical Sino-Korean integers below 10,000. Reject digit strings,
 // repeated scales, and partial parses rather than guessing at a quantity.
-fn count(text: &str) -> Option<u32> {
+pub(super) fn count(text: &str) -> Option<u32> {
     if let Ok(n) = text.parse::<u32>() {
         return (n > 0).then_some(n);
     }
@@ -135,9 +135,9 @@ static SPEC: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-fn whole_count(source: &str, m: &Captures<'_>) -> Option<u32> {
+pub(super) fn whole_start(source: &str, start: usize) -> bool {
     // A fragment of a decimal, grouped value, or spaced compound is unsafe.
-    let prefix = &source[..m.get(0)?.start()];
+    let prefix = &source[..start];
     let prev = prefix.split_whitespace().next_back().unwrap_or("");
     if prefix.ends_with(['.', ','])
         && prefix
@@ -146,13 +146,20 @@ fn whole_count(source: &str, m: &Captures<'_>) -> Option<u32> {
             .nth(1)
             .is_some_and(|c| c.is_ascii_digit())
     {
-        return None;
+        return false;
     }
     if !prev.is_empty()
         && prev
             .chars()
             .all(|c| "영공일이삼사오육칠팔구십백천만억조점0123456789.,".contains(c))
     {
+        return false;
+    }
+    true
+}
+
+fn whole_count(source: &str, m: &Captures<'_>) -> Option<u32> {
+    if !whole_start(source, m.get(0)?.start()) {
         return None;
     }
     count(&m[1])
@@ -187,8 +194,8 @@ fn has_specs(s: &str) -> bool {
     s.contains("코어") || s.contains("기가") || s.contains("GB")
 }
 
-pub(in crate::translation) fn prepare(source: &str) -> Cow<'_, str> {
-    let mut result = if has_specs(source) {
+pub(super) fn hardware(source: &str) -> Cow<'_, str> {
+    if has_specs(source) {
         SPEC.replace_all(source, |m: &Captures<'_>| {
             let Some((n, unit)) = spec(source, m) else {
                 return m[0].to_owned();
@@ -198,7 +205,11 @@ pub(in crate::translation) fn prepare(source: &str) -> Cow<'_, str> {
         })
     } else {
         Cow::Borrowed(source)
-    };
+    }
+}
+
+pub(in crate::translation) fn prepare(source: &str) -> Cow<'_, str> {
+    let mut result = hardware(source);
     // Normalize an entire spoken decade, never a clipped date or duration.
     if source.contains("년대") {
         static DECADE: LazyLock<Regex> = LazyLock::new(|| {

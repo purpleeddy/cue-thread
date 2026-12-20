@@ -227,6 +227,7 @@ struct Caption {
     start_ms: i64,
     end_ms: i64,
     english: String,
+    display_source: Option<String>,
     alternatives: Vec<String>,
     korean: String,
     discard_cached_translation: bool,
@@ -284,6 +285,7 @@ impl Caption {
             start_ms,
             end_ms,
             english: String::new(),
+            display_source: None,
             alternatives: Vec::new(),
             korean: String::new(),
             discard_cached_translation: false,
@@ -312,6 +314,15 @@ impl Caption {
             joined_fragment: false,
             qwen_available,
         }
+    }
+
+    fn set_source(&mut self, text: &str) {
+        self.english = text.to_owned();
+        self.display_source = if self.english_target {
+            crate::translation::display_source(text)
+        } else {
+            None
+        };
     }
 
     fn archive(&self) -> ArchivedCaption {
@@ -568,7 +579,7 @@ impl Caption {
             speaker: self.speaker.as_ref(),
             at_ms: self.start_ms,
             end_ms: self.end_ms,
-            english: &self.english,
+            english: self.display_source.as_deref().unwrap_or(&self.english),
             korean: &self.korean,
             // A withdrawal or ASR correction can reuse a display ID. Keep clearing
             // the cached draft even if the first UI update is skipped.
@@ -1082,7 +1093,7 @@ impl Captions {
         }
         caption.pause_after_preview = false;
         caption.preview_text = preview;
-        caption.english = text.to_string();
+        caption.set_source(text);
         // A suffix can restore a longer visible draft. Its prefix may never
         // have been confirmed by ASR, so keep that reconstruction local.
         caption.finality = if joined_fragment {
@@ -1096,13 +1107,19 @@ impl Captions {
             caption.alternatives = alternatives;
             caption.joined_fragment = joined_fragment;
         }
-        if self.english_target && crate::translation::latin_only(text) {
+        // Wait for final ASR before accepting a bare number: a draft can grow a unit.
+        let number = if self.english_target && is_final && caption.display_source.is_some() {
+            crate::translation::spoken_number(text)
+        } else {
+            None
+        };
+        if self.english_target && (number.is_some() || crate::translation::latin_only(text)) {
             if caption.translating || caption.failed {
                 caption.cancel_superseded();
             }
             caption.translated_as_final = is_final;
             caption.translated_source = text.to_string();
-            caption.korean = text.to_string();
+            caption.korean = number.unwrap_or_else(|| text.to_owned());
             caption.retry_requested = false;
             caption.preview_text = text.to_string();
             caption.qwen_available = false;
@@ -1770,7 +1787,7 @@ impl Captions {
             if full_source && !corrected.is_empty() && caption.english != corrected {
                 #[cfg(feature = "private-cli")]
                 caption.source_changed();
-                caption.english = corrected.to_string();
+                caption.set_source(corrected);
                 caption.revision += 1;
                 caption.translating = false;
                 caption.in_flight_source.clear();
