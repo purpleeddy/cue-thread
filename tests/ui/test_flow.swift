@@ -299,6 +299,28 @@ final class FlowTest: NSObject, WKNavigationDelegate {
         """, ".speaker-name,.speaker-avatar,.caption-seek,.caption-text,#play-audio"
       ),
       (
+        "speaker-locale",
+        """
+          const rows = ['아늑한 잎새','김정수','맑은 블루베리'].map((name,i)=>({
+            ...captions[i],speaker:{id:String(i+1),avatar:0,name,color:i}
+          }));
+          const check = (locale,system_language,target,expected,archive=false)=>{
+            cueReceive({phase:archive?'stopped':'live',models:{hy:true,qwen:true},captions:rows,
+              library:archive?{selected:recorded}:{},
+              language:{locale,system_language,target,supported:true,recognition:'auto',show_original:true}});
+            const names = [...el('caption-list').querySelectorAll('.speaker-name')];
+            const first = names[0];
+            return first.textContent===expected && first.title===expected &&
+              first.getAttribute('aria-label')===(expected==='Cozy Leaf'?'Speaker ':'화자 ')+expected &&
+              first.closest('article').getAttribute('aria-label').includes(first.getAttribute('aria-label')) &&
+              names[1].textContent==='김정수' && names[2].textContent==='맑은 블루베리';
+          };
+          if (!check('system','en','ko','Cozy Leaf') || !check('ko','en','en','아늑한 잎새') ||
+              !check('en','ko','en','Cozy Leaf') || !check('system','ko','en','아늑한 잎새',true) ||
+              !check('en','ko','ko','Cozy Leaf',true)) return 'speaker locale';
+        """, ".speaker-name,.speaker-avatar"
+      ),
+      (
         "lid-live",
         """
           showFlow('idle');

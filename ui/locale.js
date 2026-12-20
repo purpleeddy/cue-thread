@@ -692,6 +692,28 @@ function registerCopy(root) {
 }
 
 let renderedTarget;
+// Match only the generated vocabulary for this avatar (src/speakers.rs).
+// Keep these words out of englishUI so unrelated text is never translated.
+const speakerAdjectives = new Map([
+  ['맑은', 'Clear'], ['시원한', 'Cool'], ['화창한', 'Sunny'], ['고요한', 'Quiet'],
+  ['청명한', 'Bright'], ['잔잔한', 'Calm'], ['선선한', 'Breezy'], ['포근한', 'Soft'],
+  ['은은한', 'Mellow'], ['산뜻한', 'Fresh'], ['평화로운', 'Peaceful'], ['싱그러운', 'Dewy'],
+  ['따스한', 'Warm'], ['살랑이는', 'Gentle'], ['아늑한', 'Cozy'], ['상쾌한', 'Crisp']
+]);
+const speakerSubjects = [
+  ['잎새', 'Leaf'], ['블루베리', 'Blueberry'], ['자수정', 'Amethyst'], ['푸딩', 'Pudding'],
+  ['솜사탕', 'Cotton Candy'], ['눈사람', 'Snowman'], ['산토끼', 'Hare'], ['선인장', 'Cactus'],
+  ['한라봉', 'Tangerine'], ['인절미', 'Rice Cake'], ['완두콩', 'Pea'], ['물방울', 'Droplet']
+];
+function speakerDisplayName({ name, avatar }) {
+  if (document.documentElement.lang !== 'en') return name;
+  const subject = speakerSubjects[avatar];
+  const space = name.indexOf(' ');
+  if (!subject || space < 1 || name.slice(space + 1) !== subject[0]) return name;
+  const adjective = speakerAdjectives.get(name.slice(0, space));
+  return adjective ? adjective + ' ' + subject[1] : name;
+}
+
 function setUILocale(locale) {
   const lang = locale === 'system' ? (/^ko\b/i.test(navigator.language) ? 'ko' : 'en')
     : locale === 'en' ? 'en' : 'ko';

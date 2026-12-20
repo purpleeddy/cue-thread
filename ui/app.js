@@ -134,18 +134,20 @@
       color: Number.isInteger(value.color) && value.color >= 0 && value.color < 8 ? value.color : 0
     };
   }
-  function updateSpeaker(node, speaker) {
+  function updateSpeaker(node, speaker, localeChanged) {
     const previous = node.speakerValue;
-    if (previous === speaker || (previous && speaker && previous.id === speaker.id
-      && previous.name === speaker.name && previous.avatar === speaker.avatar && previous.color === speaker.color)) return false;
+    const sameSpeaker = previous === speaker || (previous && speaker && previous.id === speaker.id
+      && previous.name === speaker.name && previous.avatar === speaker.avatar && previous.color === speaker.color);
+    if (sameSpeaker && (!speaker || !localeChanged)) return false;
     node.speakerValue = speaker;
     node.speaker.hidden = !speaker;
     node.article.dataset.speakerId = speaker ? speaker.id : '';
     if (!speaker) { node.article.style.removeProperty('--voice'); return true; }
     node.article.style.setProperty('--voice', 'var(--speaker-' + speaker.color + ')');
-    setText(node.speaker, speaker.name);
-    node.speaker.title = speaker.name;
-    node.speaker.setAttribute('aria-label', uiText('화자 ') + speaker.name);
+    const name = speakerDisplayName(speaker);
+    setText(node.speaker, name);
+    node.speaker.title = name;
+    node.speaker.setAttribute('aria-label', uiPhrase('화자 {name}', 'Speaker {name}', { name }));
     if (speakerAvatars[speaker.avatar]) node.avatarIcon.setAttribute('href', speakerAvatars[speaker.avatar]);
     return true;
   }
@@ -325,7 +327,8 @@
     };
   }
   function updateCaption(node, caption, continued, reserveTranslation) {
-    const speakerChanged = updateSpeaker(node, caption.speaker);
+    const localeChanged = node.locale !== document.documentElement.lang;
+    const speakerChanged = updateSpeaker(node, caption.speaker, localeChanged);
     // Preserve readable captions during retries, but never revive a withdrawn draft.
     const korean = caption.korean || (caption.clear_translation ? '' : node.korean);
     if (caption.clear_translation) node.koreanRevised = false;
@@ -334,7 +337,6 @@
     reserveTranslation = reserveTranslation && !korean && state.language?.show_original !== false;
     const previous = node.caption;
     const showOriginal = state.language?.show_original !== false;
-    const localeChanged = node.locale !== document.documentElement.lang;
     const contentChanged = node.showOriginal !== showOriginal || node.translation.lang !== state.captionTarget
       || localeChanged || !previous || previous.source !== caption.source || previous.at_ms !== caption.at_ms
       || previous.english !== caption.english || node.korean !== korean || previous.status !== caption.status
@@ -345,7 +347,7 @@
     const retainedTranslation = caption.status === 'untranslated' && Boolean(korean);
     const failed = caption.status === 'untranslated' && !retainedTranslation && !showOriginal;
     const statusLabel = failed ? uiText('번역 실패') : retainedTranslation ? uiText('이전 번역') : statusLabels[caption.status];
-    const label = formatTime(caption.at_ms) + ', ' + (caption.speaker ? uiText('화자 ') + caption.speaker.name + ', ' : '') + inputLabels[caption.source] + ', ' + statusLabel + (revised ? uiText(', 정정됨') : '');
+    const label = formatTime(caption.at_ms) + ', ' + (caption.speaker ? node.speaker.getAttribute('aria-label') + ', ' : '') + inputLabels[caption.source] + ', ' + statusLabel + (revised ? uiText(', 정정됨') : '');
     if (node.article.getAttribute('aria-label') !== label) node.article.setAttribute('aria-label', label);
     if (!contentChanged) return false;
     node.showOriginal = showOriginal;
