@@ -10,6 +10,8 @@
 
 Intel Mac, Windows ARM64, Ubuntu ARM64용 설치 파일은 제공하지 않습니다.
 
+Windows에서 창이 뜨지 않거나 모델을 설치해도 번역이 시작되지 않으면 [Windows 실행 진단](windows-check.md)에서 문제가 발생한 단계를 확인하세요.
+
 ## 설치 방법
 
 ### macOS

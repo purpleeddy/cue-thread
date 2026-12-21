@@ -133,6 +133,26 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 }
 
 #[test]
+#[ignore = "downloads two public test clips, requires an installed speaker model and curl"]
+fn public_handoff_within_one_caption() {
+    let (a, b) = (FIXTURES[0], FIXTURES[3]);
+    let first = clip(a.0, a.1, 3.5);
+    let last = clip(b.0, b.1, 3.5);
+    let mut detector = crate::speakers::Detector::open().unwrap();
+    let left = detector.identify(&first).unwrap().unwrap();
+    let right = detector.identify(&last).unwrap().unwrap();
+    assert_ne!(left.id, right.id);
+
+    // Both captions begin with the same recording. Only the mixed one
+    // ends with a different established voice.
+    let same = [first.as_slice(), first.as_slice()].concat();
+    let mixed = [first.as_slice(), last.as_slice()].concat();
+    assert_eq!(detector.identify(&mixed).unwrap(), None);
+    assert_eq!(detector.identify(&same).unwrap(), Some(left));
+    assert_eq!(detector.identify(&last).unwrap(), Some(right));
+}
+
+#[test]
 #[ignore = "downloads 14 public test clips, requires an installed speaker model and curl"]
 fn official_clips() {
     let seconds =

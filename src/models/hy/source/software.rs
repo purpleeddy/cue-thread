@@ -85,6 +85,17 @@ pub(super) fn clarify(source: &mut String, context: &[&str]) {
 }
 
 pub(super) fn terms(text: &str, turns: &str, out: &mut Vec<(&'static str, &'static str)>) {
+    // A non-deprecation warning is still a warning. Keep its qualifier
+    // together so the model doesn't negate the notification itself.
+    if rx!(i, r"\bdeprecation warnings?\b").is_match(text)
+        && !rx!(i, r"\bself[ -]deprecation\b").is_match(text)
+    {
+        if rx!(i, r"\bnon[ -]deprecation warnings?\b").is_match(text) {
+            out.push(("non-deprecation warning", "사용 중단 예고가 아닌 일반 경고"));
+        } else {
+            out.push(("deprecation warning", "사용 중단 예정 경고"));
+        }
+    }
     if rx!(i, r"\bbranch\b").is_match(text)
         && rx!(i, r"\b(?:Git|rebas(?:e|ed|ing)|commits|before you commit|repository|pull requests?|merge conflict)\b")
             .is_match(turns)
@@ -204,6 +215,16 @@ mod tests {
     fn apply_only_specific_software_senses() {
         for (text, history, pair) in [
             (
+                "Please do not suppress the deprecation warnings.",
+                "",
+                ("deprecation warning", "사용 중단 예정 경고"),
+            ),
+            (
+                "This is a non-deprecation warning.",
+                "",
+                ("non-deprecation warning", "사용 중단 예고가 아닌 일반 경고"),
+            ),
+            (
                 "Which branch should I use?",
                 "We are using Git.",
                 ("branch", "브랜치"),
@@ -227,6 +248,8 @@ mod tests {
             assert!(automatic_terms(text, &[history]).contains(&pair));
         }
         for (text, prior) in [
+            ("The joke came with a self-deprecation warning.", ""),
+            ("A depreciation warning for the vehicle.", ""),
             ("Our main branch is open.", ""),
             ("This branch is near the bank.", "Check the Git repository."),
             ("Open a window for some air.", "Can you see my screen?"),

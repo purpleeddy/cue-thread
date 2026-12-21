@@ -364,6 +364,30 @@ fn event_driven_worker_only_sets_a_timer_for_open_speech() {
 }
 
 #[test]
+fn resumed_speech_beats_the_last_quiet_frame_timeout() {
+    let active = Arc::new(AtomicU64::new(7));
+    let mut worker = AsrWorker::new(MockModel::default());
+    let now = Instant::now();
+    let feed = enable(&mut worker, &active, InputSource::System, 1, 560);
+    let read = |session, source, epoch, start, end| {
+        if (80..560).contains(&start) {
+            vec![0; (end - start) as usize * SAMPLES_PER_MS]
+        } else {
+            source_pcm(session, source, epoch, start, end)
+        }
+    };
+    for _ in 0..7 {
+        assert!(worker.step(&active, now, &read, &|_, _| true));
+    }
+    let later = now + Duration::from_millis(85);
+    assert!(!worker.step(&active, later, &read, &|_, _| true));
+    assert!(feed.advance(640));
+    assert!(worker.step(&active, later, &read, &|_, _| true));
+    assert_eq!(worker.wait_duration(later, true), Some(PAUSE));
+    assert_eq!(feed.processing_lag_ms(), 0);
+}
+
+#[test]
 fn paused_capture_counts_only_quiet_frames_already_consumed() {
     for tail in [0, 17] {
         let active = Arc::new(AtomicU64::new(7));
@@ -382,7 +406,7 @@ fn paused_capture_counts_only_quiet_frames_already_consumed() {
             assert!(step(&mut worker, now));
         }
         let expected = if tail == 0 {
-            Duration::from_millis(80)
+            Duration::from_millis(80) + CAPTURE_POLL
         } else {
             PAUSE
         };

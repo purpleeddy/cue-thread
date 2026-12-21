@@ -1,4 +1,6 @@
 //! Session state is mutated only on the event loop. Workers return tagged results.
+#[cfg(all(feature = "private-cli", target_os = "macos"))]
+mod direct;
 mod drain;
 pub(crate) mod ptt;
 
@@ -147,6 +149,10 @@ pub(super) struct TranslationDispatch {
 }
 
 pub(super) struct Pipeline {
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    direct: Option<direct::Session>,
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    pub(super) direct_wake: Option<Sender<Event>>,
     pub(super) target: crate::recognition::Language,
     pub(super) fixed_korean: bool,
     pub(super) capture: Arc<dyn Capture>,
@@ -190,6 +196,10 @@ impl Pipeline {
         capture: Arc<dyn Capture>,
     ) -> Self {
         Self {
+            #[cfg(all(feature = "private-cli", target_os = "macos"))]
+            direct: None,
+            #[cfg(all(feature = "private-cli", target_os = "macos"))]
+            direct_wake: None,
             capture,
             changed: false,
             phase: Phase::Idle,
@@ -541,6 +551,24 @@ impl Pipeline {
         self.translation_warm_error = None;
         self.capture_issue = None;
         self.phase = Phase::Starting;
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        if self.chooser.live_selected {
+            self.started_at = None;
+            self.speaker_timeline = false;
+            self.status = "Codex Live에 연결하는 중입니다.".into();
+            let source = if self.inputs[0].enabled {
+                InputSource::System
+            } else {
+                InputSource::Microphone
+            };
+            self.direct = Some(direct::Session::new(
+                source,
+                self.target,
+                now,
+                self.direct_wake.clone(),
+            ));
+            return;
+        }
         self.status = "음성 인식 모델을 불러오는 중입니다.".into();
         let _ = self.asr.send(AsrCommand::Warm {
             fixed_korean: self.fixed_korean,
@@ -561,6 +589,17 @@ impl Pipeline {
         }
     }
 
+    pub(crate) fn direct_active(&self) -> bool {
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        {
+            self.direct.is_some()
+        }
+        #[cfg(not(all(feature = "private-cli", target_os = "macos")))]
+        {
+            false
+        }
+    }
+
     pub(super) fn handle_audio(
         &mut self,
         source: InputSource,
@@ -572,6 +611,7 @@ impl Pipeline {
         if self.holding_input(source) {
             return self.hold_audio(epoch, event, now, meter);
         }
+        let direct = self.direct_active();
         let offset_ms = self.elapsed(now) as i64;
         let lane = &mut self.inputs[source.index()];
         let Some(feed) = &lane.feed else {
@@ -585,7 +625,7 @@ impl Pipeline {
                 lane.offset_ms = offset_ms;
                 lane.state = InputPhase::Active;
                 lane.last_pcm = Some(now);
-                if self.drains[source.index()].is_empty() {
+                if !direct && self.drains[source.index()].is_empty() {
                     self.enable_recognition(source);
                 }
                 if self.phase == Phase::Live {
@@ -594,7 +634,7 @@ impl Pipeline {
             }
             AudioEvent::Pcm { end_ms, peak } => {
                 if feed.advance(end_ms) {
-                    if self.pcm_wakeups {
+                    if !direct && self.pcm_wakeups {
                         feed.wake(&self.asr);
                     }
                     // Keep meter updates independent of caption serialization and scrolling.
@@ -624,7 +664,11 @@ impl Pipeline {
                     "microphone_permissions" => "microphone_permissions",
                     _ => "",
                 };
-                self.fail_input(source, action, message, now);
+                if direct {
+                    self.fail(action, message, now);
+                } else {
+                    self.fail_input(source, action, message, now);
+                }
             }
             _ => return false,
         }
@@ -699,6 +743,13 @@ impl Pipeline {
             feed: Some(Arc::new(AudioFeed::default())),
             ..InputLane::new(true)
         };
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        if self.chooser.live_selected {
+            // The direct session is temporarily taken out while polling Ready.
+            self.capture
+                .start_streaming_audio(self.session, source, lane.epoch);
+            return;
+        }
         self.capture.start_audio(self.session, source, lane.epoch);
     }
 
@@ -784,6 +835,11 @@ impl Pipeline {
     }
 
     pub(super) fn pump(&mut self, now: Instant) -> Option<TranslationDispatch> {
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        if self.direct.is_some() {
+            self.pump_direct(now);
+            return None;
+        }
         if self.phase == Phase::Live && !self.sustained_lag {
             if self.input_lag_ms() > ASR_BACKLOG_MS {
                 self.sustained_lag = now
@@ -886,6 +942,11 @@ impl Pipeline {
         #[cfg(feature = "private-cli")]
         self.chooser.external.reset_session();
         self.stop_timed_out = false;
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        if self.direct.is_some() {
+            self.stop_direct(now);
+            return;
+        }
         let waiting_for_asr = self.phase == Phase::Starting;
         if self.holding_input(InputSource::Microphone) {
             self.disarm_ptt();
@@ -1109,6 +1170,8 @@ impl Pipeline {
     }
 
     pub(super) fn end(&mut self, phase: Phase, now: Instant) {
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        self.close_direct();
         self.stop_deadline = None;
         self.close_ptt();
         self.chooser.reset_session();

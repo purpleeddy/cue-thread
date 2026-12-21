@@ -20,7 +20,13 @@ unsafe extern "C" {
     fn ct_session_timestamp(epoch_ms: u64, buffer: *mut u8, capacity: usize) -> isize;
     fn ct_reveal_record(path: *const c_char);
     fn ct_trash_record(path: *const c_char) -> i32;
-    fn ct_audio_start(session: u64, source: u32, epoch: u64, callback: AudioCallback);
+    fn ct_audio_start(
+        session: u64,
+        source: u32,
+        epoch: u64,
+        streaming: bool,
+        callback: AudioCallback,
+    );
     fn ct_audio_standby(session: u64, epoch: u64, callback: AudioCallback);
     fn ct_audio_gate(session: u64, epoch: u64, open: bool) -> i64;
     fn ct_audio_stop(session: u64, source: u32, epoch: u64);
@@ -59,7 +65,13 @@ pub fn show(json: String) {
 
 pub fn start_audio(session: u64, source: InputSource, epoch: u64) {
     // The function pointer is static. The callback copies its payload before returning.
-    unsafe { ct_audio_start(session, source.index() as u32, epoch, audio_event) };
+    unsafe { ct_audio_start(session, source.index() as u32, epoch, false, audio_event) };
+}
+
+#[cfg(feature = "private-cli")]
+pub fn start_streaming_audio(session: u64, source: InputSource, epoch: u64) {
+    // Only the PCM notification cadence changes. The callback and lifetime are identical.
+    unsafe { ct_audio_start(session, source.index() as u32, epoch, true, audio_event) };
 }
 
 pub fn start_standby(session: u64, epoch: u64) {

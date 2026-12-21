@@ -80,7 +80,7 @@ pub(crate) fn supports_effort(efforts: &[String], effort: &str) -> bool {
 mod macos;
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{complete, discover, scan};
+pub(crate) use macos::{complete, discover, live_command, live_python, scan};
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn discover(_: &str, _: &dyn Fn() -> bool) -> Result<Vec<ModelChoice>, String> {

@@ -1638,6 +1638,82 @@ fn withheld_background_is_still_checked_for_echoes() {
 }
 
 #[test]
+fn currency_scaling_combines_groups_without_losing_signs_or_other_numbers() {
+    for invalid in [
+        "The total was 2 billion point five million won.",
+        "The total was 2 million 3 billion won.",
+        "The total was 2 billion -3 million won.",
+        "The total was 2 billion 3 million won the vote.",
+        "The total was 2 billion to 3 million won.",
+    ] {
+        assert_eq!(amount::compound_price(invalid), None, "{invalid}");
+    }
+    assert_eq!(
+        translation_review(
+            "The cost was 2 million 350 thousand yen.",
+            "비용은 235만 엔이었습니다."
+        ),
+        None
+    );
+    assert_eq!(
+        translation_review(
+            "The cost was 2 million 350 thousand dollars.",
+            "비용은 235만 달러였습니다."
+        ),
+        None
+    );
+    assert!(measurements::spoken_price_in_term(
+        "The cost was two million three thousand won.",
+        &[("two million".into(), "이백만".into())]
+    ));
+
+    let source = "Revenue rose to 2 billion 470 million won.";
+    let target = "수익은 24억 7000만 원으로 증가했습니다.";
+    for phrase in [
+        "2 billion 470 million",
+        "two billion 470 million",
+        "2 billion four hundred seventy million",
+        "two billion four hundred and seventy million",
+    ] {
+        let text = format!("Revenue rose to {phrase} won.");
+        assert_eq!(translation_review(&text, target), None, "{text}");
+    }
+    assert_eq!(
+        translation_review(source, "수익은 24억 7000만 달러로 증가했습니다."),
+        Some(Review::UnitMismatch)
+    );
+    for wrong in [
+        "24억 700만 원",
+        "24억 7001만 원",
+        "-24억 7000만 원",
+        "470만 원",
+    ] {
+        assert_eq!(
+            translation_review(source, wrong),
+            Some(Review::NumberMismatch),
+            "{wrong}"
+        );
+    }
+    for (sign, expected) in [("negative ", "-"), ("-", "-"), ("−", "-"), ("+", "+")] {
+        let text = format!("The balance was {sign}2 billion 470 million won.");
+        assert_eq!(
+            translation_review(&text, &format!("{expected}24억 7000만 원")),
+            None
+        );
+        assert_eq!(
+            translation_review(&text, target),
+            Some(Review::NumberMismatch)
+        );
+    }
+    let dated = "In 2024 revenue rose to 2 billion 470 million won.";
+    assert_eq!(translation_review(dated, &format!("2024년 {target}")), None);
+    assert_eq!(
+        translation_review(dated, &format!("2023년 {target}")),
+        Some(Review::NumberMismatch)
+    );
+}
+
+#[test]
 fn currency_scaling_preserves_exact_amounts_and_units() {
     for (source, target, ok) in [
         ("1.6 billion dollars", "16억 달러", true),
@@ -2526,5 +2602,73 @@ fn grouped_currency_ranges_keep_both_endpoints() {
     ] {
         assert_eq!(translation_review(source, valid), None, "{valid}");
         assert!(translation_review(source, invalid).is_some(), "{invalid}");
+    }
+}
+
+#[test]
+fn compound_price_prompt_keeps_the_unit_and_rejects_ambiguous_scales() {
+    assert_eq!(
+        amount::english_in_sentence(
+            "Revenue rose to two billion four hundred and seventy million won."
+        )
+        .as_deref(),
+        Some("Revenue rose to 2,470,000,000 won.")
+    );
+    assert_eq!(
+        amount::english_in_sentence("The total was 2 billion point five million won."),
+        None
+    );
+    assert_eq!(
+        amount::compound_price("The shipment was 2 million 350 thousand pounds."),
+        None
+    );
+}
+
+#[test]
+fn unlabelled_scales_preserve_value_and_sign_across_sentences() {
+    let source =
+        "Selling price 25. Profit aims 50 million. But more important is the international.";
+    let target = "판매 가격 25. 이익 목표 5천만. 하지만 더 중요한 것은 국제적인 것입니다.";
+    assert_eq!(translation_review(source, target), None);
+    for amount in ["5백만", "50만", "50", "-5천만", "5천만 달러"] {
+        assert!(
+            translation_review(source, &target.replace("5천만", amount)).is_some(),
+            "{amount}"
+        );
+    }
+    for (source, target) in [
+        ("Projected 50 million.", "예상 5,000만."),
+        ("Loss of -50 million.", "손실 -50,000,000."),
+        ("Target 1.2 billion.", "목표 12억."),
+    ] {
+        assert_eq!(translation_review(source, target), None, "{source}");
+    }
+    assert!(translation_review("Loss of -50 million.", "손실 5천만.").is_some());
+    assert!(translation_review("Target 50 million dollars.", "목표 5천만 원.").is_some());
+}
+
+#[test]
+fn bare_scales_require_a_matching_value_and_a_complete_korean_ending() {
+    for (source, target) in [
+        ("The target is 5 million.", "목표는 5백만입니다."),
+        ("Only 2. Target 5 million.", "2만. 목표 5백만."),
+        ("Target 50 million.", "목표 50,000,000입니다."),
+        ("Target 50 million.", "목표 5,000만이에요."),
+    ] {
+        assert_eq!(translation_review(source, target), None, "{target}");
+    }
+    for target in [
+        "목표 50,000,000엔.",
+        "목표 50,000,000억입니다.",
+        "목표 50,000,000원.",
+        "목표 5천만엔.",
+        "목표 5천만입니다만.",
+        "목표 5백만입니다.",
+        "목표 -5천만입니다.",
+    ] {
+        assert!(
+            translation_review("Target 50 million.", target).is_some(),
+            "{target}"
+        );
     }
 }

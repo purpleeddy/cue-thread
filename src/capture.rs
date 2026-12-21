@@ -9,6 +9,10 @@ pub(crate) trait Capture: Send + Sync {
         now
     }
     fn start_audio(&self, session: u64, source: InputSource, epoch: u64);
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    fn start_streaming_audio(&self, session: u64, source: InputSource, epoch: u64) {
+        self.start_audio(session, source, epoch)
+    }
     // Standby opens the hardware with the gate closed. Positions count only
     // committed microphone samples, even across multiple holds.
     fn start_standby(&self, _session: u64, _epoch: u64) -> bool {
@@ -89,6 +93,10 @@ impl Capture for Native {
     }
     fn start_audio(&self, session: u64, source: InputSource, epoch: u64) {
         platform::start_audio(session, source, epoch)
+    }
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    fn start_streaming_audio(&self, session: u64, source: InputSource, epoch: u64) {
+        platform::start_streaming_audio(session, source, epoch)
     }
     fn read_audio(
         &self,

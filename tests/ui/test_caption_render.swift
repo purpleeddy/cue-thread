@@ -50,9 +50,14 @@ final class RenderTest: NSObject, WKNavigationDelegate {
         var delays = [Double]()
         for line in text.split(separator: "\n") {
           guard
-            let item = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+            var item = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
             item["event"] as? String == "caption", let id = item["id"] as? String
           else { continue }
+          // Evaluation exports use language-neutral fields. The desktop
+          // snapshot still uses english/korean for original/translation.
+          item["english"] = item["source_text"] ?? item["english"]
+          item["korean"] = item["target_text"] ?? item["korean"]
+          item["at_ms"] = item["start_ms"] ?? item["at_ms"]
           if let index = items.firstIndex(where: { $0["id"] as? String == id }) {
             items[index] = item
           } else {

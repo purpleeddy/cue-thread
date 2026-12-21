@@ -4,7 +4,7 @@ mod latency;
 
 use crate::storage::{private_dir, private_file_options};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs::File,
     hash::{DefaultHasher, Hash, Hasher},
     io::{BufRead, BufReader, BufWriter, Read, Write},
@@ -281,6 +281,10 @@ struct Ring {
     unavailable_reads: u64,
     unavailable_samples: u64,
     max_pacing_late_us: u64,
+    // Replay-only timestamps. Record each block once when ASR first reaches
+    // its end. Speaker reads and repeated requests do not count.
+    pending_blocks: VecDeque<(u64, Instant)>,
+    asr_read_ms: Vec<u64>,
     session: u64,
     epoch: u64,
 }
@@ -302,6 +306,16 @@ impl Ring {
             .max_lag_samples
             .max(self.total.saturating_sub(self.consumed));
         self.max_pacing_late_us = self.max_pacing_late_us.max(late.as_micros() as u64);
+        while self
+            .pending_blocks
+            .front()
+            .is_some_and(|&(end, _)| end <= floor)
+        {
+            self.pending_blocks.pop_front();
+        }
+        if !pcm.is_empty() {
+            self.pending_blocks.push_back((self.total, Instant::now()));
+        }
     }
 
     fn read(&mut self, start_ms: i64, end_ms: i64, consume: bool) -> Vec<i16> {
@@ -320,6 +334,16 @@ impl Ring {
         }
         if consume {
             self.consumed = self.consumed.max(last);
+            let now = Instant::now();
+            while let Some(&(end, arrived)) = self.pending_blocks.front()
+                && end <= last
+            {
+                self.pending_blocks.pop_front();
+                if end > first {
+                    self.asr_read_ms
+                        .push(now.duration_since(arrived).as_millis() as u64);
+                }
+            }
         }
         (first..last)
             .map(|index| self.samples[index as usize % RING_SAMPLES])
@@ -717,7 +741,7 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         "speaker_experiment":crate::experiments::OPTIONS.speaker,
         "translation_experiment":crate::experiments::OPTIONS.translation,
         "preview_experiment":crate::experiments::OPTIONS.previews,
-        "audio_wake_experiment":crate::experiments::OPTIONS.audio_wake,
+        "audio_wake_experiment":if crate::live::pcm_wakeups_enabled() { "event" } else { "poll" },
         "asr_cadence_experiment":crate::experiments::OPTIONS.asr_cadence,
         "measurement":"production_path_paced", "speed":1.0, "sample_rate":RATE,
         "channels":1, "sample_format":"s16le", "frame_samples":FRAME_SAMPLES,
@@ -839,11 +863,12 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         let mut warm_translation_ms = None;
         let completed;
         loop {
-            let event = match inbox.recv_timeout(TICK) {
-                Ok(event) => Some(event),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(error) => return Err(error.to_string()),
-            };
+            let event =
+                match inbox.recv_timeout(crate::frame_wait(app.dirty, last_ui.elapsed(), false)) {
+                    Ok(event) => Some(event),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(error) => return Err(error.to_string()),
+                };
             let now = Instant::now();
             let source_ms = ring.lock().unwrap().total / 16;
             if let Some(event) = event {
@@ -1002,6 +1027,12 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         journal.write(summary.clone(), source_ms)?;
         journal.flush()?;
         // Aggregate only after pacing and event logging have finished.
+        for (track, name) in rings.iter().zip(["audio", "microphone_audio"]) {
+            if summary[name].is_object() {
+                let waits = std::mem::take(&mut track.lock().unwrap().asr_read_ms);
+                summary[name]["asr_read_wait"] = latency::distribution(waits);
+            }
+        }
         summary["recognition"] = json!(recognition);
         summary["caption_latency"] = journal.caption_latency();
         if english_target {

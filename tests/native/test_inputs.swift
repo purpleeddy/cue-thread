@@ -549,6 +549,51 @@ private func testConsentCutoff(source: UInt32) throws {
   precondition(pcm.allSatisfy { $0 == 16383 })
 }
 
+// All callbacks below finish on the input queue before freeze returns.
+private var pcmTicks: [Int] = []
+private var meterTicks: [Int] = []
+
+private func testPcmCadence(source: UInt32, streaming: Bool, blockMs: Int = 10) throws {
+  let session = UInt64(blockMs * 2 + (streaming ? 1 : 0))
+  let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+  pcmTicks = []
+  meterTicks = []
+  let lane = ctRegisterAudio(session, source, 1, standby: false, streaming: streaming) {
+    _, _, _, text in
+    let data = Data(String(cString: text!).utf8)
+    let event = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
+    guard event["type"] as? String == "pcm" else { return }
+    let end = event["end_ms"] as! Int
+    pcmTicks.append(end)
+    if event["peak"] as! Int > 0 { meterTicks.append(end) }
+  }!
+  defer { ctAudioStop(session, source, 1) }
+  try lane.configureInput(format)
+  lane.publishReady()
+  let count = 160 / blockMs + 1
+  for i in 0..<count {
+    let audio = buffer(format, count: blockMs * 16, value: i * blockMs % 80 == 0 ? 0.5 : 0)
+    if source == 0 {
+      lane.receiveSystem(audio.audioBufferList, at: AudioTimeStamp())
+    } else {
+      lane.receiveMicrophone(audio, at: AVAudioTime(hostTime: mach_absolute_time()), format: format)
+    }
+    _ = ctAudioConsentCutoff(session, source, 1, false)
+  }
+  let end = count * blockMs
+  precondition(ctAudioFreeze(session, source, 1) == Int64(end))
+  let liveEnds = blockMs == 16 ? [32, 48, 64, 80, 112, 128, 144, 160]
+    : Array(stride(from: 20, through: 160, by: 20))
+  precondition(pcmTicks == (streaming ? liveEnds : [80, 160]))
+  precondition(meterTicks == [80, 160])
+  let size = end * 16
+  var samples = [Int16](repeating: 0, count: size)
+  precondition(ctAudioPcm(session, source, 1, 0, Int64(end), &samples, size) == size)
+  for (i, sample) in samples.enumerated() {
+    precondition(sample == (i / 16 % 80 < blockMs ? 16383 : 0))
+  }
+}
+
 @main
 enum TestInputs {
   static func main() throws {
@@ -565,6 +610,12 @@ enum TestInputs {
     try testWrapAndStop()
     try testConsentCutoff(source: 0)
     try testConsentCutoff(source: 1)
+    for source: UInt32 in [0, 1] {
+      try testPcmCadence(source: source, streaming: false)
+      try testPcmCadence(source: source, streaming: true)
+      try testPcmCadence(source: source, streaming: false, blockMs: 16)
+      try testPcmCadence(source: source, streaming: true, blockMs: 16)
+    }
     print("macOS input bridge, shortcuts, synthetic audio and consent cutoffs passed")
   }
 }

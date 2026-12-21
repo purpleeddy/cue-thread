@@ -235,6 +235,55 @@ fn resolve(
     Ok(result)
 }
 
+pub(crate) fn live_python() -> Option<PathBuf> {
+    let python = home_dir()
+        .ok()?
+        .join("Library/Application Support/CueThread/Live/bin/python");
+    python.is_file().then_some(python)
+}
+
+pub(crate) fn live_command(
+    target: crate::recognition::Language,
+    root: &Path,
+) -> Result<Command, &'static str> {
+    let home = home_dir()?;
+    let deadline = Instant::now() + CHECK_TIMEOUT;
+    let Resolution::Verified(binary) =
+        resolve(Provider::Codex, &bin_dirs(&home), &|provider, path| {
+            verify(provider, path, deadline, &|| false)
+        })?
+    else {
+        return Err(FAILED);
+    };
+    let isolated = root.join(".codex");
+    fs::create_dir(&isolated).map_err(|_| FAILED)?;
+    symlink(home.join(".codex/auth.json"), isolated.join("auth.json")).map_err(|_| FAILED)?;
+    let mut cmd = Command::new(live_python().ok_or(FAILED)?);
+    cmd.env_clear()
+        .current_dir(root)
+        .env("HOME", root)
+        .env("TMPDIR", root)
+        .env("CODEX_HOME", isolated)
+        .env("PATH", "/usr/bin:/bin")
+        .env("LANG", "en_US.UTF-8")
+        .args([
+            "-I",
+            "-B",
+            "-u",
+            "-c",
+            include_str!("../../support/codex_live.py"),
+        ])
+        .arg(binary.checked_path()?)
+        .arg(match target {
+            crate::recognition::Language::Ko => "ko",
+            crate::recognition::Language::En => "en",
+        })
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    Ok(cmd)
+}
+
 fn scan_in(
     dirs: &[PathBuf],
     signed: impl Fn(Provider, &Path, Instant) -> Result<bool, &'static str> + Sync,

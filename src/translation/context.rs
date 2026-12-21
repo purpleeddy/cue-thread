@@ -149,6 +149,24 @@ pub(crate) fn reusable_reply(text: &str) -> bool {
     text.len() <= 32 && (discourse_filler(text) || is_standalone_acknowledgment(text))
 }
 
+// Self-contained, polite responses. Bare 네/예 can begin a count or a name,
+// so only the model reply cache accepts them, never the early release path.
+pub(crate) fn korean_reply(text: &str) -> bool {
+    matches!(
+        text.strip_suffix(['.', '!']),
+        Some(
+            "감사합니다"
+                | "고맙습니다"
+                | "안녕하세요"
+                | "알겠습니다"
+                | "네, 알겠습니다"
+                | "네, 감사합니다"
+                | "좋습니다"
+                | "반갑습니다"
+        )
+    )
+}
+
 // Called only after the sentence assembler has closed the turn. A single
 // terminal mark distinguishes a reply from a trailing hesitation or question.
 pub(crate) fn complete_short_reply(text: &str) -> bool {

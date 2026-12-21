@@ -8,6 +8,9 @@ use std::path::PathBuf;
 #[cfg(feature = "private-cli")]
 pub(crate) mod external;
 
+#[cfg(all(feature = "private-cli", target_os = "macos"))]
+pub(crate) const CODEX_LIVE: &str = "codex-live";
+
 #[derive(Clone, Serialize)]
 struct Choice {
     id: String,
@@ -63,6 +66,8 @@ pub(crate) struct LocalProfile {
 
 #[derive(Default)]
 pub(crate) struct Chooser {
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    pub(crate) live_selected: bool,
     directory: Option<PathBuf>,
     prefs: Preferences,
     local: Vec<Choice>,
@@ -248,6 +253,10 @@ impl Chooser {
 
     pub(crate) fn reset_session(&mut self) {
         self.changes.clear();
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        {
+            self.live_selected = false;
+        }
         #[cfg(feature = "private-cli")]
         self.external.reset_session();
     }
@@ -321,12 +330,24 @@ impl Chooser {
                 return false;
             }
         }
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        {
+            self.live_selected = false;
+        }
         self.notice.clear();
         self.prefs.recent.retain(|id| *id != request.id);
         self.prefs.recent.insert(0, request.id);
         self.prefs.recent.truncate(5);
         self.save();
         true
+    }
+
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    pub(crate) fn select_live(&mut self, request: &Selection) {
+        if !self.default_id.is_empty() && self.external.approve_live(request) {
+            self.live_selected = true;
+            self.notice.clear();
+        }
     }
 
     pub(crate) fn view(&self) -> Value {
@@ -344,6 +365,17 @@ impl Chooser {
         #[cfg(feature = "private-cli")]
         if !self.default_id.is_empty() {
             self.external.annotate(&mut view);
+            #[cfg(target_os = "macos")]
+            if self.live_selected || self.external.live_available() {
+                view["items"].as_array_mut().unwrap().push(json!({
+                    "id":CODEX_LIVE, "name":"Codex Live", "provider":"codex",
+                    "kind":"speech", "efforts":[]
+                }));
+                if self.live_selected {
+                    view["selected"] = CODEX_LIVE.into();
+                    view["automatic"] = true.into();
+                }
+            }
         }
         view
     }

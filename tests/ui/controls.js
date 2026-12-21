@@ -73,11 +73,11 @@
     label: mac ? '오른쪽 Option' : 'F8', scope: 'window',
     reason: mac ? '입력 모니터링에서 CueThread를 허용하세요.' : '전역 단축키를 등록할 수 없습니다.' };
   function show({ microphone = ptt, systemSignal = 'speech', priv = false, selected = choices[2],
-    phase = 'live', extra = {}, models = model, reviewedBy = '', library, pending = false } = {}) {
+    phase = 'live', extra = {}, models = model, reviewedBy = '', library, pending = false, locale } = {}) {
     const base = models.profiles.find(p => p.id === models.active);
     const local = selected.provider === 'local' ? selected.id : 'local:' + base.hy;
     const localProfile = models.profiles.find(p => p.qwen === base.qwen && 'local:' + p.hy === local);
-    window.cueReceive({ phase, elapsed_ms: phase === 'idle' ? 0 : 5000, models, language: { bilingual: true }, library,
+    window.cueReceive({ phase, elapsed_ms: phase === 'idle' ? 0 : 5000, models, language: { bilingual: true, locale }, library,
       inputs: { system: {enabled:true, state:'active', signal:systemSignal},
         microphone: {enabled:true, state:microphoneState(microphone), signal:microphone.signal || 'quiet'} },
       ptt: microphone,
@@ -1038,7 +1038,7 @@
     if (off.length!==1 || off[0].id!==choices[2].id || off[0].type!=='select_translation') return 'local switch ignored';
     showScan({...connected,selected:agy.id,automatic:false});
     const manual = document.querySelector('.review-translation');
-    if (!manual) return 'manual review missing';
+    if (!manual || !manual.textContent.includes('Antigravity로 다시 번역')) return 'manual review missing';
     showScan(active);
     manual.click();
     await flush();
@@ -1113,6 +1113,119 @@
     click('manage-connections');
     if (button(codex[0].id) || !button(claude[0].id)) return 'stale disconnected catalog';
     close();
+    return 'ok';
+  }
+
+  async function checkSpeech(flush, messages, key) {
+    const live = { id:'codex-live', provider:'codex', kind:'speech', name:'Codex Live', efforts:[] };
+    const local = choices[2].id;
+    for (const target of ['ko', 'en']) {
+      const snapshot = (selected = local, phase = 'idle', system = true, microphone = false, mode = 'always', version = 10, home = false, captions = []) =>
+        window.cueReceive({phase, models:model, captions, library:{show:home},
+          language:{target, recognition:'auto', locale:target, show_original:target==='ko'},
+          ptt:{...ptt, mode},
+          inputs:{system:{enabled:system},microphone:{enabled:microphone}},
+          translations:{items:[...choices,...remote,live],providers:['codex','claude'],local,selected,
+            automatic:selected===live.id,approved:['codex'],consent_version:version}});
+      close();
+      snapshot(local,'idle',true,false,'always',10,true);
+      await flush();
+      messages();
+      click('models-button');
+      click('labs-tab');
+      if (!document.querySelector('.speech-service')?.offsetWidth || !el('translation-providers').hidden
+          || !el('translation-items').hidden) return 'speech list mixed with text connections';
+      if (target==='ko') {
+        click('labs-text');
+        if (!el('speech-services').hidden || document.querySelector('.translation-choice[data-id="codex-live"]'))
+          return 'speech mixed with text models';
+        click('labs-audio');
+      } else if (!el('labs-inputs').hidden) return 'English target text choices';
+      document.querySelector('.speech-service').click();
+      if (el('speech-options').hidden || !el('external-options').hidden
+          || !el('speech-scope').textContent.includes(live.name)) return 'missing speech consent';
+      await flush();
+      const ko = target === 'ko';
+      const sourceIs = (label = ko ? '음성 입력' : 'Audio input', alternative = '') =>
+        el('speech-alternative').hidden === !alternative && el('speech-alternative').textContent === alternative &&
+        el('speech-input-label').textContent === label && el('speech-input').querySelectorAll('svg').length === 1;
+      const note = el('speech-input-note');
+      if (!sourceIs(ko ? '시스템 소리만' : 'System audio only', ko ? '(또는 마이크 소리만)' : '(or microphone only)')
+          || el('speech-output').textContent !== (ko ? '한국어 + 원문' : 'English')
+          || el('speech-details').open || !note.hidden
+          || !el('speech-scope').innerText.includes(ko ? '등록한 용어' : 'Your glossary'))
+        return 'speech route or privacy labels';
+      el('speech-account').click();
+      if (!el('speech-details').open || !el('speech-login').innerText.includes('Codex CLI'))
+        return 'speech setup details unavailable';
+      snapshot(local,'idle',false,true);
+      if (!sourceIs(ko ? '마이크만' : 'Microphone only', ko ? '(또는 시스템 소리만)' : '(or system audio only)') || !note.hidden) return 'speech microphone route missing';
+      snapshot(local,'idle',true,true);
+      if (!sourceIs() || note.hidden || !note.textContent.includes(ko ? '꺼' : 'Turn off'))
+        return 'missing dual-input notice';
+      snapshot(local,'idle',false,false);
+      if (!sourceIs() || note.hidden || !note.textContent.includes(ko ? '켜' : 'Turn on'))
+        return 'missing no-input notice';
+      snapshot(local,'idle',false,true,'hold');
+      if (!sourceIs() || note.hidden || !note.textContent.includes(ko ? '계속 켬' : 'Always on'))
+        return 'missing hold microphone notice';
+      await flush();
+      if (messages().length) return 'shared text approval applied to audio';
+      snapshot(local,'idle',true,false,'always',11);
+      click('confirm-speech');
+      await flush();
+      if (messages().length || el('translation-menu').open) return 'stale speech grant';
+      snapshot();
+      click('models-button');
+      click('labs-tab');
+      document.querySelector('.speech-service').click();
+      if (el('speech-details').open) return 'speech setup remained expanded';
+      click('confirm-speech');
+      await flush();
+      const approvals = messages();
+      if (approvals.length!==1 || approvals[0].id!==live.id || !approvals[0].confirmed
+          || !approvals[0].automatic || approvals[0].consent_version!==10) return 'speech approval missing';
+      for (const inputs of [[true,true],[false,false],[false,true,'hold']]) {
+        snapshot(live.id,'idle',...inputs);
+        if (!el('record-button').disabled) return 'invalid speech input';
+      }
+      snapshot(live.id);
+      if (!el('settings-intro').textContent.includes(target==='ko' ? '세션의 음성' : 'session of audio'))
+        return 'speech sharing absent from privacy copy';
+      if (el('record-button').disabled || el('strip-name').innerText!==live.name) return 'speech selection not shown';
+      click('return-local');
+      await flush();
+      if (messages()[0]?.id!==local) return 'cannot reset speech';
+      const draft = { id:'31', source:'system', status:'partial', english:'Codex', korean:'Codex' };
+      const unchanged = target === 'en' ? 'Please start now.' : '지금 시작하세요.';
+      snapshot(live.id,'live',true,false,'always',10,false,[{...draft,id:'30',english:unchanged,korean:unchanged}]);
+      const mainLine = document.querySelector('.caption-text');
+      if (!mainLine || mainLine.hidden || mainLine.textContent!==unchanged || mainLine.getAttribute('aria-hidden')==='true'
+          || !document.querySelector('.original-text')?.hidden) return 'target-language speech lost or duplicated';
+      snapshot(live.id,'live',true,false,'always',10,false,[draft]);
+      const original = document.querySelector('.original-text');
+      if (!original || original.hidden !== (target==='en')) return 'source vanished while streams matched';
+      snapshot(live.id,'live',true,false,'always',10,false,[{...draft,english:'Codex Live',korean:'Codex 실시간'}]);
+      if (original!==document.querySelector('.original-text') || original.textContent!=='Codex Live'
+          || document.querySelector('.caption-change')) return 'live append marked as correction';
+      const liveText = (korean, at_ms=0) => snapshot(live.id,'live',true,false,'always',10,false,[{...draft,korean,at_ms}]);
+      liveText('Codex');
+      if (document.querySelector('.caption-change') || document.querySelector('.caption time').title) return 'live split marked as correction';
+      liveText('시작은 15분', 3000);
+      if (document.querySelector('.caption-change')) return 'live reflow marked as correction';
+      liveText('시작은 16분', 3000);
+      liveText('시작은 16분 후', 3000);
+      if (!document.querySelector('.caption-change') || !document.querySelector('.caption-text').textContent.endsWith(' 후')) return 'live correction lost on append';
+      if (!el('models-button').disabled || !el('microphone-input').disabled || !el('system-input').disabled
+          || !el('microphone-options').disabled) return 'speech session controls unlocked';
+      key('keydown','Digit2',mac ? {metaKey:true} : {ctrlKey:true});
+      if (!el('return-local').hidden) return 'duplicate stop control';
+      click('record-button');
+      await flush();
+      const actions = messages();
+      if (actions.length!==1 || actions[0].type!=='stop') return 'speech stop or shortcut';
+    }
+    show();
     return 'ok';
   }
 
@@ -1515,6 +1628,7 @@
     await flush();
     if (messages().length) return 'stale confirmation dispatched';
     show({priv:true,selected:remote[1]});
+    if (document.querySelector('.review-translation').textContent.trim()!=='Codex로 다시 번역') return 'Codex action label';
     document.querySelector('.review-translation').click();
     click('return-local');
     await flush();
@@ -1528,8 +1642,12 @@
     if (!done.disabled || !done.textContent.includes('완료') || messages().length) return 'resubmitted completed review';
     show({priv:true,selected:remote[0],reviewedBy:remote[1].id});
     if (document.querySelector('.review-translation').disabled) return 'cannot review with a different model';
+    if (document.querySelector('.review-translation').textContent.trim()!=='Claude로 다시 번역') return 'Claude action label';
+    show({priv:true,selected:remote[1],locale:'en'});
+    if (document.querySelector('.review-translation').textContent.trim()!=='Retranslate with Codex') return 'English action label';
+    show({priv:true,selected:remote[1],locale:'ko'});
     for (const check of [checkInitialFocus, checkModelIdentity, checkComponents, checkCatalog, checkDiscovery,
-      checkManagedConnection, checkAntigravity, checkLabsPermissions, checkEfforts]) {
+      checkManagedConnection, checkAntigravity, checkLabsPermissions, checkEfforts, checkSpeech]) {
       const result = await check(flush, messages, key);
       if (result !== 'ok') return result;
     }

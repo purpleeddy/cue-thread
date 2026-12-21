@@ -108,7 +108,7 @@ struct Coverage {
     first_matching_korean_before_start: usize,
 }
 
-fn distribution(mut samples: Vec<u64>) -> Value {
+pub(super) fn distribution(mut samples: Vec<u64>) -> Value {
     samples.sort_unstable();
     let count = samples.len();
     let rank = |p: usize| (count > 0).then(|| samples[(count * p).div_ceil(100) - 1]);

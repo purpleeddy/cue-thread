@@ -1,5 +1,7 @@
 use super::context::{ContextTurn, may_depend_on_previous_turn};
-use super::measurements::{Quantity, Unit, korean_duration, measurements};
+use super::measurements::{
+    BareScales, Quantity, Unit, korean_duration, measurements, review_measurements,
+};
 use crate::sentences;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -288,15 +290,21 @@ pub(super) fn review_with_glossary(
         .to_ascii_lowercase()
         .replace('’', "'");
     let mut target = korean.to_lowercase();
-    let spoken_time = !glossary_time && !crate::models::quoted(english);
+    let quoted = crate::models::quoted(english);
+    let spoken_time = !glossary_time && !quoted;
     if spoken_time && !super::time::match_clocks(&mut source, &mut target) {
         return Some(Review::NumberMismatch);
     }
     if let Err(issue) = check_calendar_date(&mut source, &mut target, spoken_time) {
         return Some(issue);
     }
-    let translated = measurements(&target);
-    let mut original = measurements(&source);
+    if !glossary_price
+        && !quoted
+        && let Some(price) = super::amount::compound_price(&source)
+    {
+        source = price;
+    }
+    let mut original = review_measurements(&source, BareScales::English);
     // A spoken positive balance can also be rendered as an unsigned amount.
     // Preserve explicit plus signs on either side, including those in codes.
     if source.contains("positive") && !source.contains('+') && !target.contains('+') {
@@ -306,6 +314,11 @@ pub(super) fn review_with_glossary(
             }
         }
     }
+    let translated = if original.iter().any(|(_, u)| *u == Some(Unit::BareScale)) {
+        review_measurements(&target, BareScales::Korean(&original))
+    } else {
+        measurements(&target)
+    };
     for (number, unit) in &original {
         if translated.iter().any(|(value, other)| {
             value == number

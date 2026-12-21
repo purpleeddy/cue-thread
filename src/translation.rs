@@ -20,8 +20,8 @@ pub(crate) mod time;
 mod validation;
 
 pub(crate) use context::{
-    CONTEXT_CANDIDATES, ContextTurn, MAX_CONTEXT_GAP_MS, complete_short_reply, reusable_reply,
-    topic_change,
+    CONTEXT_CANDIDATES, ContextTurn, MAX_CONTEXT_GAP_MS, complete_short_reply, korean_reply,
+    reusable_reply, topic_change,
 };
 #[cfg(test)]
 pub(crate) use context::{Experiment, translation_context};

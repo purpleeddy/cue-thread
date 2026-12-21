@@ -60,6 +60,19 @@ use translation::{SAMPLE, korean, translate};
 
 const TICK: Duration = Duration::from_millis(40);
 
+// A pending caption has a display deadline measured from the last frame.
+// Starting a fresh timeout after every input event can add a second tick.
+fn frame_wait(pending: bool, since_frame: Duration, direct: bool) -> Duration {
+    // A translation can arrive just after its source. Only shorten the draw
+    // deadline for a dirty Live frame. Idle Live waits retain the audio cadence.
+    match (direct, pending) {
+        (true, true) => Duration::from_millis(16).saturating_sub(since_frame),
+        (true, false) => Duration::from_millis(20),
+        (false, true) => TICK.saturating_sub(since_frame),
+        (false, false) => TICK,
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Request {
@@ -234,6 +247,8 @@ impl Request {
 }
 
 enum Event {
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    LiveWake,
     Ui(Request),
     Audio {
         session: u64,
@@ -579,6 +594,10 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
         probe,
         false,
     );
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    {
+        app.pipeline.direct_wake = Some(events.clone());
+    }
     app.pipeline.ptt.load(storage::data_dir());
     app.pipeline.chooser.load(storage::data_dir());
     #[cfg(feature = "private-cli")]
@@ -617,7 +636,11 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
     let mut last_ui = Instant::now() - TICK;
     loop {
         let wait = if app.dirty || app.library.playing() || app.pipeline.phase.session_active() {
-            TICK
+            frame_wait(
+                app.window_ready && app.dirty,
+                last_ui.elapsed(),
+                app.pipeline.direct_active(),
+            )
         } else {
             Duration::from_secs(5)
         };
@@ -644,7 +667,16 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
                 app.model_probe.worker_models(),
             );
         }
-        if app.window_ready && app.dirty && (mic_edge || now.duration_since(last_ui) >= TICK) {
+        if app.window_ready
+            && app.dirty
+            && (mic_edge
+                || frame_wait(
+                    true,
+                    now.duration_since(last_ui),
+                    app.pipeline.direct_active(),
+                )
+                .is_zero())
+        {
             app.show(now);
             last_ui = now;
         }
@@ -860,6 +892,24 @@ impl App {
         if self.media_event(&event) {
             return;
         }
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        if self.pipeline.direct_active()
+            && matches!(
+                &event,
+                Event::Ui(
+                    Request::SelectTranslation(_)
+                        | Request::ToggleSystem
+                        | Request::ToggleMicrophone
+                        | Request::SetMicrophoneMode { .. }
+                        | Request::PttHeld { .. }
+                        | Request::ReviewTranslation { .. }
+                        | Request::RetrySystem
+                        | Request::RetryMicrophone
+                )
+            )
+        {
+            return;
+        }
         if let Event::Ui(request) = &event
             && let Some((action, id, removal_token)) = request.model_action()
         {
@@ -994,11 +1044,31 @@ impl App {
             }
             Event::Ui(Request::PinTranslation { id }) => self.pipeline.chooser.pin(id),
             Event::Ui(Request::SelectTranslation(selection)) => {
+                #[cfg(all(feature = "private-cli", target_os = "macos"))]
+                if selection.id == chooser::CODEX_LIVE {
+                    if !self.pipeline.phase.session_active()
+                        && !self.library.busy
+                        && !self.can_save()
+                        && self.library.selected.is_none()
+                        && !self.model_view.installing
+                        && self.model_view.hy
+                        && self.model_view.qwen
+                    {
+                        self.pipeline.chooser.select_live(&selection);
+                        self.dirty = true;
+                    }
+                    return;
+                }
                 // Revocation must work even while a scan or install makes
                 // the local picker temporarily unavailable.
                 #[cfg(feature = "private-cli")]
                 if selection.id.starts_with("local:") {
                     self.pipeline.chooser.external.return_local();
+                    #[cfg(target_os = "macos")]
+                    if self.pipeline.chooser.live_selected {
+                        self.pipeline.chooser.reset_session();
+                        self.dirty = true;
+                    }
                 } else if self
                     .language
                     .as_ref()
@@ -1228,6 +1298,21 @@ impl App {
     fn start(&mut self, now: Instant) {
         if self.model_view.installing {
             self.pipeline.status = "모델 작업을 마친 뒤 번역을 시작하세요.".into();
+            return;
+        }
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        if self.pipeline.chooser.live_selected
+            && (self
+                .pipeline
+                .inputs
+                .iter()
+                .filter(|lane| lane.enabled)
+                .count()
+                != 1
+                || self.pipeline.microphone_mode() == pipeline::ptt::Mode::Hold)
+        {
+            self.pipeline.status =
+                "Codex Live에서는 시스템 소리 또는 항상 켜진 마이크 중 하나만 선택하세요.".into();
             return;
         }
         if !self.pipeline.inputs.iter().any(|lane| lane.enabled) {

@@ -240,17 +240,29 @@ fn incomplete_auto_header(raw: &[usize], language: Option<&str>) -> bool {
         })
 }
 
-/// Stop a degenerate loop without charging the entire decoding budget for
-/// it. Preserve a single copy of a short repeating pattern at the end.
-pub(super) fn stop_repetition(generated: &mut Vec<usize>, start: usize) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Repetition {
+    Stop,
+    RetryWithoutText,
+}
+
+/// Only count tokens from the current update. A wrong frozen transcript
+/// can force a whole phrase to loop until the decoder exhausts its budget.
+pub(super) fn stop_repetition(generated: &mut Vec<usize>, start: usize) -> Option<Repetition> {
     let n = generated.len() - start;
     if n < 20 {
-        return false;
+        return None;
     }
-    for size in 1..=10 {
-        // Two copies of a spoken phrase are common. For a 7–10 token
-        // phrase, wait for a third full copy while keeping short-loop limits.
-        let count = (20 / size).max(3);
+    for size in 1..=32.min(n / 3) {
+        // Two copies of a spoken phrase are common. Require a third
+        // full copy while keeping the existing short-loop limits.
+        let count = if size > 10 && start == 0 {
+            // A fresh decode can cover the entire recording, including
+            // a deliberately repeated phrase and a different ending.
+            4
+        } else {
+            (20 / size).max(3)
+        };
         if n < count * size {
             continue;
         }
@@ -260,11 +272,14 @@ pub(super) fn stop_repetition(generated: &mut Vec<usize>, start: usize) -> bool 
             .take(count)
             .all(|s| s == last)
         {
+            if size > 10 && start > 0 {
+                return Some(Repetition::RetryWithoutText);
+            }
             generated.truncate(generated.len() - size * (count - 1));
-            return true;
+            return Some(Repetition::Stop);
         }
     }
-    false
+    None
 }
 
 #[cfg(test)]
@@ -310,22 +325,22 @@ mod tests {
     fn loops_are_bounded_and_do_not_consume_a_previous_turn() {
         let mut ids = vec![1, 2, 3, 4];
         ids.extend([9, 8].repeat(10));
-        assert!(stop_repetition(&mut ids, 4));
+        assert_eq!(stop_repetition(&mut ids, 4), Some(Repetition::Stop));
         assert_eq!(ids, [1, 2, 3, 4, 9, 8]);
-        assert!(!stop_repetition(&mut (0..25).collect(), 0));
+        assert!(stop_repetition(&mut (0..25).collect(), 0).is_none());
     }
 
     #[test]
     fn two_spoken_phrases_can_repeat_before_a_different_ending() {
-        for size in 7..=10 {
+        for size in 7..=32 {
             let phrase: Vec<_> = (1..=size).collect();
             let mut ids: Vec<_> = (50..56).collect();
             ids.extend(phrase.repeat(2));
             let spoken = ids.clone();
-            assert!(!stop_repetition(&mut ids, 0));
+            assert!(stop_repetition(&mut ids, 0).is_none());
             assert_eq!(ids, spoken);
             ids.push(100);
-            assert!(!stop_repetition(&mut ids, 0));
+            assert!(stop_repetition(&mut ids, 0).is_none());
         }
     }
 
@@ -337,7 +352,7 @@ mod tests {
             for i in 1..=limit {
                 ids.push(i % size);
                 assert_eq!(
-                    stop_repetition(&mut ids, 2),
+                    stop_repetition(&mut ids, 2).is_some(),
                     i == limit,
                     "size {size}, token {i}"
                 );
@@ -346,6 +361,29 @@ mod tests {
             if size >= 7 {
                 assert_eq!(ids.len(), 2 + size);
             }
+        }
+    }
+    #[test]
+    fn long_loops_only_request_a_retry_with_frozen_text() {
+        for size in 11..=32 {
+            let phrase: Vec<_> = (1..=size).collect();
+            let mut ids = phrase.repeat(3);
+            // One copy belongs to the previous update.
+            assert!(stop_repetition(&mut ids, size).is_none());
+            ids.extend(&phrase);
+            assert_eq!(
+                stop_repetition(&mut ids, size),
+                Some(Repetition::RetryWithoutText)
+            );
+            // The same loop without a frozen prefix cannot retry again.
+            let mut fresh = phrase.repeat(3);
+            assert!(stop_repetition(&mut fresh, 0).is_none());
+            fresh.push(100);
+            assert!(stop_repetition(&mut fresh, 0).is_none());
+            fresh.pop();
+            fresh.extend(&phrase);
+            assert_eq!(stop_repetition(&mut fresh, 0), Some(Repetition::Stop));
+            assert_eq!(fresh, phrase);
         }
     }
     #[test]

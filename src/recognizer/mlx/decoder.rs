@@ -2,7 +2,7 @@
 //! standard non-interleaved RoPE gives the same rotation on all three.
 use super::{
     tensor::{Array, Gpu},
-    tokenizer::stop_repetition,
+    tokenizer::{Repetition, stop_repetition},
     weights::{Quantized, Weights},
 };
 use crate::recognizer::{DECODE_ERROR, Result};
@@ -171,7 +171,7 @@ fn verify<T>(
             return Ok(Some((id, token)));
         }
         ids.push(id);
-        if stop_repetition(ids, start) {
+        if stop_repetition(ids, start).is_some() {
             return Ok(None);
         }
     }
@@ -230,6 +230,7 @@ impl Decoder {
         if input.limit == 0 {
             return Err(DECODE_ERROR);
         }
+        let cached_audio = prefix.is_some();
         let draft = bounded_draft(input.draft, input.limit);
         let mut context = input.tail.to_vec();
         context.extend(ids.iter().chain(draft).map(|&id| id as i32));
@@ -303,8 +304,27 @@ impl Decoder {
                 return Ok(());
             }
             ids.push(id);
-            if stop_repetition(ids, start) {
-                return Ok(());
+            match stop_repetition(ids, start) {
+                Some(Repetition::Stop) => return Ok(()),
+                Some(Repetition::RetryWithoutText) => {
+                    // Reuse the same encoded audio. If this call just
+                    // captured a window, the input still contains it.
+                    if !cached_audio {
+                        *prefix = None;
+                    }
+                    drop(cache);
+                    ids.clear();
+                    // Empty text makes this a single bounded retry.
+                    return self.generate(
+                        Input {
+                            draft: &[],
+                            ..input
+                        },
+                        prefix,
+                        ids,
+                    );
+                }
+                None => {}
             }
             token = next.ok_or(DECODE_ERROR)?;
         }

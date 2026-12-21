@@ -1,0 +1,502 @@
+[
+  {
+    "suite": "public",
+    "id": "01",
+    "video": "FYbMDOCZA_c",
+    "start_ms": 1111000,
+    "duration_ms": 48000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "e3e411940015ce7955321ceae4f8b9040532fbcd3ad2de53bff6922d595a6916",
+    "checks": [
+      [
+        "twenty[ -]four hundred|\\b2,?400\\b",
+        "(?<![0-9])2,?400(?![0-9])"
+      ],
+      [
+        "less than a week",
+        "(?:일주일|한 주|1주).{0,10}(?:안|않|미만|못)"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "02",
+    "video": "Im2gNR2Mjxk",
+    "start_ms": 355000,
+    "duration_ms": 48000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "de911f2bce88c0099457ad829ebcd7a651deae499823e2285dd1a5ac23ad3ab7",
+    "checks": [
+      [
+        "22nd|twenty[ -]second",
+        "(?<![0-9])22일"
+      ],
+      [
+        "(?:don't|do not).{0,25}estimat",
+        "(?:추정|견적|예측|추산).{0,15}(?:않|안 |없)"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "03",
+    "video": "qIQENmPIs_U",
+    "start_ms": 775000,
+    "duration_ms": 48000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "71824c244856d8c751723cc13169f869195e6dc99f88d0258a1f77bf1f7a29f7",
+    "checks": [
+      [
+        "only (?:one|1) no vote",
+        "반대.{0,10}(?:한|1) *표"
+      ],
+      [
+        "motion carrie",
+        "(?:동의안|안건|동의).{0,12}(?:가결|통과|채택)"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "04",
+    "video": "UWmUTkAdIg4",
+    "start_ms": 103000,
+    "duration_ms": 48000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "46a5632f8fc6ba686794eb3f545fc584f55465b4c38a2588d80f16740523ef86",
+    "checks": [
+      [
+        "document",
+        "문서"
+      ],
+      [
+        "introduce yourself",
+        "소개"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "05",
+    "video": "wpXPr2YqNzo",
+    "start_ms": 163000,
+    "duration_ms": 48000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "5a013011c585a5ad61f826c890a0845fb6fd118abd3688f50eff1ec3dbeda107",
+    "checks": [
+      [
+        "grade (?:twelve|12)\\b",
+        "(?<![0-9])12학년"
+      ],
+      [
+        "tech support",
+        "기술 지원|기술지원"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "06",
+    "video": "b3rb69F18g8",
+    "start_ms": 727000,
+    "duration_ms": 48000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "84ea7e449680bf3252db28e24dd26dfdc8e3447c3821a29796f6973882269a05",
+    "checks": [
+      [
+        "no report",
+        "보고.{0,12}(?:없|않)"
+      ],
+      [
+        "September",
+        "(?<![0-9])9월"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "07",
+    "video": "b7IBrjasLCM",
+    "start_ms": 787000,
+    "duration_ms": 48000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "183d28e1d8c4b3042ff0b68215e6361c81aedc1b44b48707db949441fc4a8146",
+    "checks": [
+      [
+        "January (?:thirty[ -]first|thirty[ -]one|31)",
+        "(?<![0-9])1월 *31일"
+      ],
+      [
+        "handbook",
+        "핸드북|지침서|안내서|매뉴얼"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "08",
+    "video": "LlBoV5QuboQ",
+    "start_ms": 55000,
+    "duration_ms": 48000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "f82f148d287a2b571a74b2649a661e4d5db2d3fb34e43ad893491c8a9f732875",
+    "checks": [
+      [
+        "German",
+        "독일어"
+      ],
+      [
+        "Vietnamese",
+        "베트남어"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "09",
+    "video": "7RrgzVkUq_g",
+    "start_ms": 151000,
+    "duration_ms": 48000,
+    "split": "holdout",
+    "reference": "auto_captions",
+    "pcm_sha256": "90ffbccab3562d339209551b4df6e37b10042d6eb2019bdabebfe37832a733a6",
+    "checks": [
+      [
+        "grade (?:eleven|11)\\b",
+        "(?<![0-9])11학년"
+      ],
+      [
+        "monthly",
+        "매월|매달|월례|월간"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "10",
+    "video": "ptNHN01NwxU",
+    "start_ms": 583000,
+    "duration_ms": 48000,
+    "split": "holdout",
+    "reference": "auto_captions",
+    "pcm_sha256": "3e484155393139d5a8f2abe47937f59134092cc1e67d64d077010d7ed99dd1e1",
+    "checks": [
+      [
+        "September (?:fifteenth|15)",
+        "(?<![0-9])9월 *15일"
+      ],
+      [
+        "September (?:thirtieth|30)",
+        "(?<![0-9])9월 *30일"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "11",
+    "video": "l374J98iOmk",
+    "start_ms": 1123000,
+    "duration_ms": 48000,
+    "split": "holdout",
+    "reference": "auto_captions",
+    "pcm_sha256": "9bbef6a0821ed65a8ab18b5442195cc0e63da2caeac662a86957805ad74bdfef",
+    "checks": [
+      [
+        "charts?",
+        "차트|도표|그래프"
+      ],
+      [
+        "GitLab",
+        "GitLab|깃랩"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "12",
+    "video": "hQNRk5uRMLQ",
+    "start_ms": 211000,
+    "duration_ms": 48000,
+    "split": "holdout",
+    "reference": "auto_captions",
+    "pcm_sha256": "17c90a0c753350dbb96618a754e1cc402d4e8d2b5585f73656b5b7f8c2717e81",
+    "checks": [
+      [
+        "October (?:eighteen|18)",
+        "(?<![0-9])10월 *18일"
+      ],
+      [
+        "November (?:nine|9)",
+        "(?<![0-9])11월 *9일"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "13",
+    "video": "IUy0BDP593k",
+    "start_ms": 355000,
+    "duration_ms": 48000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "11e8c3373b038d7a42b101727d2971f15de1eff42bbee1d1ebc3edba55f6a750",
+    "checks": [
+      [
+        "introduce yourself",
+        "소개"
+      ],
+      [
+        "break the ice",
+        "어색|분위기|긴장|아이스브레이"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "14",
+    "video": "K63OQnf8qDg",
+    "start_ms": 240000,
+    "duration_ms": 48000,
+    "split": "development",
+    "reference": "whisper",
+    "pcm_sha256": "e2ace75fa77b3d38f5565d79b25904d57f97f91d68a1c08e7d0d8e28b8a130ea",
+    "checks": [
+      [
+        "virtual background",
+        "가상 *배경"
+      ],
+      [
+        "laptop",
+        "노트북|랩톱"
+      ]
+    ]
+  },
+  {
+    "suite": "public",
+    "id": "15",
+    "video": "2uKHOykny9c",
+    "start_ms": 420000,
+    "duration_ms": 48000,
+    "split": "holdout",
+    "reference": "whisper",
+    "pcm_sha256": "d776878e1cf88f33a0c83e3668469f6841b8b8b834281e74a36dd2796455c9be",
+    "checks": [
+      [
+        "next speaker",
+        "다음 *연사|다음 *발언자|다음 *발표자"
+      ],
+      [
+        "connectivity",
+        "연결|접속|통신"
+      ]
+    ]
+  },
+  {
+    "suite": "fresh",
+    "id": "01",
+    "video": "HFwi1NdcYxY",
+    "start_ms": 324000,
+    "duration_ms": 36000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "dd17c68f2a22e05f325178c3c4fda838b2d45fbc971e4a4fce3ef7eb9e1110ad",
+    "checks": [
+      [
+        "next step",
+        "다음 *단계"
+      ],
+      [
+        "schedule",
+        "일정|스케줄"
+      ]
+    ]
+  },
+  {
+    "suite": "fresh",
+    "id": "02",
+    "video": "gFWT9gYjA3U",
+    "start_ms": 378000,
+    "duration_ms": 36000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "52e32ac37ceef8f4c8c8c701063347c095696e5a50048af64dc2c7a348cf5ab1",
+    "checks": [
+      [
+        "budget",
+        "예산"
+      ],
+      [
+        "March",
+        "(?<![0-9])3월"
+      ]
+    ]
+  },
+  {
+    "suite": "fresh",
+    "id": "03",
+    "video": "hAqj2FKmxEM",
+    "start_ms": 1665000,
+    "duration_ms": 36000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "f7292d7cced7b39da1100a68f9a8e246137453c7b400741487fe9829024f22b2",
+    "checks": [
+      [
+        "one to five|1 (?:to|through) 5",
+        "(?<![0-9])1 *번? *(?:부터|[~–-]|에서) *5(?![0-9])"
+      ],
+      [
+        "seconder",
+        "재청|찬성"
+      ]
+    ]
+  },
+  {
+    "suite": "fresh",
+    "id": "04",
+    "video": "y-Djru8AiJc",
+    "start_ms": 1728000,
+    "duration_ms": 36000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "0799ada124dba89b4961aa7563843cb082f093ee51896b2ef29f6e13ade060d7",
+    "checks": [
+      [
+        "shareholder",
+        "주주"
+      ],
+      [
+        "formal agenda",
+        "공식 *[안의]|정식 *[안의]"
+      ]
+    ]
+  },
+  {
+    "suite": "fresh",
+    "id": "05",
+    "video": "TgMnVao8zKw",
+    "start_ms": 1302000,
+    "duration_ms": 36000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "7dc06010888e4c74ec60d078f9bfb222b7eac732b27272e0d83143a6cffbca85",
+    "checks": [
+      [
+        "(?:don't|do not) host",
+        "(?:주최|주관|진행|개최|호스트).{0,10}(?:않|안 |없)"
+      ],
+      [
+        "(?:five|5).{0,8}(?:ten|10) minutes",
+        "(?<![0-9])5.{0,8}10 *분"
+      ]
+    ]
+  },
+  {
+    "suite": "fresh",
+    "id": "06",
+    "video": "LvDdR5YYSd0",
+    "start_ms": 576000,
+    "duration_ms": 36000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "c0a78d54f5b4f328443e7d2f9bfc4070344cabcba33b58f8cf60fe6e95d5cee2",
+    "checks": [
+      [
+        "finance meeting",
+        "재[정무] *회의"
+      ],
+      [
+        "purchase order",
+        "구매 *주문|발주"
+      ]
+    ]
+  },
+  {
+    "suite": "fresh",
+    "id": "07",
+    "video": "9Awh07dX9CE",
+    "start_ms": 570000,
+    "duration_ms": 36000,
+    "split": "development",
+    "reference": "auto_captions",
+    "pcm_sha256": "cd5d3758f059139d80a9e611bcd7546c68657007dbd9ea8b2e735a863e9c8842",
+    "checks": [
+      [
+        "can't be here|cannot be here",
+        "(?:참석|오[시지]|함께).{0,10}(?:없|않|못)|못 *[오와]"
+      ],
+      [
+        "minutes",
+        "회의록"
+      ]
+    ]
+  },
+  {
+    "suite": "fresh",
+    "id": "08",
+    "video": "SVb3KShPlaM",
+    "start_ms": 738000,
+    "duration_ms": 36000,
+    "split": "holdout",
+    "reference": "auto_captions",
+    "pcm_sha256": "53008ff64e5a64e1b8502c48ec3a6805e695a43370e62f7f260fc783a1f8867d",
+    "checks": [
+      [
+        "June (?:eighth|8)",
+        "(?<![0-9])6월 *8일"
+      ],
+      [
+        "Portuguese",
+        "포르투갈"
+      ]
+    ]
+  },
+  {
+    "suite": "fresh",
+    "id": "09",
+    "video": "iYN1Bu-wwKY",
+    "start_ms": 885000,
+    "duration_ms": 36000,
+    "split": "holdout",
+    "reference": "auto_captions",
+    "pcm_sha256": "4474e19f5b4cd1d1424a8bc37b5d266c0bcbff108296add3e00255add6c63a0f",
+    "checks": [
+      [
+        "conflict of interest",
+        "이해 *[관충상]|이익 *충돌"
+      ],
+      [
+        "meeting",
+        "회의"
+      ]
+    ]
+  },
+  {
+    "suite": "fresh",
+    "id": "10",
+    "video": "XEhQHHOCJ_4",
+    "start_ms": 405000,
+    "duration_ms": 36000,
+    "split": "holdout",
+    "reference": "auto_captions",
+    "pcm_sha256": "5b7a3c713f3c807381abed8c220d67a61009864ad751abb0b82f502396ab618d",
+    "checks": [
+      [
+        "three dot three dot one|\\b3\\.3\\.1\\b",
+        "(?<![0-9.])3\\.3\\.1(?![0-9]|\\.[0-9])"
+      ],
+      [
+        "shar(?:e|ing)",
+        "공유"
+      ]
+    ]
+  }
+]

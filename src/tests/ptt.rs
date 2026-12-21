@@ -530,6 +530,38 @@ fn consent_tracks_the_physical_press_through_drain_without_affecting_a_repress()
 }
 
 #[test]
+fn audio_wakes_follow_each_press_across_a_pending_drain() {
+    for fast in [false, true] {
+        let (mut p, capture, jobs, now) = live(fast, false);
+        p.pcm_wakeups = true;
+        p.hold_mic(1, true, Origin::Button, now);
+        let device = ready(&mut p, now);
+        let (first, a) = enabled(&jobs, MIC);
+        capture.commit(80);
+        pcm(&mut p, device, 80, now);
+        assert!(matches!(jobs.try_recv(), Ok(AsrCommand::AudioReady(f)) if Arc::ptr_eq(&a, &f)));
+        p.hold_mic(1, false, Origin::Button, now);
+        finishing(&jobs, MIC, first);
+
+        p.hold_mic(1, true, Origin::Button, now);
+        let second_device = if fast { device } else { ready(&mut p, now) };
+        let offset = if fast { 80 } else { 0 };
+        capture.commit(offset + 80);
+        pcm(&mut p, second_device, offset + 80, now);
+        assert!(jobs.try_recv().is_err());
+        drained(&mut p, MIC, first, 80, now);
+        let (second, b) = enabled(&jobs, MIC);
+        assert_ne!(first, second);
+        assert_eq!(b.end(), 80);
+        capture.commit(offset + 160);
+        pcm(&mut p, second_device, offset + 160, now);
+        assert!(matches!(jobs.try_recv(), Ok(AsrCommand::AudioReady(f)) if Arc::ptr_eq(&b, &f)));
+        assert_eq!(a.end(), 80);
+        assert_eq!(b.end(), 160);
+    }
+}
+
+#[test]
 fn cold_repress_preserves_the_tail_and_drains_transcripts_in_order() {
     let (mut p, capture, jobs, start) = live(false, false);
     let at = |ms| start + Duration::from_millis(ms);

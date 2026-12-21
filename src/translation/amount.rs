@@ -360,6 +360,9 @@ fn en_value(s: &str) -> Option<String> {
         return shift(n, scale);
     }
     if let Some(i) = body.iter().position(|w| *w == "point") {
+        if body[..i].iter().any(|w| EN_SCALES.contains(w)) {
+            return None;
+        }
         let whole = en_integer(&body[..i])?;
         let frac = body[i + 1..]
             .iter()
@@ -632,6 +635,42 @@ pub(crate) fn english(source: &str) -> Option<Amount> {
     Some(render(&value, sign, k, e))
 }
 
+pub(crate) fn won_scale_predicate(tail: &str) -> bool {
+    tail.split_once('원').is_some_and(|(scale, ending)| {
+        matches!(
+            scale.trim_end(),
+            "십만" | "백만" | "천만" | "만" | "억" | "조"
+        ) && matches!(ending, "입니다" | "이에요" | "이죠")
+    })
+}
+
+// "이 천만 원" can be deictic. Repair only a space introduced after an
+// explicit 2 in the immediately preceding ASR draft of this same utterance.
+// Require the entire sentence (including scale, unit and ending) to agree.
+pub(crate) fn restore_won_spacing(previous: &str, text: &mut String) {
+    if !previous.contains('2') || !text.contains(" 이 ") {
+        return;
+    }
+    let Some((subject, tail)) = text.rsplit_once(" 이 ") else {
+        return;
+    };
+    if !subject.ends_with(['은', '는', '이', '가']) || crate::models::quoted(text) {
+        return;
+    }
+    if !won_scale_predicate(tail.trim_end_matches('.')) {
+        return;
+    }
+    let Some(old_tail) = previous
+        .strip_prefix(subject)
+        .and_then(|s| s.strip_prefix(" 2"))
+    else {
+        return;
+    };
+    if old_tail == tail {
+        text.remove(subject.len() + " 이".len());
+    }
+}
+
 // Only normalize a complete measurement in a sentence. Never parse a
 // suffix of a range, date or digit sequence as a separate price.
 pub(super) fn korean_in_sentence(source: &str) -> std::borrow::Cow<'_, str> {
@@ -668,7 +707,164 @@ pub(super) fn korean_in_sentence(source: &str) -> std::borrow::Cow<'_, str> {
     })
 }
 
+// A single spoken "point" can introduce a decimal or a remark. Require
+// the explicit version label and at least two complete separators.
+fn version_in_sentence(source: &str) -> Option<String> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+
+    static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bversion +").unwrap());
+    if !source
+        .split_ascii_whitespace()
+        .any(|w| w.eq_ignore_ascii_case("point"))
+        || crate::models::quoted(source)
+    {
+        return None;
+    }
+    let mut markers = VERSION.find_iter(source);
+    let start = markers.next()?.end();
+    if markers.next().is_some() {
+        return None;
+    }
+    let words = source[start..].to_ascii_lowercase();
+    let mut end = 0;
+    for word in words.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+        if word.is_empty()
+            || !(word == "point"
+                || word == "hundred"
+                || word.starts_with(|c: char| c.is_ascii_digit())
+                || SMALL.contains(&word)
+                || TENS.contains(&word.split('-').next()?))
+        {
+            break;
+        }
+        end += word.len();
+        if !words[end..].starts_with(' ') {
+            break;
+        }
+        end += 1;
+    }
+    let raw = words[..end].trim_end();
+    let rest = &words[raw.len()..];
+    if raw.matches(" point ").count() < 2
+        || rest.trim_start().starts_with("point ")
+        || (raw.ends_with("hundred") && rest.starts_with(" and "))
+        || rest
+            .strip_prefix('.')
+            .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let version = english(raw)?;
+    let mut text = source.to_owned();
+    text.replace_range(start..start + raw.len(), &version.en);
+    Some(text)
+}
+
 pub(crate) fn english_in_sentence(source: &str) -> Option<String> {
+    let version = version_in_sentence(source);
+    let text = version.as_deref().unwrap_or(source);
+    compound_price(text)
+        .or_else(|| terminal_amount(text))
+        .or(version)
+}
+
+fn is_direction(text: &str) -> bool {
+    let mut words = text.split_whitespace().rev();
+    matches!(
+        words.next(),
+        Some(
+            "rose"
+                | "fell"
+                | "grew"
+                | "increased"
+                | "decreased"
+                | "dropped"
+                | "declined"
+                | "climbed"
+        )
+    ) && words.next().is_some()
+}
+
+pub(crate) fn direction_preview(text: &str) -> bool {
+    text.strip_suffix("...").is_some_and(is_direction)
+}
+
+// A growing amount can gain another scale or a currency on the next
+// update. Keep the direction of change, not a guessed price or unit.
+pub(crate) fn pending_scale_direction(source: &str) -> Option<&str> {
+    let body = source.trim_end_matches('.');
+    let (direction, tail) = body.rsplit_once(" to ")?;
+    if tail.len() > 512 || !is_direction(direction) || crate::models::quoted(source) {
+        return None;
+    }
+    let words: Vec<_> = tail.split_whitespace().collect();
+    if !words.iter().any(|w| EN_SCALES.contains(w)) {
+        return None;
+    }
+    let words = words.strip_suffix(&["and"]).unwrap_or(&words);
+    // A mixed trailing group may still gain a scale ("2 billion 470").
+    let groups = match words {
+        [groups @ .., last] if last.bytes().all(|b| b.is_ascii_digit()) => groups,
+        _ => words,
+    };
+    en_integer(groups).map(|_| direction)
+}
+
+// Normalize the complete signed amount, preserving the unit,
+// punctuation and any earlier figures. Avoid treating separate endpoints,
+// decimals, or the verb in "won the vote" as compound integer amounts.
+pub(super) fn compound_price(source: &str) -> Option<String> {
+    let body = source.trim_end().trim_end_matches(['.', '!', '?']);
+    let (head, unit) = body.rsplit_once(' ')?;
+    if !matches!(
+        unit.to_ascii_lowercase().as_str(),
+        "won" | "krw" | "yen" | "jpy" | "dollars" | "usd" | "euros" | "eur" | "gbp"
+    ) {
+        return None;
+    }
+    if crate::models::quoted(source) {
+        return None;
+    }
+    let lower = head.to_ascii_lowercase();
+    let start = [
+        " to ",
+        " is ",
+        " was ",
+        " reached ",
+        " totals ",
+        " cost ",
+        " costs ",
+    ]
+    .iter()
+    .filter_map(|sep| lower.rfind(sep).map(|i| i + sep.len()))
+    .max()
+    .unwrap_or(0);
+    let phrase = &lower[start..];
+    if phrase.len() > 512 {
+        return None;
+    }
+    let (raw, prefix) = sign(phrase);
+    let words: Vec<_> = raw.split_whitespace().collect();
+    if !EN_SCALES.contains(words.last()?)
+        || words
+            .iter()
+            .filter(|w| EN_SCALES.contains(w))
+            .nth(1)
+            .is_none()
+    {
+        return None;
+    }
+    let value = en_integer(&words)?;
+    Some(format!(
+        "{}{prefix}{}{}",
+        &source[..start],
+        grouped(&value),
+        &source[head.len()..]
+    ))
+}
+
+fn terminal_amount(source: &str) -> Option<String> {
     // A reporting verb fixes the beginning. Require a terminal quantity
     // and unit, so "won" in "won the vote" cannot change the meaning.
     let s = source.trim_end();
@@ -790,6 +986,39 @@ mod tests {
     }
 
     #[test]
+    fn a_spaced_two_needs_the_same_explicit_won_amount_in_the_last_draft() {
+        for (scale, expected) in [
+            ("만", "20,000"),
+            ("십만", "200,000"),
+            ("백만", "2,000,000"),
+            ("천만", "20,000,000"),
+            ("억", "200,000,000"),
+            ("조", "2,000,000,000,000"),
+        ] {
+            let mut current = format!("예산은 이 {scale} 원입니다.");
+            restore_won_spacing(&format!("예산은 2{scale} 원입니다."), &mut current);
+            assert_eq!(current, format!("예산은 이{scale} 원입니다."));
+            assert_eq!(
+                korean_in_sentence(&current),
+                format!("예산은 {expected}원입니다.")
+            );
+        }
+        for previous in [
+            "",
+            "예산은 이천.",
+            "예산은 2백만 원입니다.",
+            "예산은 3천만 원입니다.",
+            "비용은 2천만 원입니다.",
+            "예산은 2천만 원이 아닙니다.",
+            "예산은 12천만 원입니다.",
+        ] {
+            let mut text = String::from("예산은 이 천만 원입니다.");
+            restore_won_spacing(previous, &mut text);
+            assert_eq!(text, "예산은 이 천만 원입니다.");
+        }
+    }
+
+    #[test]
     fn sentence_boundaries() {
         assert_eq!(
             korean_in_sentence("이번 예산은 일 억 오 천만 원입니다."),
@@ -839,6 +1068,37 @@ mod tests {
         assert_eq!(korean("십일.").unwrap().en, "11");
         assert_eq!(korean("십 일.").unwrap().en, "11");
         assert_eq!(english("Two days.").unwrap().ko, "2일");
+        for (source, expected) in [
+            ("Version eight point zero point five.", "Version 8.0.5."),
+            (
+                "Version two point seven point two requires sixteen gigabytes.",
+                "Version 2.7.2 requires 16GB.",
+            ),
+            (
+                "Use version one point twenty-two point three now.",
+                "Use version 1.22.3 now.",
+            ),
+            (
+                "Install version three point eleven point zero?",
+                "Install version 3.11.0?",
+            ),
+        ] {
+            assert_eq!(english_in_sentence(source).as_deref(), Some(expected));
+        }
+        for text in [
+            "Use version control.",
+            "Version 1.2.3.",
+            "Version one point two.",
+            "Version one point two point",
+            "Version one point two point three point four point five.",
+            "Version one point two point three.4",
+            "Version one point two point three  point four.",
+            "Version one point two point one hundred and two.",
+            "Conversion one point two point three.",
+            "He said \"version one point two point three\".",
+        ] {
+            assert_eq!(english_in_sentence(text), None, "{text}");
+        }
     }
 
     #[test]

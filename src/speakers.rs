@@ -17,6 +17,7 @@ const SAMPLES_PER_MS: usize = 16;
 pub const MIN_UTTERANCE_MS: i64 = 1_300;
 const EXPERIMENTAL_SHORT_MS: i64 = 900;
 pub const PREVIEW_UTTERANCE_MS: i64 = 4_000;
+const MIN_BRIEF_MS: usize = 2_200;
 const PROFILE_WINDOW: usize = 4_000 * SAMPLES_PER_MS;
 const MAX_PROFILES: usize = 32;
 const MATCH_THRESHOLD: f32 = 0.55;
@@ -197,11 +198,19 @@ struct Unassigned {
 
 impl Unassigned {
     fn matches(&self, work: &Work, profile: &Profile, voices: &mut Voices) -> bool {
-        self.epoch == work.epoch
-            && (1..=RECOVERY_WINDOW_MS).contains(&(work.end_ms - self.end_ms))
-            && voices.profiles[self.known..]
+        let elapsed = work.end_ms - self.end_ms;
+        if self.epoch != work.epoch || !(1..=RECOVERY_WINDOW_MS).contains(&elapsed) {
+            return false;
+        }
+        // A full, disjoint follow-up can refine an existing centroid enough
+        // to resolve a short turn. Retry against all voices without learning
+        // from the pending turn or relaxing its confidence and margin gates.
+        let full_followup =
+            work.pcm.len() >= PROFILE_WINDOW && work.pcm.len() <= elapsed as usize * SAMPLES_PER_MS;
+        (full_followup
+            || voices.profiles[self.known..]
                 .iter()
-                .any(|(p, _)| p == profile)
+                .any(|(p, _)| p == profile))
             && voices
                 .classify_with_adaptation(self.embedding.clone(), Sample::KnownOnly, false)
                 .as_ref()
@@ -209,7 +218,47 @@ impl Unassigned {
     }
 }
 
+// Keep only the normalized first window for the pending preview on each
+// input. A final may have different boundaries or samples, so validate the
+// window as well as the caption before reusing it. Never retain raw audio.
+#[derive(Default)]
+struct PreviewCache {
+    hash: RandomState,
+    slots: [Option<(u64, Vec<f32>)>; 2],
+}
+
+impl PreviewCache {
+    fn first(
+        &mut self,
+        work: Option<&Work>,
+        window: &[i16],
+        extract: impl FnOnce() -> Result<Vec<f32>, String>,
+    ) -> Result<Option<Vec<f32>>, String> {
+        let Some(work) = work.filter(|_| window.len() == PROFILE_WINDOW) else {
+            return extract().map(normalize);
+        };
+        let slot = &mut self.slots[work.source.index()];
+        let key = self
+            .hash
+            .hash_one((work.session, work.epoch, work.id, window));
+        if let Some((previous, embedding)) = slot.take()
+            && work.stage == Stage::Final
+            && previous == key
+        {
+            return Ok(Some(embedding));
+        }
+        let first = normalize(extract()?);
+        if work.stage == Stage::Preview
+            && let Some(embedding) = &first
+        {
+            *slot = Some((key, embedding.clone()));
+        }
+        Ok(first)
+    }
+}
+
 pub struct Detector {
+    preview: PreviewCache,
     engine: SpeakerEngine,
     voices: Voices,
     short_turns: bool,
@@ -219,6 +268,7 @@ pub struct Detector {
 impl Detector {
     pub fn open() -> Result<Self, String> {
         Ok(Self {
+            preview: PreviewCache::default(),
             engine: SpeakerEngine::open()?,
             voices: Voices::default(),
             short_turns: short_turns_enabled(),
@@ -257,26 +307,48 @@ impl Detector {
         }
         let experimental_short =
             self.short_turns && pcm.len() < MIN_UTTERANCE_MS as usize * SAMPLES_PER_MS;
-        let profile = if experimental_short {
+        let profile = if pcm.len() >= PROFILE_WINDOW * 2 {
+            let Some(first) = self.embed(pcm, work)? else {
+                return Ok(None);
+            };
+            let Some(last) = normalize(self.engine.embed(&pcm[pcm.len() - PROFILE_WINDOW..])?)
+            else {
+                return Ok(None);
+            };
+            self.voices.classify_long(
+                work.map_or(Stage::Final, |w| w.stage),
+                pcm,
+                first,
+                last,
+                |middle| self.engine.embed(middle),
+            )?
+        } else if experimental_short {
             if self.voices.profiles.is_empty() {
                 return Ok(None);
             }
             // A short acknowledgment can match an established voice, but it
             // must never seed a speaker or pull an established centroid toward
             // a noisy short sample. Confidence and ambiguity gates are intact.
-            embed(&mut self.engine, pcm)?.and_then(|embedding| {
+            self.embed(pcm, work)?.and_then(|embedding| {
                 self.voices
                     .classify_with_adaptation(embedding, Sample::KnownOnly, false)
             })
         } else {
             let sample = match pcm.len() / SAMPLES_PER_MS {
-                0..2_200 => Sample::KnownOnly,
-                2_200..4_000 => Sample::Brief,
+                0..MIN_BRIEF_MS => Sample::KnownOnly,
+                MIN_BRIEF_MS..4_000 => Sample::Brief,
                 _ => Sample::Full,
             };
-            let Some(embedding) = embed(&mut self.engine, pcm)? else {
+            let Some(embedding) = self.embed(pcm, work)? else {
                 return Ok(None);
             };
+            let stage = work.map_or(Stage::Final, |w| w.stage);
+            let conflict = self
+                .voices
+                .handoff(&embedding, pcm, stage, |tail| self.engine.embed(tail))?;
+            if conflict && stage == Stage::Final {
+                return Ok(None);
+            }
             if let Some(work) =
                 work.filter(|w| w.stage == Stage::Final && pcm.len() < PROFILE_WINDOW)
             {
@@ -292,13 +364,22 @@ impl Detector {
                 }
                 result
             } else {
-                self.voices.classify(embedding, sample)
+                // Preview confidence only controls early display. Keep the
+                // established profile history used for final verification.
+                self.voices
+                    .classify(embedding, sample)
+                    .filter(|_| !conflict)
             }
         };
         // Apply the optional gate after profile creation and centroid updates.
         Ok(speech_supported_label(profile, || {
             self.engine.speech_present(pcm)
         }))
+    }
+
+    fn embed(&mut self, pcm: &[i16], work: Option<&Work>) -> Result<Option<Vec<f32>>, String> {
+        let first = &pcm[..pcm.len().min(PROFILE_WINDOW)];
+        self.preview.first(work, first, || self.engine.embed(first))
     }
 }
 
@@ -457,28 +538,6 @@ pub(crate) fn dominant_profile(spans: &[SpeechSpan], start: i64, end: i64) -> Op
         .then(|| (*profile).clone())
 }
 
-fn embed(engine: &mut SpeakerEngine, pcm: &[i16]) -> Result<Option<Vec<f32>>, String> {
-    let first = &pcm[..pcm.len().min(PROFILE_WINDOW)];
-    let Some(first) = normalize(engine.embed(first)?) else {
-        return Ok(None);
-    };
-    if pcm.len() < PROFILE_WINDOW * 2 {
-        return Ok(Some(first));
-    }
-    // One caption can cover an uninterrupted handoff. Require both sections
-    // to support the same voice before attaching that caption to a profile.
-    let last = &pcm[pcm.len() - PROFILE_WINDOW..];
-    let Some(last) = normalize(engine.embed(last)?) else {
-        return Ok(None);
-    };
-    if similarity(&first, &last) < MATCH_THRESHOLD {
-        return Ok(None);
-    }
-    Ok(normalize(
-        first.into_iter().zip(last).map(|(a, b)| a + b).collect(),
-    ))
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sample {
     KnownOnly,
@@ -493,6 +552,82 @@ struct Voices {
 }
 
 impl Voices {
+    fn classify_long(
+        &mut self,
+        stage: Stage,
+        pcm: &[i16],
+        first: Vec<f32>,
+        last: Vec<f32>,
+        extract: impl FnOnce(&[i16]) -> Result<Vec<f32>, String>,
+    ) -> Result<Option<Profile>, String> {
+        let consistent = similarity(&first, &last) >= MATCH_THRESHOLD;
+        // Only a final with three disjoint windows can check the middle.
+        // For consistent endpoints there must be another voice to compete.
+        if stage == Stage::Final
+            && pcm.len() >= PROFILE_WINDOW * 3
+            && (!consistent || self.profiles.len() >= 2)
+        {
+            let mut known = |v| self.classify_with_adaptation(v, Sample::KnownOnly, false);
+            if let Some(voice) = known(first.clone())
+                && known(last.clone()).as_ref() == Some(&voice)
+            {
+                let start = (pcm.len() - PROFILE_WINDOW) / 2;
+                let middle =
+                    normalize(extract(&pcm[start..start + PROFILE_WINDOW])?).and_then(known);
+                // Dissimilar endpoints need explicit confirmation. Never learn
+                // from a recovered voice or a confirmed switch and return.
+                if !consistent {
+                    return Ok(middle.filter(|p| *p == voice));
+                }
+                if middle.is_some_and(|p| p != voice) {
+                    return Ok(None);
+                }
+            }
+        }
+        if !consistent {
+            return Ok(None);
+        }
+        let combined = first.into_iter().zip(last).map(|(a, b)| a + b).collect();
+        Ok(normalize(combined).and_then(|v| self.classify(v, Sample::Full)))
+    }
+
+    // In a medium-length caption the first four seconds can miss a handoff.
+    // A preview can catch an earlier switch if another known profile
+    // already competes for the opening. Neither comparison changes profiles.
+    fn handoff(
+        &mut self,
+        first: &[f32],
+        pcm: &[i16],
+        stage: Stage,
+        extract: impl FnOnce(&[i16]) -> Result<Vec<f32>, String>,
+    ) -> Result<bool, String> {
+        if self.profiles.len() < 2 || pcm.len() >= PROFILE_WINDOW * 2 {
+            return Ok(false);
+        }
+        let start = match stage {
+            Stage::Final if pcm.len() >= 2 * MIN_BRIEF_MS * SAMPLES_PER_MS => pcm.len() / 2,
+            Stage::Preview if pcm.len() >= PROFILE_WINDOW => {
+                pcm.len() - MIN_UTTERANCE_MS as usize * SAMPLES_PER_MS
+            }
+            _ => return Ok(false),
+        };
+        let Some(initial) = self.classify_with_adaptation(first.to_vec(), Sample::KnownOnly, false)
+        else {
+            return Ok(false);
+        };
+        if stage == Stage::Preview
+            && !self.profiles.iter().any(|(profile, centroid)| {
+                *profile != initial && similarity(first, centroid) > NEW_BRIEF_SPEAKER_THRESHOLD
+            })
+        {
+            return Ok(false);
+        }
+        let tail = &pcm[start..];
+        Ok(normalize(extract(tail)?)
+            .and_then(|v| self.classify_with_adaptation(v, Sample::KnownOnly, false))
+            .is_some_and(|last| last != initial))
+    }
+
     fn classify(&mut self, embedding: Vec<f32>, sample: Sample) -> Option<Profile> {
         self.classify_with_adaptation(embedding, sample, true)
     }

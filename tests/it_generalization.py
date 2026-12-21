@@ -34,6 +34,13 @@ def checks(case, rows):
     for i, pair in enumerate(case["checks"]):
         for field, pattern in zip(FIELDS, pair, strict=True):
             result[f"{field}/{i}"] = any(re.search(pattern, row[field], re.I) for row in rows)
+        if "suite" in case:
+            # Independent hits can both pass when a translation has slipped
+            # into the following caption. Gate the pair on the same row too.
+            result[f"aligned/{i}"] = any(
+                all(re.search(pattern, row[field], re.I)
+                    for field, pattern in zip(FIELDS, pair, strict=True))
+                for row in rows)
     return result
 
 
@@ -58,14 +65,34 @@ def stable_final(events):
     return stable
 
 
-def inspect(case, folder):
+def normalize_caption(row, target):
+    """The Korean target retains the original English/Korean journal field names."""
+    if target == "ko" and ("english" in row or "korean" in row):
+        if "source_text" in row or "target_text" in row:
+            raise ValueError("Ambiguous caption language fields")
+        row["source_text"] = row.pop("english")
+        row["target_text"] = row.pop("korean")
+        timing = row.get("timing", {})
+        if "first_korean_wall_ms" in timing:
+            if "first_target_wall_ms" in timing:
+                raise ValueError("Ambiguous caption timing")
+            timing["first_target_wall_ms"] = timing.pop("first_korean_wall_ms")
+    return row
+
+
+def inspect(case, folder, target="en"):
     summary = json.loads((folder / "summary.json").read_text())
     check_summary(summary, case["duration_ms"])
-    if (summary["target"], summary["recognition"]) != ("en", "auto"):
-        raise ValueError("Expected automatic recognition and English output")
     with (folder / "events.jsonl").open() as stream:
         meta = json.loads(next(stream))
-        stable = stable_final(map(json.loads, stream))
+        # Korean output omits summary.target. Require an explicit target in
+        # at least one record and reject conflicting replay settings.
+        if (summary.get("target", meta.get("target")) != target
+                or meta.get("target", target) != target
+                or summary["recognition"] != "auto" or meta.get("recognition", "auto") != "auto"):
+            raise ValueError(f"Expected automatic recognition and {target} output")
+        stable = stable_final(normalize_caption(event, target) if event["event"] == "caption" else event
+                              for event in map(json.loads, stream))
     if (not summary["asr_drained"] or summary["padding_samples"]
             or summary["audio"]["produced_samples"] != case["duration_ms"] * 16
             or summary["audio"]["consumed_samples"] != case["duration_ms"] * 16):
@@ -73,16 +100,30 @@ def inspect(case, folder):
     if (meta["measurement"] != "production_path_paced" or not meta["stop_at_eof"]
             or meta["speed"] != 1 or meta["clip_start_ms"] != 0):
         raise ValueError("Wrong replay settings")
+    if any(item is not None for item in (meta.get("microphone_track"),
+                                        summary.get("microphone_samples"),
+                                        summary.get("microphone_audio"))):
+        raise ValueError("Expected single-track meeting audio")
     verify_audio(Path(meta["source_path"]), case)
-    rows = [json.loads(line) for line in (folder / "captions.jsonl").read_text().splitlines()]
-    if len(rows) != summary["caption_count"]:
+    rows = [normalize_caption(json.loads(line), target)
+            for line in (folder / "captions.jsonl").read_text().splitlines()]
+    if (len(rows) != summary["caption_count"]
+            or len({row["id"] for row in rows}) != len(rows)):
         raise ValueError("Wrong row count")
     failures = []
-    if not rows or any(not r["final_input"] or r["status"] != "final" or not r["target_text"].strip() for r in rows):
+    # Clip-specific review flags are independent of positive keyword hits.
+    for index, pattern in enumerate(case.get("review_target", [])):
+        if any(re.search(pattern, row["target_text"], re.I) for row in rows):
+            failures.append(f"review_target/{index}")
+    if any(r["status"] == "uncertain" for r in rows):
+        failures.append("needs_review")
+    if not rows or any(not r["final_input"] or r["status"] not in ("final", "uncertain")
+                       or not r["source_text"].strip()
+                       or not r["target_text"].strip() for r in rows):
         failures.append("missing_or_unfinished")
-    if any(re.search("[가-힣ㄱ-ㅎㅏ-ㅣᄀ-ᇿ]", r["target_text"]) for r in rows):
+    if target == "en" and any(re.search("[가-힣ㄱ-ㅎㅏ-ㅣᄀ-ᇿ]", r["target_text"]) for r in rows):
         failures.append("hangul_in_output")
-    if any(r["source_text"].isascii() and re.search("[A-Za-z]", r["source_text"])
+    if target == "en" and any(r["source_text"].isascii() and re.search("[A-Za-z]", r["source_text"])
            and r["source_text"] != r["target_text"] for r in rows):
         failures.append("passthrough_changed")
     timings = []

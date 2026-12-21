@@ -55,13 +55,19 @@ struct Replies(std::collections::VecDeque<(String, String)>);
 
 impl Replies {
     fn accepts(request: &Request) -> bool {
-        !request.english_target
-            && request.context.is_empty()
+        request.context.is_empty()
             && request.terminology.is_empty()
             && !request.review
             && !request.script_review
             && !request.fidelity
-            && crate::translation::reusable_reply(&request.text)
+            && if request.english_target {
+                // Keep the two cache key sets disjoint. A bare 네 can
+                // also be the start of a count, so require a full reply.
+                crate::translation::korean_reply(&request.text)
+                    || matches!(request.text.strip_suffix(['.', '!']), Some("네" | "예"))
+            } else {
+                crate::translation::reusable_reply(&request.text)
+            }
     }
 
     fn find(&self, source: &str) -> Option<&str> {
@@ -71,18 +77,24 @@ impl Replies {
             .map(|(_, reply)| reply.as_str())
     }
 
-    fn remember(&mut self, source: &str, reply: &str) {
-        let korean = |c| ('가'..='힣').contains(&c);
+    fn remember(&mut self, request: &Request, reply: &str) {
+        let letter = |c: char| {
+            if request.english_target {
+                c.is_ascii_alphabetic()
+            } else {
+                ('가'..='힣').contains(&c)
+            }
+        };
         if reply.len() > 64
-            || !reply.chars().any(korean)
-            || reply.chars().any(|c| !korean(c) && !" .,!…".contains(c))
+            || !reply.chars().any(letter)
+            || reply.chars().any(|c| !letter(c) && !" .,!…".contains(c))
         {
             return;
         }
         if self.0.len() == 16 {
             self.0.pop_front();
         }
-        self.0.push_back((source.to_owned(), reply.to_owned()));
+        self.0.push_back((request.text.clone(), reply.to_owned()));
     }
 }
 
@@ -112,7 +124,7 @@ impl Server {
             return Err("번역 결과가 비어 있거나 너무 깁니다.".into());
         }
         if remember {
-            self.replies.remember(&request.text, &text);
+            self.replies.remember(request, &text);
         }
         Ok(text)
     }
@@ -165,17 +177,52 @@ mod tests {
         }
         let mut cache = Replies::default();
         for bad in ["Okay.", "네 テレ.", "1. 네.", "", &"네".repeat(24)] {
-            cache.remember("Okay.", bad);
+            cache.remember(&request("Okay."), bad);
             assert!(cache.find("Okay.").is_none());
         }
-        cache.remember("Okay.", "네.");
+        cache.remember(&request("Okay."), "네.");
         assert_eq!(cache.find("Okay."), Some("네."));
         assert!(cache.find("okay.").is_none());
         assert!(cache.find("Okay!").is_none());
         for i in 0..16 {
-            cache.remember(&format!("Uh{}", ".".repeat(i)), "어.");
+            cache.remember(&request(&format!("Uh{}", ".".repeat(i))), "어.");
         }
         assert_eq!(cache.0.len(), 16);
         assert!(cache.find("Okay.").is_none());
+    }
+
+    #[test]
+    fn korean_replies_require_a_closed_turn_and_an_english_result() {
+        let request = |s: &str| Request {
+            text: s.to_owned(),
+            english_target: true,
+            ..Default::default()
+        };
+        for s in ["네.", "감사합니다!", "네, 알겠습니다."] {
+            assert!(Replies::accepts(&request(s)));
+            assert!(!Replies::accepts(&Request {
+                english_target: false,
+                ..request(s)
+            }));
+        }
+        for s in ["네", "네?", "네 개.", "네, 기다리세요.", "아니요."] {
+            assert!(!Replies::accepts(&request(s)));
+        }
+        assert!(!Replies::accepts(&Request {
+            review: true,
+            ..request("네.")
+        }));
+        assert!(!Replies::accepts(&Request {
+            context: vec!["질문".into()],
+            ..request("네.")
+        }));
+        let mut cache = Replies::default();
+        for bad in ["네.", "Yes. 네.", "Yes 4", "Yes?"] {
+            cache.remember(&request("네."), bad);
+            assert!(cache.find("네.").is_none());
+        }
+        cache.remember(&request("네."), "Yes.");
+        assert_eq!(cache.find("네."), Some("Yes."));
+        assert!(cache.find("네!").is_none());
     }
 }

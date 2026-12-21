@@ -1,0 +1,325 @@
+[
+  {
+    "id": "0PVP3rhHC7U",
+    "video": "0PVP3rhHC7U",
+    "start_ms": 632000,
+    "duration_ms": 12000,
+    "pcm_sha256": "ea9f4f508307f5b48bf7bee712bf3536904a3268b5a87b51a327915ab15b027b",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "시간",
+        "time"
+      ],
+      [
+        "의사\\s*진행",
+        "procedur|point of order|proceedings"
+      ]
+    ],
+    "review_target": [
+      "\\bgeograph(?:y|ical)\\b"
+    ]
+  },
+  {
+    "id": "4z7jUso9qUM",
+    "video": "4z7jUso9qUM",
+    "start_ms": 1092000,
+    "duration_ms": 12000,
+    "pcm_sha256": "e906a054717e14afe7f29b973a836b3a8ff12fa0f00c6c72f222b2db513ffbea",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "정당",
+        "\\bpart(?:y|ies)\\b"
+      ],
+      [
+        "추천",
+        "recommend|nominat"
+      ]
+    ]
+  },
+  {
+    "id": "5v5ubMO-kcQ",
+    "video": "5v5ubMO-kcQ",
+    "start_ms": 455000,
+    "duration_ms": 12000,
+    "pcm_sha256": "62313a1e9bd8635effe8ed499437b933819d7717bb24a8f1e53d29a8c44d09af",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "위원장",
+        "chair"
+      ],
+      [
+        "협의",
+        "consult|discuss|confer"
+      ]
+    ]
+  },
+  {
+    "id": "Ic4DK7i4KMI",
+    "video": "Ic4DK7i4KMI",
+    "start_ms": 984000,
+    "duration_ms": 12000,
+    "pcm_sha256": "07feb7e38f62c5b0ba28a1b9d5542ffa5f561eb459d6288abeabdd4763881504",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "부처",
+        "minist|department"
+      ],
+      [
+        "중복",
+        "overlap|duplicat"
+      ]
+    ]
+  },
+  {
+    "id": "JtPq0vx7qk0",
+    "video": "JtPq0vx7qk0",
+    "start_ms": 925000,
+    "duration_ms": 12000,
+    "pcm_sha256": "43ffcb373b2c89b2dd0c3041fc55e06db2888156531dbb6783fccc890adb40fa",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "배경",
+        "background"
+      ],
+      [
+        "의견",
+        "opinion|comment|view|thought"
+      ]
+    ]
+  },
+  {
+    "id": "MlT9ckzWKuk",
+    "video": "MlT9ckzWKuk",
+    "start_ms": 1092000,
+    "duration_ms": 12000,
+    "pcm_sha256": "570c2276e854104b9653c79d324cade74a26b181d3a98255a718a0939b66fe41",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "어제",
+        "yesterday"
+      ],
+      [
+        "달라",
+        "different|differed|changed"
+      ]
+    ]
+  },
+  {
+    "id": "Sy6Z8zWdHlM",
+    "video": "Sy6Z8zWdHlM",
+    "start_ms": 403000,
+    "duration_ms": 12000,
+    "pcm_sha256": "94c7f65457a66839437747b08b6df7fdf399bddc5e96eb7de4cb5550f933efcf",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "유럽",
+        "europ"
+      ],
+      [
+        "에이아이|(?<![a-z])AI(?![a-z])",
+        "\\bAI\\b|artificial intelligence"
+      ]
+    ]
+  },
+  {
+    "id": "UYTbDqp6Z4U",
+    "video": "UYTbDqp6Z4U",
+    "start_ms": 1092000,
+    "duration_ms": 12000,
+    "pcm_sha256": "329a5860d187c32f57c86de4e531816d86977f1a1f2ca90551b08806f4760c01",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "유튜",
+        "youtub"
+      ],
+      [
+        "표현",
+        "express"
+      ]
+    ]
+  },
+  {
+    "id": "WDD5pms5wTE",
+    "video": "WDD5pms5wTE",
+    "start_ms": 1092000,
+    "duration_ms": 12000,
+    "pcm_sha256": "32edc2bd77a9c96c941765fc9accc6a408ffaeb34fc8dd1c6849d436dd2f2dee",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "입장",
+        "position|stance"
+      ],
+      [
+        "역할",
+        "role"
+      ]
+    ]
+  },
+  {
+    "id": "X6ckZtYLuDU",
+    "video": "X6ckZtYLuDU",
+    "start_ms": 1080000,
+    "duration_ms": 12000,
+    "pcm_sha256": "1776c012509b772daa26a659d3fed5bb3a9e21474dec2d2d18a07aca087fc183",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "(?<!\\d)17(?!\\d)|열\\s*일곱|십칠",
+        "(?<!\\d)17(?!\\d)|seventeen"
+      ],
+      [
+        "법률안|법안",
+        "bill|legislat"
+      ]
+    ]
+  },
+  {
+    "id": "YzbS72nEsW8",
+    "video": "YzbS72nEsW8",
+    "start_ms": 1080000,
+    "duration_ms": 12000,
+    "pcm_sha256": "9c8a0888c9f07557b12b66454d529c84ee03b105d50256bf77484c6cefdea7be",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "첫째",
+        "first"
+      ],
+      [
+        "개입",
+        "interven|interfer|involvement"
+      ]
+    ]
+  },
+  {
+    "id": "_mohKGDx8To",
+    "video": "_mohKGDx8To",
+    "start_ms": 632000,
+    "duration_ms": 12000,
+    "pcm_sha256": "e70290a15078ae9add0f5a981c087b91d08824d56c7007f35e7cd2006d8275b4",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "쿠팡",
+        "coupang"
+      ],
+      [
+        "100\\s*%",
+        "(?<!\\d)100\\s*(?:%|percent)"
+      ]
+    ]
+  },
+  {
+    "id": "crzSXx9HunE",
+    "video": "crzSXx9HunE",
+    "start_ms": 740000,
+    "duration_ms": 12000,
+    "pcm_sha256": "58cc0f2c741a8d32844f5f6a159df9607a2f41cd49151a299c30089f420fa557",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "양당",
+        "both parties"
+      ],
+      [
+        "의사\\s*일정",
+        "agenda|order of business"
+      ]
+    ]
+  },
+  {
+    "id": "d90Z3gvOREU",
+    "video": "d90Z3gvOREU",
+    "start_ms": 1080000,
+    "duration_ms": 12000,
+    "pcm_sha256": "48a2d4e3cdfc9dd4cab529a9f303bcc15fac698b5c0534ec1c9b97848abb9513",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "생략",
+        "omit|skip|waiv|dispense"
+      ],
+      [
+        "이의",
+        "object|oppos"
+      ]
+    ]
+  },
+  {
+    "id": "uAthE-LMmBI",
+    "video": "uAthE-LMmBI",
+    "start_ms": 632000,
+    "duration_ms": 12000,
+    "pcm_sha256": "54a0c9cb0844e155d18e0ec00d923579b99a97add129965aa37fba4c2ae45a85",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "정보\\s*통신",
+        "information.{0,15}communication"
+      ],
+      [
+        "위원회",
+        "committee|commission|council"
+      ]
+    ]
+  },
+  {
+    "id": "wv5-5fL8Bv0",
+    "video": "wv5-5fL8Bv0",
+    "start_ms": 632000,
+    "duration_ms": 12000,
+    "pcm_sha256": "acc5b11b9ac31b695908b54ae1f20f28cba8f7671bd20c3bffdbde287dcc2332",
+    "suite": "committee",
+    "split": "development",
+    "reference": "whisper_small_provisional",
+    "checks": [
+      [
+        "공간",
+        "space"
+      ],
+      [
+        "회의실",
+        "meeting room|conference room"
+      ]
+    ]
+  }
+]

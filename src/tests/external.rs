@@ -1381,3 +1381,47 @@ fn save_waits_for_review_but_revocation_works_even_if_the_local_probe_fails() {
         Ok(session_store::Command::Save(_))
     ));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn speech_consent_is_separate_from_text_and_expires_on_reset() {
+    let (mut engine, _jobs) = connected();
+    engine.live_runtime = true;
+    let mut chooser = crate::chooser::Chooser {
+        external: engine,
+        ..Default::default()
+    };
+    chooser.inventory(&json!({"active":"a","profiles":[{"id":"a","installed":true,"qwen":"q","hy":"h","translation":"H"}]}));
+    let before = chooser.view();
+    assert!(
+        before["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["kind"] == "speech")
+    );
+    let mut request = Selection {
+        id: crate::chooser::CODEX_LIVE.into(),
+        effort: String::new(),
+        automatic: true,
+        confirmed: false,
+        consent_version: before["consent_version"].as_u64(),
+    };
+    chooser.select_live(&request);
+    assert!(!chooser.live_selected);
+    request.confirmed = true;
+    request.automatic = false;
+    chooser.select_live(&request);
+    assert!(!chooser.live_selected);
+    request.automatic = true;
+    chooser.select_live(&request);
+    assert!(chooser.live_selected);
+    assert!(chooser.external.selected.is_none());
+    assert_eq!(chooser.view()["selected"], crate::chooser::CODEX_LIVE);
+    chooser.start();
+    chooser.reset_session();
+    chooser.select_live(&request);
+    assert!(!chooser.live_selected);
+    assert_eq!(chooser.view()["selected"], before["local"]);
+    assert_eq!(chooser.view()["recent"], before["recent"]);
+}

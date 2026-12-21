@@ -65,8 +65,17 @@ def replay_metadata(folder, summary):
                 raise InvalidRun("extra_events")
             last = json.loads(line)
     # The app adds recognition and timing fields after writing the final event.
+    # Read-wait distributions are computed after the terminal event. Every
+    # other counter (including samples, overwrites and unavailable reads)
+    # must still agree exactly, even on the second input.
+    recorded = dict(summary)
+    for track in ("audio", "microphone_audio"):
+        if (last and isinstance(last.get(track), dict) and isinstance(recorded.get(track), dict)
+                and "asr_read_wait" not in last[track]):
+            recorded[track] = recorded[track].copy()
+            recorded[track].pop("asr_read_wait", None)
     if not last or any(
-        last[k] != v for k, v in summary.items()
+        last[k] != v for k, v in recorded.items()
         if k not in ("caption_latency", "recognition", "target")
     ):
         raise InvalidRun("inconsistent_replay_summary")
@@ -89,6 +98,17 @@ def replay_metadata(folder, summary):
     probe["filename"] = os.path.normpath(probe["filename"])
     for key in ("app_version", "unix_ms", "wall_ms", "session"):
         meta.pop(key, None)
+    mic = summary.get("microphone_audio")
+    count = summary.get("microphone_samples")
+    dual = meta.get("microphone_track") is not None
+    if (mic is not None) != dual or (count is not None) != dual:
+        raise InvalidRun("inconsistent_microphone")
+    if dual:
+        if (type(count) is not int or count <= 0 or mic["produced_samples"] != count
+                or mic["consumed_samples"] != count or mic["overwritten_unconsumed_samples"]
+                or mic["unavailable_reads"] or mic.get("unavailable_requested_samples", 0)):
+            raise InvalidRun("microphone_audio_loss")
+        meta["microphone_samples"] = count
     meta["audio_samples"] = summary["audio_samples"]
     return meta
 
@@ -108,7 +128,8 @@ def load_replay(folder):
         raise InvalidRun("incomplete_replay")
     if (samples <= 0 or summary["audio_ms"] != samples / 16
             or audio["produced_samples"] != samples or audio["consumed_samples"] != samples
-            or audio["overwritten_unconsumed_samples"] or audio["unavailable_reads"]):
+            or audio["overwritten_unconsumed_samples"] or audio["unavailable_reads"]
+            or audio.get("unavailable_requested_samples", 0)):
         raise InvalidRun("audio_loss")
 
     latency = summary["caption_latency"]

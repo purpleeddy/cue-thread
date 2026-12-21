@@ -104,7 +104,8 @@ pub(super) fn spoken_price_in_term(source: &str, terms: &[(String, String)]) -> 
     if terms.is_empty() {
         return false;
     }
-    let Some(price) = spoken_dollars(source) else {
+    let Some(price) = super::amount::compound_price(source).or_else(|| spoken_dollars(source))
+    else {
         return false;
     };
     let normalized = price.to_ascii_lowercase();
@@ -217,7 +218,7 @@ fn negative_price(source: &str, lower: &str) -> Option<String> {
         return None;
     }
     let magnitude = price_scale(scale)?;
-    let (amount, unit) = measurement(literal.to_owned(), "", scale);
+    let (amount, unit) = measurement(literal.to_owned(), "", scale, BareScales::Off);
     if unit.is_none() || amount == "0" || amount == literal {
         return None;
     }
@@ -257,6 +258,7 @@ pub(super) enum Unit {
     Won,
     Yen,
     Clock,
+    BareScale,
     Quantity(Quantity),
 }
 
@@ -423,8 +425,16 @@ fn adjacent_unit(before: &str, after: &str) -> Option<Unit> {
         || tail.starts_with("원")
     {
         Some(Unit::Won)
-    } else if starts("yen") || starts("jpy") || (after != tail && korean_unit(tail, "엔")) {
-        // Attached 엔 can contract 에는. The ¥ symbol is also used for yuan.
+    } else if starts("yen")
+        || starts("jpy")
+        || (after != tail && korean_unit(tail, "엔"))
+        // Bare attached 엔 can contract 에는. Require a distinct following
+        // particle and a word boundary to disambiguate it from that contraction.
+        || ["엔에", "엔으로", "엔에서", "엔을", "엔은", "엔이", "엔입니다"]
+            .iter()
+            .any(|suffix| after.strip_prefix(suffix).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric)))
+    {
+        // The ¥ symbol is also used for yuan.
         Some(Unit::Yen)
     } else if korean_unit(tail, "주일") {
         Some(Unit::Quantity(Quantity::Week))
@@ -514,9 +524,42 @@ fn scaled_unit(before: &str, rest: &str) -> Option<Unit> {
     Some(Unit::Quantity(quantity))
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum BareScales<'a> {
+    Off,
+    English,
+    Korean(&'a [(String, Option<Unit>)]),
+}
+
+impl BareScales<'_> {
+    fn accepts(self, scale: &str, rest: &str, value: &str) -> bool {
+        match self {
+            Self::Off => false,
+            Self::English => !scale.is_empty() && scale.is_ascii() && amount_boundary(rest),
+            Self::Korean(original) => {
+                // 만 can mean "only". Require the exact expanded source value,
+                // even if another amount in the same caption uses a scale.
+                let complete = amount_boundary(rest)
+                    || ["입니다", "이에요", "이었습니다", "이다"]
+                        .iter()
+                        .any(|ending| rest.strip_prefix(ending).is_some_and(amount_boundary));
+                complete
+                    && original
+                        .iter()
+                        .any(|(n, u)| n == value && *u == Some(Unit::BareScale))
+            }
+        }
+    }
+}
+
 // Compare powers of ten exactly. Floating point rounding can turn a changed
 // amount into an apparent match. Never scale a bare Korean particle such as 만.
-fn measurement(mut literal: String, before: &str, after: &str) -> (String, Option<Unit>) {
+fn measurement(
+    mut literal: String,
+    before: &str,
+    after: &str,
+    bare: BareScales<'_>,
+) -> (String, Option<Unit>) {
     let tail = after.trim_start();
     if !literal.starts_with(['+', '-'])
         && let Some(prefix) = before.trim_end().strip_suffix(['$', '£', '€', '₩'])
@@ -552,9 +595,10 @@ fn measurement(mut literal: String, before: &str, after: &str) -> (String, Optio
         if rest.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
             continue;
         }
-        let Some(unit) = scaled_unit(before, rest) else {
+        let unit = scaled_unit(before, rest);
+        if unit.is_none() && matches!(bare, BareScales::Off) {
             continue;
-        };
+        }
         let fraction = literal.split_once('.').map_or(0, |(_, part)| part.len());
         if let Some(zeros) = exponent.checked_sub(fraction)
             && let Ok(digits) = literal
@@ -564,10 +608,20 @@ fn measurement(mut literal: String, before: &str, after: &str) -> (String, Optio
             && let Some(amount) = digits.checked_mul(10_u128.pow(zeros as u32))
         {
             let sign = &literal[..usize::from(literal.starts_with(['+', '-']))];
-            return (format!("{sign}{amount}"), Some(unit));
+            let value = format!("{sign}{amount}");
+            if unit.is_some() {
+                return (value, unit);
+            }
+            if bare.accepts(scale, rest, &value) {
+                return (value, Some(Unit::BareScale));
+            }
         }
     }
-    (literal, adjacent_unit(before, after))
+    // A full digit rendering also needs an explicit boundary. An unknown
+    // suffix (including ambiguous attached 엔) is not evidence of a bare value.
+    let unit = adjacent_unit(before, after)
+        .or_else(|| bare.accepts("", after, &literal).then_some(Unit::BareScale));
+    (literal, unit)
 }
 
 // Both ".5" and "09:30" also occur in codes and version strings. Only
@@ -860,6 +914,10 @@ fn leading_fraction(before: &str, amount: &str) -> Option<(usize, &'static str)>
 }
 
 pub(super) fn measurements(text: &str) -> Vec<(String, Option<Unit>)> {
+    review_measurements(text, BareScales::Off)
+}
+
+pub(super) fn review_measurements(text: &str, bare: BareScales<'_>) -> Vec<(String, Option<Unit>)> {
     // Attach signs and decimal points to the literal. Ignore thousands separators.
     let mut numbers = Vec::new();
     let mut literal = String::new();
@@ -909,6 +967,7 @@ pub(super) fn measurements(text: &str) -> Vec<(String, Option<Unit>)> {
                         value,
                         before,
                         scale.as_deref().unwrap_or(after),
+                        bare,
                     ));
                 }
             }
@@ -916,7 +975,7 @@ pub(super) fn measurements(text: &str) -> Vec<(String, Option<Unit>)> {
         }
     }
     if !literal.is_empty() {
-        numbers.push(measurement(literal, &text[..start], ""));
+        numbers.push(measurement(literal, &text[..start], "", bare));
     }
     numbers
 }
@@ -925,6 +984,47 @@ pub(super) fn measurements(text: &str) -> Vec<(String, Option<Unit>)> {
 mod tests {
     use super::{Unit, important_numbers, measurements};
     use crate::translation::validation::{Review, translation_review};
+
+    #[test]
+    fn attached_yen_requires_a_distinct_particle_or_copula() {
+        for (source, target) in [
+            (
+                "The new total reached two million three hundred fifty thousand yen.",
+                "새 총액은 2,350,000엔에 달했습니다.",
+            ),
+            (
+                "The new total reached 2,350,000 yen.",
+                "새 총액은 2,350,000엔에 달했습니다.",
+            ),
+            (
+                "The balance fell to 2,350,000 yen.",
+                "잔액은 2,350,000엔으로 떨어졌습니다.",
+            ),
+            (
+                "The fund grew to 2,350,000 yen.",
+                "기금은 2,350,000엔으로 증가했습니다.",
+            ),
+            ("2.35 million yen", "235만엔입니다."),
+        ] {
+            assert_eq!(translation_review(source, target), None, "{source}");
+        }
+        for target in [
+            "58엔 부족합니다.",
+            "58엔진",
+            "58엔에프티",
+            "58원에 달했습니다.",
+        ] {
+            assert_eq!(
+                translation_review("58 yen", target),
+                Some(Review::UnitMismatch),
+                "{target}"
+            );
+        }
+        assert_eq!(
+            translation_review("58 yen", "59엔으로 증가했습니다."),
+            Some(Review::NumberMismatch)
+        );
+    }
 
     #[test]
     fn spoken_signed_balances_preserve_both_endpoints() {

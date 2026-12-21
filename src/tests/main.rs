@@ -8,6 +8,30 @@ use crate::{
 use std::sync::atomic::Ordering;
 
 #[test]
+fn pending_caption_waits_only_until_next_display_deadline() {
+    let just_before = TICK - Duration::from_millis(1);
+    assert_eq!(frame_wait(true, Duration::ZERO, false), TICK);
+    assert_eq!(
+        frame_wait(true, just_before, false),
+        Duration::from_millis(1)
+    );
+    assert_eq!(frame_wait(true, TICK * 2, false), Duration::ZERO);
+    assert_eq!(frame_wait(false, TICK * 2, false), TICK);
+}
+
+#[test]
+fn live_translation_just_after_source_draw_uses_the_same_short_deadline() {
+    let ms = Duration::from_millis;
+    // Source just drew. Translation follows at +1ms and audio at +17ms.
+    assert_eq!(frame_wait(true, ms(1), true), ms(15));
+    assert_eq!(frame_wait(true, ms(15), true), ms(1));
+    assert!(frame_wait(true, ms(16), true).is_zero());
+    assert!(frame_wait(true, ms(17), true).is_zero());
+    assert_eq!(frame_wait(true, ms(20), false), ms(20));
+    assert_eq!(frame_wait(false, ms(40), true), ms(20));
+}
+
+#[test]
 fn individual_removal_requires_the_confirmed_token() {
     for (kind, action) in [
         ("remove_profile", "remove"),

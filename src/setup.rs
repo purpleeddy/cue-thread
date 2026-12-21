@@ -534,6 +534,9 @@ impl Task<'_> {
             p["preset"] = crate::catalog::PRESETS.contains(&id).into();
             p["reason"] = json!(detail);
             p["slow"] = measured["slow"].clone();
+            if complete_sample(measured) {
+                p["limited"] = Device::limited_sample(measured).into();
+            }
             p["failed"] = measured["failed"].clone();
             p["asr_ratio"] = measured["asr_ratio"].clone();
             p["final_ms"] = measured["final_ms"].clone();

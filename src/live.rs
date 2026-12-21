@@ -305,7 +305,7 @@ pub fn run(
 }
 
 pub(crate) fn pcm_wakeups_enabled() -> bool {
-    crate::experiments::OPTIONS.audio_wake.as_deref() == Some("event")
+    crate::experiments::OPTIONS.audio_wake.as_deref() != Some("poll")
 }
 
 // A shared model owns separate SDK stream states, addressed only by source.
@@ -677,6 +677,15 @@ impl Lane {
         let wait = gate
             .pause()
             .saturating_sub(Duration::from_millis(quiet_ms as u64));
+        // With one frame left, the silence timer races the very next
+        // callback. Allow one old poll interval for delivery jitter only
+        // on stalled input. A complete frame or Finish bypasses this timer.
+        let frame = Duration::from_millis(gate.settings.frame_ms as u64);
+        let wait = if !wait.is_zero() && wait <= frame {
+            wait + CAPTURE_POLL
+        } else {
+            wait
+        };
         (self.audio_arrived + wait).saturating_duration_since(now)
     }
 
@@ -1086,6 +1095,9 @@ impl Decoder {
         if !best.trim().is_empty() {
             if models.english_captions() {
                 self.technical_drafts.observe(&mut best);
+                if finish {
+                    crate::translation::amount::restore_won_spacing(&self.hypothesis, &mut best);
+                }
             }
             // Repeated punctuation alone is not a boundary. Only a stable
             // formal Korean ending and a sustained level drop can split early.

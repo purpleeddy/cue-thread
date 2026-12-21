@@ -1,3 +1,8 @@
+#[cfg(all(feature = "private-cli", target_os = "macos"))]
+mod direct;
+#[cfg(all(feature = "private-cli", target_os = "macos"))]
+pub(crate) use direct::DirectRows;
+
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
@@ -10,7 +15,9 @@ use crate::{
     speakers::{Profile, Stage},
     translation::{
         CONTEXT_CANDIDATES, CONTEXT_ECHO_REVIEW, ContextTurn, MAX_CONTEXT_GAP_MS,
-        TranslationDiagnostics, cardinal, important_numbers, is_caption_review,
+        TranslationDiagnostics,
+        amount::{direction_preview, pending_scale_direction},
+        cardinal, important_numbers, is_caption_review,
     },
 };
 
@@ -207,6 +214,8 @@ impl AutomaticRoute {
 }
 
 struct Caption {
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    direct: bool,
     english_target: bool,
     #[cfg(feature = "private-cli")]
     review_version: u64,
@@ -269,6 +278,8 @@ impl Caption {
         Self {
             #[cfg(feature = "private-cli")]
             review_version: 0,
+            #[cfg(all(feature = "private-cli", target_os = "macos"))]
+            direct: false,
             english_target: false,
             #[cfg(feature = "private-cli")]
             reviewed_by: String::new(),
@@ -408,8 +419,19 @@ impl Caption {
         if self.finality.is_final()
             || self.korean.is_empty()
             || self.pause_after_preview
+            || (self.english_target && is_topic_preview(&self.translated_source))
+            || (!self.english_target && direction_preview(&self.translated_source))
             || now >= self.next_preview + UPDATE_INTERVAL
             || !source_prefix(&self.translated_source, &self.preview_text)
+        {
+            return false;
+        }
+        // A Korean predicate often supplies the meaning missing from the
+        // prefix. Refresh the full draft at normal spacing, without treating
+        // ASR punctuation as confirmation or releasing a withheld suffix.
+        if self.english_target
+            && self.preview_text == self.english
+            && (self.english.ends_with("습니다.") || self.english.ends_with("합니다."))
         {
             return false;
         }
@@ -881,6 +903,33 @@ impl Captions {
         );
     }
 
+    fn append(&mut self, caption: Caption) -> usize {
+        if self.entries.len() >= MAX_CAPTIONS {
+            let evicted = self.entries.remove(0);
+            self.translation_start = self.translation_start.saturating_sub(1);
+            self.history_order.take();
+            if evicted.finality.is_final() && evicted.translated_source != evicted.english {
+                self.translation_omitted += 1;
+            }
+            self.evicted_archive.push(evicted.archive());
+            self.dropped += 1;
+            self.evicted += 1;
+        }
+        let (start_ms, id) = (caption.start_ms, caption.id);
+        self.entries.push(caption);
+        let next = self.entries.len() - 1;
+        // Usually append. A delayed packet from the other channel can
+        // belong earlier in the same timeline.
+        if let Some(order) = self.history_order.get_mut() {
+            let at = order.partition_point(|&i| {
+                let c = &self.entries[i];
+                (c.start_ms, c.id) < (start_ms, id)
+            });
+            order.insert(at, next);
+        }
+        next
+    }
+
     pub fn ingest_piece(
         &mut self,
         source: InputSource,
@@ -923,36 +972,14 @@ impl Captions {
         let joined_fragment = merged.is_some();
         let text = merged.as_ref().map_or(text, |(_, merged)| merged.as_str());
         if index.is_none() {
-            if self.entries.len() >= MAX_CAPTIONS {
-                let evicted = self.entries.remove(0);
-                self.translation_start = self.translation_start.saturating_sub(1);
-                self.history_order.take();
-                if evicted.finality.is_final() && evicted.translated_source != evicted.english {
-                    self.translation_omitted += 1;
-                }
-                self.evicted_archive.push(evicted.archive());
-                self.dropped += 1;
-                self.evicted += 1;
-            }
-            self.entries.push(Caption::draft(
+            index = Some(self.append(Caption::draft(
                 source,
                 id,
                 start_ms,
                 end_ms,
                 qwen_available,
                 now,
-            ));
-            let next = self.entries.len() - 1;
-            // Usually append. A delayed packet from the other channel can
-            // belong earlier in the same timeline.
-            if let Some(order) = self.history_order.get_mut() {
-                let at = order.partition_point(|&i| {
-                    let c = &self.entries[i];
-                    (c.start_ms, c.id) < (start_ms, id)
-                });
-                order.insert(at, next);
-            }
-            index = Some(next);
+            )));
         }
         let index = index.unwrap();
         let caption = &mut self.entries[index];
@@ -975,11 +1002,15 @@ impl Captions {
                 caption.risk_changed = previous.iter().any(|word| !current.contains(word));
             }
         }
-        // A Latin draft may have been displayed verbatim before recognition
-        // settled on Korean. Only retain it while it still prefixes the speech.
-        if self.english_target
-            && !caption.translated_source.is_empty()
-            && crate::translation::latin_only(&caption.translated_source)
+        // A verbatim Latin draft or provisional topic must not stay on
+        // screen beside a different subject when a replacement fails.
+        if !caption.translated_source.is_empty()
+            && (if self.english_target {
+                crate::translation::latin_only(&caption.translated_source)
+                    || is_topic_preview(&caption.translated_source)
+            } else {
+                direction_preview(&caption.translated_source)
+            })
             && !source_prefix(&caption.translated_source, text)
         {
             caption.translated_source.clear();
@@ -1018,6 +1049,48 @@ impl Captions {
         if self.english_target && !is_final && !preview.ends_with(['.', '!', '?']) {
             preview.clear();
         }
+        // A single trailing syllable can grow into a different word or a
+        // negated date. Keep the real transcript and translate just the topic.
+        if self.english_target
+            && !is_final
+            && preview == text
+            && (caption.korean.is_empty() || is_topic_preview(&caption.translated_source))
+            && !caption.risk_changed
+            && let Some(topic) = korean_topic(&caption.english, text)
+        {
+            preview = format!("{topic}...");
+        }
+        if !self.english_target
+            && !is_final
+            && !preview.is_empty()
+            && let Some(direction) = pending_scale_direction(text).or_else(|| {
+                // The stable prefix can still omit a newly heard unit.
+                (preview != text)
+                    .then(|| pending_scale_direction(&preview))
+                    .flatten()
+            })
+        {
+            // "to two" can still be a valid prefix of "to two billion".
+            // Neither the visible amount nor its late reply is usable now.
+            let outdated = |s: &str| {
+                !s.is_empty()
+                    && source_prefix(direction, s)
+                    && s.split_whitespace()
+                        .nth(direction.split_whitespace().count())
+                        .is_some_and(|word| equivalent_word(word, "to"))
+            };
+            let retract = outdated(&caption.translated_source);
+            if outdated(&caption.in_flight_source) || retract {
+                caption.cancel_superseded();
+            }
+            if retract {
+                caption.translated_source.clear();
+                caption.translated_as_final = false;
+                caption.korean.clear();
+                caption.discard_cached_translation = true;
+            }
+            preview = format!("{direction}...");
+        }
         // A full first clause needs no extra debounce. Never shorten the
         // interval between refreshes, or the wait for a sensitive draft.
         if !is_final
@@ -1036,8 +1109,16 @@ impl Captions {
         // A final spelling correction over the same words supersedes that request.
         let same_range_correction =
             is_final && caption.candidate() != text && source_prefix(text, caption.candidate());
+        // The synthetic ellipsis never belongs to a confirmed number or date.
+        let pending_topic = is_final
+            && caption.translating
+            && if self.english_target {
+                is_topic_preview(&caption.in_flight_source)
+            } else {
+                direction_preview(&caption.in_flight_source)
+            };
         if !caption.candidate().is_empty()
-            && (!source_prefix(caption.candidate(), text) || same_range_correction)
+            && (!source_prefix(caption.candidate(), text) || same_range_correction || pending_topic)
         {
             caption.cancel_superseded();
             if !joined_fragment && caption.start_ms != start_ms {
@@ -1060,6 +1141,11 @@ impl Captions {
             if text.split_whitespace().count() <= 2
                 && !short_question
                 && !crate::translation::complete_short_reply(text)
+                && !(self.english_target
+                    && piece.finality == Finality::Confirmed
+                    && !joined_fragment
+                    && !caption.risk_changed
+                    && crate::translation::korean_reply(text))
             {
                 // A confirmed fragment may have already spent its grace period
                 // unchanged on screen. Corrections and sensitive words still wait.
@@ -1717,6 +1803,10 @@ impl Captions {
         self.service_failure.set(None);
         self.translation_start = 0;
         for caption in &mut self.entries {
+            #[cfg(all(feature = "private-cli", target_os = "macos"))]
+            if caption.direct {
+                continue;
+            }
             if caption.failed {
                 caption.failed = false;
                 caption.needs_review = false;
@@ -1856,6 +1946,47 @@ fn source_prefix(prefix: &str, source: &str) -> bool {
             .next()
             .is_some_and(|current| equivalent_word(word, current))
     })
+}
+
+fn is_topic_preview(source: &str) -> bool {
+    source.strip_suffix("...").is_some_and(korean_subject)
+}
+
+fn korean_subject(topic: &str) -> bool {
+    let Some((first, word)) = topic.split_once(' ') else {
+        return false;
+    };
+    matches!(
+        first,
+        "이" | "그" | "저" | "다음" | "이번" | "지난" | "현재" | "오늘" | "최소" | "최대"
+    ) && word.strip_suffix(['은', '는']).is_some_and(|noun| {
+        noun.chars().count() >= 2 && noun.chars().all(|c| ('가'..='힣').contains(&c))
+    })
+}
+
+fn korean_topic<'a>(previous: &str, text: &'a str) -> Option<&'a str> {
+    let body = text.strip_suffix('.')?;
+    // Avoid publishing successively larger guesses while a spoken amount
+    // grows from 이천 through 이 천만 원 to an unambiguous 2천만 원.
+    let first = previous.split_whitespace().next()?.trim_end_matches('.');
+    let anchored =
+        |topic: &str| topic.split_whitespace().next() == Some(first) && korean_subject(topic);
+    if let Some((topic, scale)) = body.rsplit_once(" 이 ")
+        && crate::translation::amount::won_scale_predicate(scale)
+    {
+        return anchored(topic).then_some(topic);
+    }
+    let (topic, tail) = body.rsplit_once(' ')?;
+    // Require an earlier anchor. Never abbreviate an explicit negative.
+    let short = tail.chars().count() == 1
+        && tail.starts_with(|c| ('가'..='힣').contains(&c))
+        && !matches!(tail, "안" | "못" | "않" | "말" | "없");
+    let digits = !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit());
+    let partial_scale = tail.ends_with(['십', '백', '천', '만', '억', '조'])
+        && tail
+            .chars()
+            .all(|c| "일이삼사오육칠팔구십백천만억조".contains(c));
+    ((short || digits || partial_scale) && anchored(topic)).then_some(topic)
 }
 
 fn korean_opening(previous: &str, text: &str) -> bool {

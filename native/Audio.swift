@@ -21,10 +21,10 @@ private var ctAudioWatermarks: [UInt32: CTAudioIdentity] = [:]
 
 @_cdecl("ct_audio_start")
 public func ctAudioStart(
-  _ session: UInt64, _ source: UInt32, _ epoch: UInt64,
+  _ session: UInt64, _ source: UInt32, _ epoch: UInt64, _ streaming: Bool,
   _ cb: @escaping @convention(c) (UInt64, UInt32, UInt64, UnsafePointer<CChar>?) -> Void
 ) {
-  ctRegisterAudio(session, source, epoch, standby: false, callback: cb)?.start()
+  ctRegisterAudio(session, source, epoch, standby: false, streaming: streaming, callback: cb)?.start()
 }
 
 @_cdecl("ct_audio_standby")
@@ -36,7 +36,7 @@ public func ctAudioStandby(
 }
 
 func ctRegisterAudio(
-  _ session: UInt64, _ source: UInt32, _ epoch: UInt64, standby: Bool,
+  _ session: UInt64, _ source: UInt32, _ epoch: UInt64, standby: Bool, streaming: Bool = false,
   callback: @escaping CTAudioCallback
 ) -> CTAudioSession? {
   guard source <= 1, !standby || source == 1 else { return nil }
@@ -47,7 +47,7 @@ func ctRegisterAudio(
     return nil
   }
   let next = CTAudioSession(
-    id: session, source: source, epoch: epoch, standby: standby, callback: callback)
+    id: session, source: source, epoch: epoch, standby: standby, streaming: streaming, callback: callback)
   let previous = ctAudioCurrent[source]
   ctAudioWatermarks[source] = identity
   ctAudioCurrent[source] = next
@@ -224,6 +224,8 @@ final class CTAudioSession: @unchecked Sendable {
   private let stateLock = NSLock()
   private var stopped = false
   private let standby: Bool
+  private let streaming: Bool
+  private var meterEndMs: Int64 = 0
   // Protected by stateLock. A nil stamp is closed. The host timestamp also
   // identifies each press to reject a delayed tap copy after release/repress.
   private var openedAt: UInt64?
@@ -266,13 +268,14 @@ final class CTAudioSession: @unchecked Sendable {
   private var consent: Consent?
 
   init(
-    id: UInt64, source: UInt32, epoch: UInt64, standby: Bool,
+    id: UInt64, source: UInt32, epoch: UInt64, standby: Bool, streaming: Bool,
     callback: @escaping CTAudioCallback
   ) {
     self.id = id
     self.source = source
     self.epoch = epoch
     self.standby = standby
+    self.streaming = streaming
     openedAt = standby ? nil : 0
     self.callback = callback
     ioQueue.setSpecific(key: ioQueueKey, value: ())
@@ -325,6 +328,7 @@ final class CTAudioSession: @unchecked Sendable {
       conversionBuffer = nil
       if !open { ring.discardPartialMillisecond() }
       notifiedEndMs = capturedEndMs
+      meterEndMs = capturedEndMs
       meterPeak = 0
       lastInput = Date()
       waitingMessageSent = false
@@ -454,12 +458,24 @@ final class CTAudioSession: @unchecked Sendable {
   }
 
   private func notifyPcmIfDue() {
-    guard eventsEnabled, capturedEndMs - notifiedEndMs >= 80, !isStopped else { return }
+    // Live consumes 20 ms packets. A 16 ms callback that crosses a packet
+    // boundary must not wait another 16 ms. Publish the real end, including
+    // the partial next packet. The local recognizer keeps its 80 ms cadence.
+    let due = streaming
+      ? capturedEndMs / 20 > notifiedEndMs / 20
+      : capturedEndMs - notifiedEndMs >= 80
+    guard eventsEnabled, due, !isStopped else { return }
     // The ring has already committed [0, end_ms). Rust can copy the exact
     // interval after its previous end with ct_audio_pcm, starting at zero.
     notifiedEndMs = capturedEndMs
-    emit(["type": "pcm", "end_ms": capturedEndMs, "peak": meterPeak])
-    meterPeak = 0
+    // The Live sender consumes 20 ms packets. Keep the UI meter at
+    // its original cadence even when PCM notifications are more frequent.
+    let showPeak = capturedEndMs - meterEndMs >= 80
+    emit(["type": "pcm", "end_ms": capturedEndMs, "peak": showPeak ? meterPeak : 0])
+    if showPeak {
+      meterEndMs = capturedEndMs
+      meterPeak = 0
+    }
   }
 
   private func setupHardware() throws {

@@ -67,6 +67,22 @@ dist/CueThread.app/Contents/MacOS/CueThread --benchmark-installed accurate
 dist/CueThread.app/Contents/MacOS/CueThread --check-local-translation
 ~~~
 
+### 로컬 음성 처리 지연 비교
+
+같은 실행 파일과 모델에서 입력 알림 방식만 바꿔 비교할 수 있습니다. FFmpeg와 공개 테스트 음원을 준비하고, 다른 모델 검사는 잠시 멈춰 주세요. 결과에는 원문과 번역문이 포함됩니다. 매번 새 결과 폴더를 사용하세요.
+
+~~~sh
+app=dist/CueThread.app/Contents/MacOS/CueThread
+CUETHREAD_EXPERIMENT_AUDIO_WAKE=poll "$app" --eval-meeting english.wav --recognition en --target ko --out .local/poll-en
+"$app" --eval-meeting english.wav --recognition en --target ko --out .local/event-en
+~~~
+
+한국어 음원은 `--recognition ko --target en`으로 두 실행의 순서를 바꿔 확인하세요. 기본 방식은 새 오디오가 도착할 때 인식 작업자를 깨웁니다. `poll`은 35ms마다 입력을 확인합니다.
+
+- `summary.json`의 `audio.asr_read_wait`는 각 오디오 묶음이 버퍼에 들어간 뒤 인식 작업자가 끝까지 읽기 시작할 때까지의 대기 시간입니다. 모델 준비와 앞선 연산으로 밀린 시간도 포함합니다. 밀리초 미만은 버리므로 0은 1ms 미만입니다. 마이크는 `microphone_audio.asr_read_wait`에서 확인합니다.
+- 실제 첫 번역과 최종 지연은 `caption_latency`에서 확인하세요. 입력 대기가 짧아져도 첫 번역이 빨라지는지는 별도로 측정해야 합니다.
+- `completed`와 `asr_drained`가 참이고 `caption_dropped`, `overwritten_unconsumed_samples`, `unavailable_reads`가 모두 0인지 확인하세요. `captions.jsonl`의 원문, 번역, 경고, 시작·종료 시각도 비교하세요.
+
 ### 개인용 CLI 번역 실험
 
 macOS에서 `private-cli`를 켜고 직접 빌드하면 **실험실**에서 외부 번역을 사용할 수 있습니다. 기본 빌드와 배포판에는 이 기능이 없습니다. 먼저 [기기의 음성 인식과 한국어 번역 모델](guide.md#모델-관리)을 준비하고, 사용할 공식 CLI에서 로그인하세요.
@@ -78,9 +94,80 @@ CUETHREAD_APP_OUTPUT=.local/private/CueThread.app CUETHREAD_SIGN_IDENTITY=- \
 .local/private/CueThread.app/Contents/MacOS/CueThread
 ~~~
 
-#### CLI 찾기와 연결
+#### 음성 인식 및 번역
 
-상단 모델 메뉴에서 **실험실**을 여세요. 연결 화면에는 설치 여부와 관계없이 세 서비스가 같은 순서로 표시됩니다.
+Codex Live는 한 세션에서 음성을 받아 원문과 번역문을 돌려줍니다. 개인용 빌드에서만 사용합니다. 공식 Codex CLI에 유료 ChatGPT 계정으로 로그인하고, 아래 명령으로 별도 Python 환경을 만든 뒤 앱을 다시 여세요. 공개 빌드와 로컬 번역에는 이 환경이 필요하지 않습니다.
+
+~~~sh
+live="$HOME/Library/Application Support/CueThread/Live"
+uv venv --python 3.12 "$live"
+uv pip install --python "$live/bin/python" 'aiortc==1.17.2'
+~~~
+
+1. 상단에서 한국어 또는 영어를 선택합니다. 원문도 보려면 설정에서 **번역문 + 원문**을 선택하세요.
+2. 모델 메뉴의 **실험실**에서 **Codex Live**를 선택하고 이번 세션에 음성을 보낼지 확인합니다.
+3. 시스템 소리 또는 계속 켜진 마이크 중 하나를 선택하고 **번역 시작**을 누릅니다. 연결이 끝난 뒤 선택한 입력의 음성이 OpenAI로 전송됩니다. 로컬 녹음 옵션을 꺼도 음성은 전송됩니다. 등록한 용어는 전송하지 않습니다.
+4. 중지하면 오디오 입력을 멈추고 남은 번역을 기다린 뒤 기기 번역으로 돌아갑니다. 연결 오류가 발생하면 받은 자막만 남깁니다. 다음 세션에 사용하려면 다시 허용하세요.
+
+구독 계정의 사용 한도가 적용됩니다. API 키 인증과 확인되지 않은 요금제는 거부합니다. 이 경로에서는 화자 구분과 누르고 말하기를 사용할 수 없습니다. 원문과 번역문의 문장 경계가 다르거나 말끝이 누락될 수 있습니다.
+
+공개 음원으로 실행 경로를 확인하려면 1~60초 길이의 16kHz 모노 s16le PCM 파일을 준비하세요. 아래 테스트는 지정된 음성을 외부로 전송합니다. 영어 음원은 목표 언어를 `ko`로 바꾸세요.
+
+~~~sh
+CUETHREAD_PUBLIC_PCM=/path/to/public-korean.pcm CUETHREAD_LIVE_TARGET=en \
+  cargo test --locked --features private-cli public_live_replay -- --ignored
+~~~
+
+이미 번역 대상으로 선택한 언어로 말하면 Codex가 번역문을 보내지 않을 수 있습니다. 이때 앱은 원문이 해당 언어로 판단되면 그대로 표시합니다. 한 문장 안에서 두 언어가 섞이거나 쉬지 않고 언어가 바뀌면 구분이 어려울 수 있습니다.
+
+공개 테스트 음원에서 따로 수집한 이벤트는 Codex에 다시 연결하지 않고 재생할 수 있습니다. 한 줄에 경과 시간(초), 공백, 브리지 이벤트를 기록하세요. 아래는 영어를 한국어로 번역한 예시입니다.
+
+~~~text
+0.32 {"event":"delta","role":"user","text":"Hello."}
+0.87 {"event":"delta","role":"assistant","text":"안녕하세요."}
+~~~
+
+~~~sh
+CUETHREAD_LIVE_TARGET=ko CUETHREAD_LIVE_LOGS=/path/to/public-english.log \
+  cargo test --locked --features private-cli replay_public_transcripts -- --ignored --nocapture
+~~~
+
+이 검사는 표시 중인 자막과 저장된 자막에서 공백을 제외한 원문과 번역문이 보존되는지 확인합니다. 문장별 의미가 맞는지는 출력된 원문과 번역문을 직접 대조하세요. 출력에 전문이 포함되므로 공개 가능한 자료만 사용하세요.
+
+#### Codex Live 양방향 평가
+
+macOS에서 [공개 평가 목록](../tests/fixtures/live_public.json)의 한국어 기술 발표 10개와 영어 기술·일반 회의 10개를 사용합니다. 목록의 `video`는 YouTube 동영상 ID입니다. 각 `start_ms`부터 18초를 16kHz 모노 PCM16 WAV로 준비해 `<id>.wav`로 저장하세요. 오디오는 저장소에 포함하지 않습니다.
+
+~~~sh
+# 기존 이벤트만 재생합니다. Codex에 연결하지 않습니다.
+python3 tests/live_benchmark.py .local/public-run
+
+# 아래 명령은 새 폴더에 기록하며 선택한 공개 음성을 Codex Live에 전송합니다.
+python3 tests/live_benchmark.py .local/new-run --send-public-audio .local/public-wav \
+  --only k6y_lR3yjg7k p08
+~~~
+
+`--only`를 생략하면 20개 모두 사용합니다. 전송 전에 선택한 모든 파일의 형식과 첫 18초의 PCM 해시를 검증합니다. 계정 연결과 오디오 전송은 앱의 구독 전용 경로를 사용합니다. 완료된 로그는 `<id>.log`, 미완료 로그는 `<id>.partial`로 남습니다.
+
+결과는 번역 대상 언어별로 나옵니다. `connect_ms`는 앱의 번역 시작 요청부터 공개 음원 재생 직전까지 걸린 시간입니다. `from_start_source_ms`와 `from_start_target_ms`는 연결 준비를 포함한 첫 원문·번역 수신 시간입니다. 연결 기록이 없는 이전 로그는 이 지표에서 제외하고 `missing`에 집계합니다.
+
+`source_ms`와 `target_ms`는 재생 시작부터 원문과 번역문에서 처음으로 문자나 숫자를 받을 때까지의 시간입니다. 연결 시간은 제외하고 음원 앞의 무음은 포함합니다. `first_caption_ms`는 같은 언어를 그대로 표시한 경우도 포함한 자막 생성 시점입니다. 화면이 실제로 그려지는 시간은 측정하지 않습니다.
+
+`same`은 원문과 번역문에 각각 한 행에서만 검출된 표현이 같은 행에 있는 경우입니다. `split`은 서로 다른 행, `ambiguous`는 여러 행에서 발견된 경우, `missing`은 한쪽 이상에서 찾지 못한 경우입니다. `#`으로 시작하는 항목은 숫자 검사에 포함합니다. 이 지표만으로 문장 정렬 정확도나 번역 품질을 판단할 수 없습니다. 긴 행과 반복 표현, `script_review`로 표시된 언어 혼입 후보는 원음 및 자막과 대조하세요.
+
+`target_cues_ms`는 최종 자막에서도 확인되는 핵심 표현이 번역 스트림에 한 번만 나타나고 이후에도 유지되기 시작한 시점입니다. 중간에 사라졌다가 다시 나오면 마지막으로 나타난 시점을 씁니다. 두 실행을 비교할 때 `target_cues`는 양쪽에서 모두 측정할 수 있는 표현만 짝지어 집계합니다. 누락이나 중복으로 제외한 수는 `excluded`에서 확인하세요. 한 음원에서 여러 표현을 측정할 수 있으며, 이 시각은 음원 시작 기준입니다.
+
+두 실행의 로그가 있으면 다음 명령으로 같은 음원끼리 비교합니다. 이 명령은 오디오를 전송하지 않습니다.
+
+~~~sh
+python3 tests/live_benchmark.py .local/new-run --baseline .local/public-run --only k6y_lR3yjg7k p08
+~~~
+
+`comparison`에서 `all`은 전체, `ko`와 `en`은 번역 대상 언어별 결과입니다. `median_delta_ms`는 음원별로 새 시간에서 기존 시간을 뺀 값의 중앙값입니다. 음수일수록 빨라진 것입니다. 어느 한쪽이라도 시간이 없으면 해당 지표의 양쪽 집계에서 빼고 `excluded`에 기록합니다. `changed_checks`에서 표현 검출 결과가 바뀐 사례를 확인할 수 있습니다.
+
+#### 텍스트 번역용 CLI 찾기와 연결
+
+한국어로 번역할 때 상단 모델 메뉴에서 **실험실**을 열고 **텍스트 번역**이 보이면 선택하세요. 연결 화면에는 설치 여부와 관계없이 세 서비스가 같은 순서로 표시됩니다.
 
 | 서비스 | 실행 파일 | 모델과 추론 수준 |
 |---|---|---|
@@ -116,7 +203,7 @@ CUETHREAD_APP_OUTPUT=.local/private/CueThread.app CUETHREAD_SIGN_IDENTITY=- \
 
 | 번역 방식 | 확인 버튼 | 영어 원문을 보내는 시점 |
 |---|---|---|
-| 선택한 문장 재번역 | **선택한 문장만 허용** | 기기에서 번역을 계속합니다. 확정된 자막에서 **다시 번역**을 누를 때만 그 문장을 보냅니다. |
+| 선택한 문장 재번역 | **선택한 문장만 허용** | 기기에서 번역을 계속합니다. 확정된 자막에서 **Codex로 다시 번역**처럼 서비스 이름이 표시된 버튼을 누를 때만 그 문장을 보냅니다. |
 | 새 문장 자동 번역 | **자동 번역 켜기** | 켠 뒤 시작한 발화의 영어 원문이 확정되면 선택한 모델이 바로 번역합니다. 이 문장의 기기 번역은 생략합니다. |
 
 <img src="guide/private-consent.png" width="410" alt="추론 수준과 번역 방식을 고르고 전송 정보를 확인하는 화면.">

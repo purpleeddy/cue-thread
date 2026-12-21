@@ -139,6 +139,8 @@ struct Pending {
 pub(crate) struct External {
     worker: Option<Worker>,
     inventory: Inventory,
+    #[cfg(target_os = "macos")]
+    live_runtime: bool,
     checking: bool,
     choices: Vec<Choice>,
     connection_attempt: u64,
@@ -192,6 +194,7 @@ impl External {
 
     #[cfg(target_os = "macos")]
     pub(crate) fn scanned(&mut self, inventory: Inventory) {
+        self.live_runtime = crate::private_providers::live_python().is_some();
         self.inventory = inventory;
         self.checking = false;
         self.connection_error = None;
@@ -205,6 +208,26 @@ impl External {
             self.return_local();
             self.notice = "CLI를 확인할 수 없어 기기 번역으로 전환했습니다.".into();
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn live_available(&self) -> bool {
+        self.worker.is_some() && self.installed("codex") && self.live_runtime
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn approve_live(&mut self, request: &super::Selection) -> bool {
+        if request.id != super::CODEX_LIVE
+            || !request.confirmed
+            || !request.automatic
+            || !request.effort.is_empty()
+            || request.consent_version != Some(self.consent_version)
+            || !self.live_available()
+        {
+            return false;
+        }
+        self.reset_session();
+        true
     }
 
     fn installed(&self, id: &str) -> bool {

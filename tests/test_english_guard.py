@@ -83,6 +83,33 @@ class EnglishGuardTest(unittest.TestCase):
         self.assertEqual(result["passed"], code == 0)
         return result
 
+    def test_post_run_wait_stats_do_not_mask_mismatched_audio_counters(self):
+        for folder in (self.old, self.new):
+            self.replay(folder, meta={"microphone_track": "mic.wav"},
+                        summary={"microphone_samples": 32000, "microphone_audio": dict(
+                            consumed_samples=32000, produced_samples=32000,
+                            overwritten_unconsumed_samples=0, unavailable_reads=0)})
+        path = self.new / "summary.json"
+        data = json.loads(path.read_text())
+        for track in ("audio", "microphone_audio"):
+            data[track]["asr_read_wait"] = {"count": 17, "p95_ms": 5}
+        path.write_text(json.dumps(data))
+        self.run_guard()
+        for track in ("audio", "microphone_audio"):
+            data[track]["consumed_samples"] -= 1
+            path.write_text(json.dumps(data))
+            self.run_guard(code=2)
+            data[track]["consumed_samples"] += 1
+
+    def test_agreeing_events_cannot_hide_lost_microphone_input(self):
+        for folder in (self.old, self.new):
+            self.replay(folder, meta={"microphone_track": "mic.wav"},
+                        summary={"microphone_samples": 32000, "microphone_audio": dict(
+                            consumed_samples=0 if folder == self.new else 32000,
+                            produced_samples=32000, overwritten_unconsumed_samples=0,
+                            unavailable_reads=0)})
+        self.run_guard(code=2)
+
     def test_legacy_metadata_must_unambiguously_identify_english(self):
         self.replay(self.new, meta={"bilingual": False})
         events = self.old / "events.jsonl"

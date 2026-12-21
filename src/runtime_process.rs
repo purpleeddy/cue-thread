@@ -103,6 +103,13 @@ impl Drop for Process {
 pub(crate) fn line_channel(
     reader: impl Read + Send + 'static,
 ) -> mpsc::Receiver<Result<Vec<u8>, String>> {
+    line_channel_with_wake(reader, || {})
+}
+
+pub(crate) fn line_channel_with_wake(
+    reader: impl Read + Send + 'static,
+    wake: impl Fn() + Send + 'static,
+) -> mpsc::Receiver<Result<Vec<u8>, String>> {
     let (tx, rx) = mpsc::sync_channel(4);
     thread::spawn(move || {
         let mut reader = BufReader::new(reader);
@@ -122,6 +129,7 @@ pub(crate) fn line_channel(
                     if tx.send(Ok(line)).is_err() {
                         break;
                     }
+                    wake();
                 }
                 Err(_) => {
                     let _ = tx.send(Err("로컬 작업자 출력 연결이 끊겼습니다.".into()));
