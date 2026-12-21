@@ -1,3 +1,5 @@
+export const speakers = ['아늑한 잎새', '선선한 블루베리']
+
 export const examples = [
   [
     ['Can everyone see my screen?', '제 화면이 다들 보이시나요?'],
@@ -24,8 +26,11 @@ export function speeches(n, target = 'ko', both = false) {
       const source = sources[n][k]
       const original = both && source !== target ? `<p lang="${source}">${source === 'en' ? en : ko}</p>` : ''
       const other = n === 0 && k === 1
-      const label = n === 0 ? (other ? '화자 2' : '화자 1') : n === 1 ? '강의자' : '내레이션'
-      return `<div class="speech ${other ? 'other' : ''}"><div><time>00:0${k * 4}</time><b></b>${label}<span>시스템 소리</span></div><strong lang="${target}">${target === 'en' ? en : ko}</strong>${original}</div>`
+      const avatar = other ? 1 : 0
+      const label = n === 0
+        ? `<img src="./speaker-${avatar}.svg" alt="">${speakers[avatar]}`
+        : `<b></b>${n === 1 ? '강의자' : '내레이션'}`
+      return `<div class="speech ${other ? 'other' : ''}"><div><time>00:0${k * 4}</time>${label}<span>시스템 소리</span></div><strong lang="${target}">${target === 'en' ? en : ko}</strong>${original}</div>`
     })
     .join('')
 }

@@ -123,9 +123,21 @@ test('Labs identifies the private Mac build and explains audio consent separatel
   assert.match(labs, /실험실 → Codex Live/)
   assert.match(labs, /구독 중인 ChatGPT 계정으로 로그인/)
   assert.match(labs, /시스템 소리와 항상 켜진 마이크 중 하나만/)
-  assert.match(labs, /OpenAI로 전송/)
-  assert.match(labs, /녹음을 꺼도 음성은 전송/)
+  assert.match(labs, /선택한 입력의 음성과 번역 언어를 OpenAI로 보냅니다/)
+  assert.match(labs, /녹음 파일은 기기에 저장되지 않습니다/)
+  assert.match(labs, /실시간 번역을 위한 음성 전송은 계속됩니다/)
+  assert.match(labs, /등록한 용어는 OpenAI로 보내지 않습니다/)
   assert.match(labs, /중지하면 기기 번역으로 돌아갑니다/)
   assert.doesNotMatch(labs, /releases\/latest\/download/)
   assert.doesNotMatch(html, /대화는 내 기기에만/)
+})
+
+test('Meeting captions and the speaker card share the current app nicknames and avatars', () => {
+  for (const [id, name] of ['아늑한 잎새', '선선한 블루베리'].entries()) {
+    const tag = new RegExp(`speaker-${id}[.]svg"[^>]*>${name}`)
+    assert.match(html.split('class="people art"')[1].split('</div>')[0], tag)
+    for (const target of ['ko', 'en']) assert.match(speeches(0, target, true), tag)
+  }
+  assert.doesNotMatch(html, /느긋한 고양이|다정한 곰|화자 [12]/)
+  assert.ok(html.indexOf('id="demo"') < html.indexOf('class="story wrap block"'))
 })

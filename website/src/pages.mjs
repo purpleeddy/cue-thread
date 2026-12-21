@@ -1,4 +1,4 @@
-import { speeches, examples } from './examples.mjs'
+import { speeches, examples, speakers } from './examples.mjs'
 import { icon as i } from './icons.mjs'
 
 const repo = 'https://github.com/purpleeddy/cue-thread'
@@ -89,7 +89,7 @@ const features = [
     '내 컴퓨터에서 번역',
     '기기 번역은 모델을 설치한 뒤 인터넷 없이도 쓸 수 있습니다. 음성, 자막, 등록한 용어는 기기에만 남습니다.',
   ],
-  ['mic', '화자별 이름표', '화자 구분 모델을 추가하면 같은 회의에서 목소리별로 별명과 아이콘을 붙여 줍니다.'],
+  ['mic', '화자 구분', '화자 구분 모델을 설치하면 말하는 사람이 바뀔 때마다 자막에 별명과 아이콘이 표시됩니다.'],
   ['book', '용어와 이름', '한국어로 번역할 때 쓸 영어 용어와 이름을 원하는 한글 표기로 등록하세요.'],
   [
     'history',
@@ -100,7 +100,7 @@ const features = [
 function illustration(n) {
   if (n === 0) return `<div class="local art">${wave}<b></b><span>${i('lock', 29)}</span><b></b>${wave}</div>`
   if (n === 1)
-    return `<div class="people art"><span><img src="./speaker-0.svg" width="30" height="30" alt="">느긋한 고양이</span><span><img src="./speaker-1.svg" width="30" height="30" alt="">다정한 곰</span></div>`
+    return `<div class="people art"><span><img src="./speaker-0.svg" width="30" height="30" alt="">${speakers[0]}</span><span><img src="./speaker-1.svg" width="30" height="30" alt="">${speakers[1]}</span></div>`
   if (n === 2)
     return `<div class="term art"><span>CueThread</span> ${i('arrow')} <strong>큐스레드</strong></div>`
   return `<div class="track art">${i('play', 20)}00:11 <div>${Array.from({ length: 48 }, (_, k) => `<b style="height:${Math.round(5 + Math.abs(Math.cos(k * 13) * Math.sin(k * 0.21)) * 30)}px"></b>`).join('')}</div></div>`
@@ -137,7 +137,10 @@ const labs = `<section id="labs" class="wrap block" aria-labelledby="labs-title"
   </div>
  </div>
  <div class="labs-info">
-  <p><strong>음성 전송</strong> 동의 후 번역을 시작하면 선택한 음성이 OpenAI로 전송됩니다. 녹음을 꺼도 음성은 전송됩니다. 등록한 용어는 보내지 않습니다.</p>
+  <dl>
+   <dt>음성 전송</dt><dd>동의 후 번역을 시작하면 선택한 입력의 음성과 번역 언어를 OpenAI로 보냅니다.</dd>
+   <dt>기기 녹음</dt><dd>‘이번 번역 녹음’을 끄면 녹음 파일은 기기에 저장되지 않습니다. 실시간 번역을 위한 음성 전송은 계속됩니다.</dd>
+  </dl>
   <details><summary>Codex Live 사용 방법 ${i('plus', 19)}</summary>
    <ol>
     <li>현재 CueThread의 Codex Live 연동은 Mac 개인용 빌드에서 지원합니다. 공개 설치 파일에는 포함되지 않습니다.</li>
@@ -145,7 +148,7 @@ const labs = `<section id="labs" class="wrap block" aria-labelledby="labs-title"
     <li>번역 언어를 고른 뒤 모델 메뉴에서 <b>실험실 → Codex Live</b>를 선택하고 이번 번역에 한해 음성 전송을 허용하세요.</li>
     <li>시스템 소리와 항상 켜진 마이크 중 하나만 켜고 <b>번역 시작</b>을 누르세요. 중지하면 기기 번역으로 돌아갑니다.</li>
    </ol>
-   <p>화자 구분과 누르고 말하기는 지원하지 않습니다. 원문과 번역문의 문장이 다른 위치에서 나뉘거나 말끝이 빠질 수 있습니다.</p>
+   <p>등록한 용어는 OpenAI로 보내지 않습니다. 화자 구분과 누르고 말하기는 지원하지 않습니다. 원문과 번역문의 문장이 다른 위치에서 나뉘거나 말끝이 빠질 수 있습니다.</p>
   </details>
  </div>
 </section>`

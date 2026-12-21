@@ -733,8 +733,10 @@ header .primary svg {
   height: 1.55cqw;
   border-radius: 50%;
 }
-.other b {
-  background: #8952da;
+.speech img {
+  width: 4.2cqw;
+  height: 4.2cqw;
+  border-radius: 1cqw;
 }
 .other > div {
   color: #7b46b7;
@@ -1004,10 +1006,6 @@ small {
 }
 .people span:first-child {
   transform: translateX(-18px) rotate(-5deg);
-}
-.people > span:nth-child(2) b {
-  color: #6e2e8c;
-  background: #edccff;
 }
 .term span {
   color: var(--fg);
@@ -2081,9 +2079,29 @@ html:has(dialog[open]) {
   line-height: 1.7;
   color: var(--muted);
 }
-.labs-info strong {
-  color: var(--fg);
-  margin-right: 6px;
+.labs-info dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 20px;
+  font-size: 16px;
+  line-height: 1.65;
+}
+.labs-info dt {
+  font-weight: 650;
+}
+.labs-info dd {
+  margin: 0;
+  color: var(--muted);
+}
+@media (max-width: 600px) {
+  .labs-info dl {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .labs-info dt:not(:first-child) {
+    margin-top: 10px;
+  }
 }
 .labs-info details {
   margin-top: 18px;
