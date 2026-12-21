@@ -168,12 +168,17 @@ mod tests {
             data: [0x80, 0x3f].repeat(96 * 3),
         };
         let mut x = [0f32; 96 * 4];
-        for (t, row) in x.chunks_exact_mut(96).enumerate() {
+        for (t, row) in x.as_chunks_mut::<96>().0.iter_mut().enumerate() {
             row[..4].copy_from_slice(&[1e20, -1e20, t as f32, 1.]);
             row[16..20].copy_from_slice(&[-1e20, 1e20, 1., -1.]);
             row[32..36].copy_from_slice(&[1., 2., -0., f32::from_bits(1)]);
         }
-        for (row, got) in x.chunks_exact(96).zip(p.batch(&x).unwrap().chunks_exact(3)) {
+        for (row, got) in x
+            .as_chunks::<96>()
+            .0
+            .iter()
+            .zip(p.batch(&x).unwrap().as_chunks::<3>().0)
+        {
             assert_eq!(&p.apply(row).unwrap(), got);
         }
     }

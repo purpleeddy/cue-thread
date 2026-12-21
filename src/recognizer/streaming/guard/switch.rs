@@ -212,7 +212,7 @@ struct Pause {
 fn intervals(audio: &[f32], syllables: usize) -> Option<Vec<Interval>> {
     // The 95th percentile of frame energy sets a gain-relative threshold.
     // Ignore a partial frame for scoring but include it in a final slice.
-    let frames = audio.chunks_exact(FRAME);
+    let frames = audio.as_chunks::<FRAME>().0;
     let len = frames.len();
     let mut power = [0.; MAX_FRAMES];
     for (slot, frame) in power.get_mut(..len)?.iter_mut().zip(frames) {

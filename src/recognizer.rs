@@ -97,7 +97,9 @@ fn pcm(encoded: &str, max_samples: usize, allow_empty: bool) -> Result<Vec<f32>>
         return Err(INPUT_ERROR);
     }
     Ok(bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])) / 32768.)
         .collect())
 }

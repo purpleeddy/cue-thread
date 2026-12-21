@@ -47,7 +47,12 @@ fn all_rewinds_match_serial_kv_and_the_next_actual_token_bitwise() {
         .collect();
     let mut want = input.clone();
     let mut reference = cache();
-    for (x, a) in want.chunks_exact_mut(D).zip(angles.chunks_exact(HEAD / 2)) {
+    for (x, a) in want
+        .as_chunks_mut::<D>()
+        .0
+        .iter_mut()
+        .zip(angles.as_chunks::<{ HEAD / 2 }>().0)
+    {
         layer.apply(x, a, &mut reference).unwrap();
     }
     for rows in 2..=BLOCK {

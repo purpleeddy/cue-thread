@@ -55,7 +55,9 @@ fn samples(request: &Value, min: usize, max: usize) -> Result<Vec<f32>, ()> {
         return Err(());
     }
     Ok(raw
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.)
         .collect())
 }
@@ -71,7 +73,9 @@ fn microphone(vad: &mut Detector<'_>, request: &Value) -> Result<bool, ()> {
     // frames to avoid over-amplifying the onset of a short reply.
     let gain = if isolated {
         let peak = pcm
-            .chunks_exact(320)
+            .as_chunks::<320>()
+            .0
+            .iter()
             .map(|frame| (frame.iter().map(|x| x * x).sum::<f32>() / 320.).sqrt())
             .fold(0f32, f32::max);
         (3000. / (32768. * peak).max(1.)).clamp(4., 16.)
@@ -327,13 +331,15 @@ mod tests {
             .unwrap()
         };
         let raw: Vec<u8> = samples.iter().flat_map(|x| x.to_le_bytes()).collect();
-        for frame in raw.chunks_exact(2560) {
+        for frame in raw.as_chunks::<2560>().0 {
             assert!(!process(&mut vad, frame, false));
         }
         let clip = include_bytes!("../../support/sample.pcm");
         let detected = clip
-            .chunks_exact(2560)
-            .filter(|frame| process(&mut vad, frame, false))
+            .as_chunks::<2560>()
+            .0
+            .iter()
+            .filter(|&frame| process(&mut vad, frame, false))
             .count();
         assert!(
             (60..=75).contains(&detected),

@@ -126,7 +126,9 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
             );
         }
         let mut pcm: Vec<_> = raw
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| i16::from_le_bytes([p[0], p[1]]))
             .collect();
         pcm.resize(pcm.len() + 16000, 0);

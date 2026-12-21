@@ -110,7 +110,9 @@ fn clip(name: &str, digest: &str, seconds: f64) -> Vec<i16> {
             b"data" => {
                 assert!(format_ok && len.is_multiple_of(2));
                 return content
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .take((seconds * 16000.) as usize)
                     .map(|x| i16::from_le_bytes([x[0], x[1]]))
                     .collect();

@@ -408,11 +408,11 @@ impl Packets {
                 buffer.end_ms * 16 + (self.tail.len() + packet.len()) as i64;
         }
         self.tail.extend(packet);
-        let mut blocks = self.tail.chunks_exact(BLOCK);
-        for block in &mut blocks {
+        let (blocks, remainder) = self.tail.as_chunks::<BLOCK>();
+        for block in blocks {
             capture.commit(generation, block);
         }
-        let consumed = self.tail.len() - blocks.remainder().len();
+        let consumed = self.tail.len() - remainder.len();
         self.tail.drain(..consumed);
         Ok(true)
     }

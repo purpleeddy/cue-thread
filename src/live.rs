@@ -1246,7 +1246,7 @@ struct SpeechGate {
 fn modulated(pcm: &[i16]) -> bool {
     let mut min = i64::MAX;
     let mut max = 0;
-    for block in pcm.chunks_exact(320) {
+    for block in pcm.as_chunks::<320>().0 {
         let energy: i64 = block.iter().map(|&v| i64::from(v) * i64::from(v)).sum();
         min = min.min(energy);
         max = max.max(energy);

@@ -227,8 +227,8 @@ impl audio::Stream for Recording<'_> {
                 data.chunks_exact(frame_size)
                     .map(|bytes| {
                         let samples = &mut frame[..self.device.channels as usize];
-                        for (sample, bytes) in samples.iter_mut().zip(bytes.chunks_exact(4)) {
-                            *sample = f32::from_le_bytes(bytes.try_into().unwrap());
+                        for (sample, bytes) in samples.iter_mut().zip(bytes.as_chunks::<4>().0) {
+                            *sample = f32::from_le_bytes(*bytes);
                         }
                         mono(samples)
                     })

@@ -150,7 +150,7 @@ mod tests {
             assert_eq!(actual.len(), 129);
             for (row, result) in projection.data.chunks_exact(2 * width).zip(actual) {
                 let mut sums = [0f32; 16];
-                for (i, bytes) in row.chunks_exact(2).enumerate() {
+                for (i, bytes) in row.as_chunks::<2>().0.iter().enumerate() {
                     let value = f32::from_le_bytes([0, 0, bytes[0], bytes[1]]);
                     sums[i % 16] += value * x[i];
                 }

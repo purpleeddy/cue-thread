@@ -588,7 +588,9 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
     }
     let audio = std::fs::read(path).map_err(|error| error.to_string())?;
     let pcm = audio
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
         .collect::<Vec<_>>();
     let source_clock = Instant::now();
@@ -1151,7 +1153,9 @@ fn spawn_decoder(
                     return Err("FFmpeg returned an incomplete S16LE sample.".into());
                 }
                 let mut pcm = bytes[..length]
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
                     .collect::<Vec<_>>();
                 samples += pcm.len() as u64;

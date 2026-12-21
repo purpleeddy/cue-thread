@@ -29,7 +29,7 @@ impl Cache {
         // future scores can change the GEMV or softmax reduction order.
         let past = self.keys.len() / KV - q.len() / WIDTH;
         let mut result = Vec::with_capacity(q.len());
-        for (i, query) in q.chunks_exact(WIDTH).enumerate() {
+        for (i, query) in q.as_chunks::<WIDTH>().0.iter().enumerate() {
             let end = (past + i + 1) * KV;
             result.extend(attention(
                 query,
@@ -56,8 +56,11 @@ fn rewind(cache: &mut [Cache], offset: &mut usize, discarded: usize) {
 
 // The three position axes have identical indices for this ASR prompt.
 fn rotary(x: &mut [f32], width: usize, angles: &[(f32, f32)]) {
-    for (row, positions) in x.chunks_exact_mut(width).zip(angles.chunks_exact(HEAD / 2)) {
-        for head in row.chunks_exact_mut(HEAD) {
+    for (row, positions) in x
+        .chunks_exact_mut(width)
+        .zip(angles.as_chunks::<{ HEAD / 2 }>().0)
+    {
+        for head in row.as_chunks_mut::<HEAD>().0 {
             let (a, b) = head.split_at_mut(HEAD / 2);
             for (i, &(sin, cos)) in positions.iter().enumerate() {
                 (a[i], b[i]) = (a[i] * cos - b[i] * sin, b[i] * cos + a[i] * sin);
@@ -236,7 +239,7 @@ impl Decoder {
             } else {
                 self.embed.batch(&last)?
             };
-            for (i, scores) in logits.chunks_exact(VOCAB).enumerate() {
+            for (i, scores) in logits.as_chunks::<VOCAB>().0.iter().enumerate() {
                 let token = greedy(scores)?;
                 raw.push(token);
                 if matches!(token, END_OF_TEXT | IM_END) {

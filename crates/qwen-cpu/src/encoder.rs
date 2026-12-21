@@ -132,8 +132,10 @@ const CHUNKS_PER_WINDOW: usize = WINDOW / TOKENS;
 impl Cache {
     fn common_chunks(&self, features: &[f32]) -> usize {
         self.features
-            .chunks_exact(FEATURE_CHUNK)
-            .zip(features.chunks_exact(FEATURE_CHUNK))
+            .as_chunks::<FEATURE_CHUNK>()
+            .0
+            .iter()
+            .zip(features.as_chunks::<FEATURE_CHUNK>().0)
             .take_while(|(a, b)| a.iter().zip(*b).all(|(x, y)| x.to_bits() == y.to_bits()))
             .count()
     }

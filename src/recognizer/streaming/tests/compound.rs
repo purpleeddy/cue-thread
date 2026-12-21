@@ -64,7 +64,7 @@ fn streamed(script: Script, auto: bool, hint: &str, delay: bool) -> (String, usi
     let pcm: Vec<_> = (0..3 * RATE)
         .map(|i| i as f32 / (3 * RATE) as f32)
         .collect();
-    for (i, chunk) in pcm.chunks_exact(FIRST).enumerate() {
+    for (i, chunk) in pcm.as_chunks::<FIRST>().0.iter().enumerate() {
         let result = engine.append(0, chunk, i == 5, delay && i == 2).unwrap();
         if i < 5 {
             assert_eq!(engine.model.calls, 0);
@@ -156,7 +156,7 @@ fn one_second_appends_and_empty_final_flush_use_the_same_audio() {
     let mut engine = Streaming::new(Script::default(), false);
     engine.later = None;
     engine.start(0, "", false).unwrap();
-    for chunk in pcm.chunks_exact(RATE) {
+    for chunk in pcm.as_chunks::<RATE>().0 {
         let result = engine.append(0, chunk, false, false).unwrap();
         assert_eq!(result.chunks, 2);
     }

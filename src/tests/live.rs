@@ -59,7 +59,9 @@ fn isolated_speech_checks_reset_between_system_responses() {
     )
     .expect("load local speech detector");
     let speech: Vec<_> = include_bytes!("../../support/sample.pcm")
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take(24_000)
         .map(|x| i16::from_le_bytes([x[0], x[1]]))
         .collect();
@@ -90,18 +92,22 @@ fn microphone_rejects_click_and_hum_then_accepts_speech() {
         *x = (100.0 * (std::f64::consts::TAU * 60.0 * i as f64 / 16000.0).sin()) as i16;
     }
     let mut baseline = SpeechGate::default();
-    for (i, frame) in noise.chunks_exact(1280).enumerate() {
+    for (i, frame) in noise.as_chunks::<1280>().0.iter().enumerate() {
         baseline.push(i as i64 * 80, frame);
         assert_eq!(gate.push(i as i64 * 80, frame), Frame::Silence);
     }
     assert!(baseline.open);
     let speech: Vec<_> = include_bytes!("../../support/sample.pcm")
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|x| i16::from_le_bytes([x[0], x[1]]))
         .collect();
     assert!(
         speech
-            .chunks_exact(1280)
+            .as_chunks::<1280>()
+            .0
+            .iter()
             .enumerate()
             .any(|(i, f)| gate.push(4000 + i as i64 * 80, f) == Frame::Opened)
     );
@@ -1270,13 +1276,15 @@ fn recorded_playback_reaches_the_production_audio_gate() {
     let path = std::env::var_os("CUETHREAD_TEST_PCM").expect("Set CUETHREAD_TEST_PCM");
     let pcm = std::fs::read(path)
         .unwrap()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
         .collect::<Vec<_>>();
     let mut gate = SpeechGate::default();
     let mut segments = Vec::new();
     let mut wall_ms = 0;
-    for frame in pcm.chunks_exact(FRAME_MS as usize * SAMPLES_PER_MS) {
+    for frame in pcm.as_chunks::<{ FRAME_MS as usize * SAMPLES_PER_MS }>().0 {
         if gate.push(wall_ms, frame) == Frame::End {
             segments.push((gate.start_ms, wall_ms + FRAME_MS));
             gate.reset();

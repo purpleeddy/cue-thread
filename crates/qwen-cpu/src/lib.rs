@@ -148,8 +148,10 @@ mod tests {
         assert!(recognizer.transcribe(&[0.; 160], None, 0).is_err());
         assert!(recognizer.transcribe(&vec![0.; 480001], None, 768).is_err());
         let pcm: Vec<_> = include_bytes!("../../../support/sample.pcm")
-            .chunks_exact(2)
-            .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32768.)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|s| i16::from_le_bytes(*s) as f32 / 32768.)
             .collect();
         for language in [Some("English"), None] {
             let start = std::time::Instant::now();
@@ -170,8 +172,10 @@ mod tests {
         let mut cache = encoder::Cache::default();
         let mut draft = Draft::default();
         let pcm: Vec<_> = include_bytes!("../../../support/sample.pcm")
-            .chunks_exact(2)
-            .map(|v| f32::from(i16::from_le_bytes([v[0], v[1]])) / 32768.)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|v| f32::from(i16::from_le_bytes(*v)) / 32768.)
             .collect();
         let en = Some("English");
         // The second input grows normally. The third starts somewhere
@@ -200,8 +204,10 @@ mod tests {
         let model = Arc::new(Recognizer::load(Path::new(&root)).unwrap());
         let mut turn = model.utterance();
         let mut pcm: Vec<_> = include_bytes!("../../../support/sample.pcm")
-            .chunks_exact(2)
-            .map(|v| f32::from(i16::from_le_bytes([v[0], v[1]])) / 131_072.)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|v| f32::from(i16::from_le_bytes(*v)) / 131_072.)
             .cycle()
             .take(160_000)
             .collect();

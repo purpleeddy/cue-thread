@@ -177,7 +177,9 @@ fn score_streaming_recognition() -> Result<(), String> {
             return Err(fail());
         }
         let audio: Vec<_> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|s| i16::from_le_bytes([s[0], s[1]]))
             .collect();
         model.stream_start()?;

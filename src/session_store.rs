@@ -657,7 +657,7 @@ fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
         schema_version: SCHEMA,
         id: save.id,
         title: if title.trim().is_empty() {
-            format!("{} {} 번역", &stamp[..10], &stamp[11..16].replace('-', ":"))
+            format!("{} {} 번역", &stamp[..10], stamp[11..16].replace('-', ":"))
         } else {
             title
         },

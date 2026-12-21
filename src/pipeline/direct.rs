@@ -467,7 +467,9 @@ mod tests {
             std::env::var_os("CUETHREAD_PUBLIC_PCM").expect("set a public 16kHz s16le sample");
         let pcm: Vec<i16> = std::fs::read(path)
             .unwrap()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|x| i16::from_le_bytes([x[0], x[1]]))
             .collect();
         let duration = pcm.len() / 16;
