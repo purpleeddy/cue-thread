@@ -353,6 +353,10 @@
           <span id="labs-status" role="status"></span>
           <button id="manage-connections" type="button" class="text-button" aria-controls="translation-providers" hidden>연결 관리</button>
         </div>
+        <div id="labs-inputs" role="group" aria-label="전송할 데이터" hidden>
+          <button type="button" id="labs-audio" aria-controls="speech-services">음성 인식 및 번역</button>
+          <button type="button" id="labs-text" aria-controls="translation-providers component-list">텍스트 번역</button>
+        </div>
         <p id="labs-description" class="menu-note">음성은 이 기기에서 인식하고 허용한 영어 원문만 보냅니다.</p>
         <div id="labs-active" hidden>
           <span id="labs-model"></span>
@@ -366,6 +370,7 @@
       </label>
     </div>
     <div id="translation-browse">
+      <section id="speech-services" aria-labelledby="labs-audio" hidden></section>
       <section id="translation-providers" aria-label="서비스 연결 관리" hidden>
         <div id="provider-actions" role="list" aria-label="지원하는 CLI"></div>
         <div class="provider-info">
@@ -416,6 +421,38 @@
       <div id="local-caution" hidden>
         <p id="local-warning" class="menu-note" role="alert"></p>
         <button type="button" id="confirm-local" class="library-primary">계속 사용하기</button>
+      </div>
+      <div id="speech-options" hidden>
+        <div id="speech-scope">
+          <div class="speech-route">
+            <div id="speech-input">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path id="speech-input-icon"/></svg>
+              <span id="speech-input-label"></span>
+              <small id="speech-alternative" hidden></small>
+            </div>
+            <svg class="speech-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-5-5 5 5-5 5"/></svg>
+            <div class="speech-destination">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 19H6a5 5 0 0 1-.6-10A7 7 0 0 1 19 10a4.5 4.5 0 0 1-.5 9H17M12 21V11m-4 4 4-4 4 4"/></svg>
+              <span id="speech-provider"></span>
+            </div>
+            <svg class="speech-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-5-5 5 5-5 5"/></svg>
+            <div>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M6 12h3m3 0h6M6 16h7m3 0h2"/></svg>
+              <span id="speech-output"></span>
+            </div>
+          </div>
+          <p id="speech-input-note" aria-live="polite" hidden></p>
+          <dl class="speech-data">
+            <dt>번역 중 전송</dt><dd>입력 음성 · 번역 언어</dd>
+            <dt>전송 안 함</dt><dd>등록한 용어</dd>
+          </dl>
+        </div>
+        <details id="speech-details">
+          <summary id="speech-account"></summary>
+          <p class="menu-note" id="speech-login"></p>
+          <p class="menu-note">시스템 소리나 마이크(계속 켬) 중 하나만 사용합니다. 번역을 중지하면 기기 번역으로 돌아갑니다.</p>
+        </details>
+        <button type="button" id="confirm-speech" class="library-primary" aria-describedby="speech-scope speech-account">이번 세션에만 음성 전송 허용</button>
       </div>
       <div id="external-options" hidden>
         <label class="effort-row" id="effort-row">추론 수준<select id="translation-effort"></select></label>

@@ -46,7 +46,7 @@ function createShortcutControls({ $, dom, getState, post, setText, modalOpen, po
   const holding = () => ptt()?.mode === 'hold';
   // A user can try the shortcut while viewing its settings. Capturing a new
   // binding or opening any other dialog must never start a window press.
-  const enabled = () => holding() && ptt().session > 0 && !editing && (menu.open || !modalOpen());
+  const enabled = () => !mic.disabled && holding() && ptt().session > 0 && !editing && (menu.open || !modalOpen());
   const isFunction = key => /^(Shift\+)?F([1-9]|1\d|20)$/.test(key)
     && (mac || !key.endsWith('F12'));
   const isModifier = key => mac && Object.hasOwn(rightKeys, key);
@@ -241,7 +241,7 @@ function createShortcutControls({ $, dom, getState, post, setText, modalOpen, po
     const key = $('mic-key');
     const alert = $('ptt-alert');
     options.hidden = !value;
-    options.disabled = state.phase === 'finishing';
+    options.disabled = mic.disabled;
     if ((!value || options.disabled || dom.controls.hidden) && menu.open) menu.close();
     if (hold && (!enabled() || value.session !== hold.session ||
         (hold.origin === 'window' && (value.scope !== 'window' || hold.key !== value.key)))) release();

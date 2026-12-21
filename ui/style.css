@@ -669,6 +669,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   word-break: normal;
 }
 
+.caption.streaming-speech .original-text,
 .caption[data-source-only="true"] .original-text {
   color: var(--text-primary);
 }
@@ -2819,21 +2820,21 @@ html:lang(en) #settings-dialog .setting-row > select { min-width: 192px; }
   color: var(--status-warning);
   font-size: var(--text-caption);
 }
-.mic-modes, #review-modes {
+.mic-modes, #labs-inputs, #review-modes {
   display: grid;
   padding: 3px;
   border-radius: var(--radius-control);
   background: var(--surface-track);
 }
 .mic-modes { grid-template-columns: .65fr 1fr 1.45fr; }
-.mic-modes button, #review-modes label {
+.mic-modes button, #labs-inputs button, #review-modes label {
   border-radius: 7px;
   padding: 8px 4px;
   background: transparent;
   color: var(--text-secondary);
 }
-.mic-modes button:hover, #review-modes label:hover { background: var(--surface-hover); }
-.mic-modes [aria-pressed="true"], #review-modes label:has(:checked) {
+.mic-modes button:hover, #labs-inputs button:hover, #review-modes label:hover { background: var(--surface-hover); }
+.mic-modes [aria-pressed="true"], #labs-inputs [aria-pressed="true"], #review-modes label:has(:checked) {
   background: var(--surface-panel);
   color: var(--accent);
   box-shadow: var(--shadow-control);
@@ -2970,7 +2971,7 @@ html:lang(en) #settings-dialog .setting-row > select { min-width: 192px; }
 #translation-footer #manage-profiles { color: var(--accent); font-weight: var(--weight-medium); }
 #model-transfer { font-size: var(--text-caption); color: var(--text-secondary); }
 #model-transfer:empty { display: none; }
-#translation-menu:has(#translation-browse[hidden]) :is(.translation-search, #translation-filters, .labs-heading, #labs-description) {
+#translation-menu:has(#translation-browse[hidden]) :is(.translation-search, #translation-filters, .labs-heading, #labs-inputs, #labs-description) {
   display: none;
 }
 #translation-menu:has(#translation-browse[hidden]) #labs-active {
@@ -3163,6 +3164,106 @@ html:lang(en) #settings-dialog .setting-row > select { min-width: 192px; }
   .pair-components .choice-copy .choice-name { flex: none; }
 }
 #labs-overview { padding: 8px 4px 0; }
+#labs-inputs { grid-template-columns: 1fr 1fr; margin-block: 8px; }
+.speech-service {
+  width: 100%;
+  padding: 12px;
+  text-align: left;
+  background: var(--surface-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+}
+.speech-service + .speech-service { margin-top: 6px; }
+.speech-service:enabled:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+.speech-service[aria-current="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.speech-service .provider-icon { color: var(--accent); background: var(--accent-soft); }
+.speech-service .provider-copy small { white-space: normal; }
+.speech-service .speech-action { color: var(--accent); font-weight: var(--weight-medium); }
+#speech-options .menu-note { margin: 10px 6px; font-size: var(--text-small); }
+#speech-scope { color: var(--text-primary); font-size: var(--text-small); }
+.speech-route {
+  display: grid;
+  grid-template-columns: 1fr 18px 1fr 18px 1fr;
+  padding: 14px 4px 12px;
+  background: var(--surface-canvas);
+  border-radius: var(--radius-card);
+}
+.speech-route > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  text-align: center;
+  font-weight: var(--weight-medium);
+  text-wrap: balance;
+}
+#speech-alternative {
+  margin-top: -4px;
+  color: var(--text-secondary);
+  font-size: var(--text-micro);
+  line-height: 1.3;
+  font-weight: 400;
+  word-break: keep-all;
+}
+.speech-route svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.speech-route .speech-arrow { width: 18px; color: var(--text-tertiary); }
+.speech-destination { color: var(--accent); }
+#speech-input-note {
+  margin: 8px 6px 0;
+  text-align: center;
+  text-wrap: balance;
+  font-size: var(--text-caption);
+}
+@media (max-width: 385px) {
+  .speech-route {
+    grid-template-columns: 1fr 14px 1fr 14px 1fr;
+    padding-inline: 0;
+    font-size: var(--text-caption);
+  }
+  .speech-route .speech-arrow { width: 14px; }
+  #speech-alternative {
+    width: max-content;
+    max-width: calc(100% + 24px);
+    margin-right: -14px;
+  }
+}
+.speech-data {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 7px 16px;
+  padding: 0 6px 12px;
+  margin: 14px 0 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.speech-data dt { color: var(--text-secondary); }
+.speech-data dd { margin: 0; }
+#speech-details { margin-bottom: 4px; }
+#speech-details summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+}
+#speech-details summary::-webkit-details-marker { display: none; }
+#speech-details summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: 0 4px 3px 8px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+#speech-details[open] summary::after { margin-bottom: -3px; transform: rotate(-135deg); }
 #labs-description { margin: 4px 0 8px; }
 #labs-status:not(.enabled) { background: var(--surface-track); color: var(--text-secondary); }
 #manage-connections { margin-left: auto; }
@@ -3298,15 +3399,15 @@ html:lang(en) #settings-dialog .setting-row > select { min-width: 192px; }
   text-wrap: balance;
 }
 #review-details { margin-top: 4px; }
-:is(#review-details, #provider-paths) summary {
+:is(#speech-details, #review-details, #provider-paths) summary {
   padding: 6px;
   font-size: var(--text-caption);
   color: var(--text-secondary);
   cursor: pointer;
   border-radius: var(--radius-small);
 }
-:is(#review-details, #provider-paths) summary:hover { background: var(--surface-hover); }
-#confirm-translation, #confirm-local { width: 100%; margin-top: 5px; }
+:is(#speech-details, #review-details, #provider-paths) summary:hover { background: var(--surface-hover); }
+#confirm-speech, #confirm-translation, #confirm-local { width: 100%; margin-top: 5px; }
 #confirm-translation { transition: none; }
 /* External translation byline: who translates, how, and the one way back.
    It is still one status label and one button. The label shares the card's
@@ -3425,7 +3526,7 @@ html:lang(en) #settings-dialog .setting-row > select { min-width: 192px; }
   .spinner, .connect-provider[aria-busy="true"]::before { animation: model-check 900ms linear infinite; }
 }
 
-/* Per-caption retranslation. The byline names the model, so the action is short. */
+/* Per-caption retranslation names the service receiving the text. */
 .review-translation {
   gap: 6px;
   min-height: 26px;

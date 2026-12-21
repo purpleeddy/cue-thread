@@ -1,5 +1,14 @@
 'use strict';
 
+// Keep the allowlist independent of the text-only CLI registry.
+const speechServices = new Map([
+  ['codex-live', { provider: 'codex', requirement: '유료 ChatGPT 계정 필요', client: 'Codex CLI' }]
+]);
+function isSpeechService(item) {
+  return item?.kind === 'speech' && typeof item.name === 'string'
+    && speechServices.has(item.id) && speechServices.get(item.id).provider === item.provider;
+}
+
 // Quick picks use the same inventory and actions as the full installer.
 function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, positionMenu,
   openModelSettings, componentOptions, modelAction, modelWave }) {
@@ -41,6 +50,13 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     get xhigh() { return uiText('매우 높음'); }, get max() { return uiText('최대'); }, get ultra() { return uiText('울트라'); } };
   const effortLabel = level => Object.hasOwn(effortNames, level) ? effortNames[level] : level || uiText('모델 기본값');
   const rememberedEffort = new Map();
+  // Audio consent is separate from text models, approvals, pins and CLI discovery.
+  const speechList = $('speech-services');
+  const audioTab = $('labs-audio');
+  const textTab = $('labs-text');
+  const textPrivacy = $('labs-description').textContent;
+  let speech = new Map();
+  let audioPane = true;
   let choices = new Map();
   let components = new Map();
   let part = '';
@@ -74,13 +90,15 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
   };
   const includes = (arr, id) => Array.isArray(arr) && arr.includes(id);
   const canScan = () => ['checking', 'ready'].includes(data.provider_scan);
-  const hasLabs = () => getState().language?.target !== 'en'
+  const speechMode = () => speech.has(current?.id);
+  const hasLabs = () => speech.size > 0 || hasText();
+  const hasText = () => getState().language?.target !== 'en'
     && (canScan() || services.some(id => includes(data.providers, id)));
   const external = item => !!item && item.provider !== 'local';
-  const unavailable = item => external(item) && !!data.provider_issues?.[item.provider];
+  const unavailable = item => external(item) && !speech.has(item.id) && !!data.provider_issues?.[item.provider];
   const direct = () => external(current) && data.automatic === true;
   const fallback = item => direct() && item.selected && item.command === 'select_translation';
-  const modeLabel = () => direct() ? uiText('자동 번역') : uiText('수동 재번역');
+  const modeLabel = () => speechMode() ? uiPhrase('음성 번역', 'Speech') : direct() ? uiText('자동 번역') : uiText('수동 재번역');
   const quickSwitch = item => external(item) && item.id !== current.id
     && includes(data.approved, item.provider) && !data.automatic;
   const title = item => [labels[item.provider], item.preset, item.name].filter(Boolean).join(' · ');
@@ -98,6 +116,71 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
   const locked = () => getState().library.selected || getState().phase === 'finishing' || getState().library.busy;
   const canAutomate = () => ['idle', 'starting', 'live'].includes(getState().phase);
 
+  function canSelectSpeech() {
+    return !locked() && !getState().library.can_save && !reviewing && !data.connecting
+      && ['idle', 'error', 'stopped'].includes(getState().phase);
+  }
+
+  function speechRoute() {
+    const language = getState().language;
+    const target = language?.target === 'en' ? uiText('영어로 번역') : uiText('한국어로 번역');
+    return language?.show_original ? target + uiPhrase(' · 원문 표시', ' · Show original') : target;
+  }
+
+  function renderSpeechConsent(item) {
+    const { inputs, language, ptt } = getState();
+    const system = !!inputs.system.enabled;
+    const mic = !!inputs.microphone.enabled;
+    const invalid = system === mic || (mic && ptt?.mode === 'hold');
+    const target = language?.target === 'en' ? uiText('영어') : uiText('한국어');
+    const service = speechServices.get(item.id);
+    setText($('choice-title'), uiPhrase('실시간 음성 번역', 'Live audio translation'));
+    setText($('speech-input-label'), invalid ? uiPhrase('음성 입력', 'Audio input')
+      : system ? uiPhrase('시스템 소리만', 'System audio only') : uiPhrase('마이크만', 'Microphone only'));
+    const alternative = $('speech-alternative');
+    alternative.hidden = invalid;
+    setText(alternative, invalid ? '' : system
+      ? uiPhrase('(또는 마이크 소리만)', '(or microphone only)')
+      : uiPhrase('(또는 시스템 소리만)', '(or system audio only)'));
+    $('speech-input-icon').setAttribute('d', invalid ? 'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4'
+      : system ? 'M11 4 5.5 9H2v6h3.5L11 20V4Zm4 4a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14'
+      : 'M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6');
+    setText($('speech-provider'), item.name);
+    setText($('speech-output'), target + (language?.show_original ? uiPhrase(' + 원문', ' + original') : ''));
+    const note = $('speech-input-note');
+    note.hidden = !invalid;
+    setText(note, !invalid ? '' : system && mic
+        ? uiPhrase('시스템 소리와 마이크 중 하나를 꺼 주세요.', 'Turn off either system audio or the microphone.')
+        : !mic
+          ? uiPhrase('시스템 소리와 마이크 중 하나만 켜세요.', 'Turn on either system audio or the microphone.')
+          : uiPhrase('마이크 입력 방식을 ‘계속 켬’으로 변경하세요.', 'Set the microphone to “Always on” to start.'));
+    setText($('speech-account'), uiText(service.requirement));
+    setText($('speech-login'), uiPhrase(
+      '번역을 시작할 때 {client} 로그인을 확인합니다. 요금제별 사용 한도가 적용됩니다.',
+      'Sign in to {client} before starting. Your plan’s usage limits apply.',
+      { client: service.client }));
+  }
+
+  function renderSpeech() {
+    const rows = [...speech.values()].map(item => {
+      const button = make('button', 'provider-row speech-service');
+      button.dataset.id = item.id;
+      button.disabled = !canSelectSpeech() || item.id === current.id;
+      button.setAttribute('aria-current', String(item.id === current.id));
+      const icon = make('span', 'provider-icon');
+      icon.append(liveTab.querySelector('svg').cloneNode(true));
+      const copy = make('span', 'provider-copy');
+      copy.append(make('span', 'provider-name', item.name), make('small', '', speechRoute()));
+      button.append(icon, copy, make('span', 'speech-action', item.id === current.id
+        ? uiPhrase('선택됨', 'Selected') : uiPhrase('설정…', 'Set up…')));
+      button.addEventListener('click', () => {
+        if (menu.open && !speechList.hidden && !configuring && canSelectSpeech()) configure(speech.get(item.id));
+      });
+      return button;
+    });
+    speechList.replaceChildren(...rows);
+  }
+
   function componentMap() {
     return new Map(componentOptions(part).map(item => [item.id, item]));
   }
@@ -113,6 +196,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
   }
 
   function firstControl() {
+    if (!speechList.hidden) return speechList.querySelector('button:enabled') || (external(current) ? $('stop-review') : labsTab);
     if (!providers.hidden) return providerActions.querySelector('button:not([hidden]):enabled')
       || (!refreshProviders.hidden && !refreshProviders.disabled ? refreshProviders : labsTab);
     if (!searchBox.hidden) return search;
@@ -211,13 +295,22 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     }
   }
 
+  function reviewAction(provider, pending = false, done = false) {
+    const service = provider === 'claude' ? 'Claude' : labels[provider];
+    if (pending) return uiPhrase('{service}로 재번역 중…', 'Retranslating with {service}…', { service });
+    if (done) return uiPhrase('{service}로 재번역 완료', 'Retranslated with {service}', { service });
+    return uiPhrase('{service}로 다시 번역', 'Retranslate with {service}', { service });
+  }
+
   function updateConsent() {
     const item = choices.get(configuring);
     if (!item) return;
     const provider = labels[item.provider];
     setText($('external-scope'), auto.checked
       ? uiText('다음 문장부터 영어 원문을 ') + provider + uiText('에 보내 한국어로 번역합니다. 응답을 기다리는 동안에는 이 기기에서 번역합니다.')
-      : uiText('자막에서 ‘다시 번역’을 누르면\n해당 문장의 영어 원문만 ') + provider + uiText('에 보냅니다.'));
+      : uiPhrase('‘{action}’을 누르면 해당 문장의 영어 원문만 {provider}에 보냅니다.',
+          'Choose “{action}” to send only that caption’s English text to {provider}.',
+          { action: reviewAction(item.provider), provider }));
     const limit = $('automatic-limit');
     limit.hidden = !auto.checked || !Number.isInteger(data.live_timeout_s);
     if (!limit.hidden) setText(limit, uiPhrase(
@@ -235,8 +328,8 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     $('labs-overview').hidden = configuring ? !automatic : !inLabs;
     $('labs-active').hidden = !outside;
     const name = outside ? [labels[current.provider], label(current)].join(' · ') : '';
-    const full = outside ? name + ' · ' + effortLabel(data.effort) : '';
-    setText($('labs-model'), configuring && automatic ? uiText('자동 전송 중 · ') + name : full);
+    const full = speechMode() ? current.name : outside ? name + ' · ' + effortLabel(data.effort) : '';
+    setText($('labs-model'), configuring && automatic && !speechMode() ? uiText('자동 전송 중 · ') + name : full);
     $('labs-model').title = full;
   }
 
@@ -254,12 +347,19 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     $('back-to-choices').hidden = false;
     setText($('choice-title'), external(item) ? labels[item.provider] + ' · ' + label(item) : title(item));
     $('local-caution').hidden = external(item);
-    $('external-options').hidden = !external(item);
+    const audio = speech.has(item.id);
+    $('speech-options').hidden = !audio;
+    $('external-options').hidden = audio || !external(item);
     manual.checked = true;
     $('review-details').open = false;
     showActiveService();
     menu.scrollTop = 0;
     $('back-to-choices').focus();
+    if (audio) {
+      $('speech-details').open = false;
+      renderSpeechConsent(item);
+      return;
+    }
     if (!external(item)) {
       pendingOption = JSON.stringify(item);
       setText($('choice-title'), item.name);
@@ -482,7 +582,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const key = JSON.stringify([document.documentElement.lang, inLabs, managing, provider, counts, part, components.size, data.providers, data.connecting,
       data.provider_scan, data.provider_issues, data.connection_error, !!reviewing,
       connectionAttempt?.id, connectionAttempt?.error,
-      data.selected, current.name, data.automatic, data.effort]);
+      data.selected, current.name, data.automatic, data.effort, audioPane, [...speech.values()], speechRoute(), canSelectSpeech()]);
     if (sourcesKey === key) return;
     sourcesKey = key;
     $('back-to-choices').hidden = true;
@@ -502,16 +602,26 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     $('model-destinations').hidden = inLabs;
     pair.hidden = inLabs;
     showActiveService();
-    $('labs-description').hidden = outside && !managing;
+    const audio = inLabs && audioPane && speech.size > 0;
+    speechList.hidden = !audio;
+    if (audio) renderSpeech();
+    $('labs-inputs').hidden = !speech.size || !hasText();
+    audioTab.setAttribute('aria-pressed', String(audio));
+    textTab.setAttribute('aria-pressed', String(!audio));
+    setText($('labs-title'), speech.size && hasText() ? uiPhrase('외부 서비스', 'External services')
+      : audio ? uiText('음성 인식 및 번역') : uiText('외부 번역 모델'));
+    $('labs-description').hidden = !audio && outside && !managing && !speechMode();
+    setText($('labs-description'), audio ? uiPhrase('선택한 서비스에 이번 세션의 음성을 보냅니다.',
+      'The selected service receives audio for one session.') : uiText(textPrivacy));
     $('labs-status').classList.toggle('enabled', outside);
     setText($('labs-status'), unavailable(current) ? uiText('연결 확인 필요') : outside ? modeLabel() : uiText('꺼짐'));
-    manage.hidden = !connected.length;
+    manage.hidden = audio || !connected.length;
     manage.setAttribute('aria-expanded', String(managing));
     setText(manage, managing ? uiText('모델 목록') : uiText('연결 관리'));
 
-    const showConnections = inLabs && (managing || !connected.length);
+    const showConnections = inLabs && !audio && (managing || !connected.length);
     providers.hidden = !showConnections;
-    groupPanel.hidden = list.hidden = showConnections || (inLabs ? !!data.provider_issues?.[provider] : !part);
+    groupPanel.hidden = list.hidden = audio || showConnections || (inLabs ? !!data.provider_issues?.[provider] : !part);
     if (inLabs) {
       if (searchBox.parentElement !== toolbar) toolbar.append(searchBox);
       if (groupPanel.parentElement !== browse) footer.before(groupPanel);
@@ -525,7 +635,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     search.placeholder = inLabs ? labels[provider] + uiText(' 모델 검색') : uiText('모델 검색');
     search.setAttribute('aria-label', inLabs ? search.placeholder : category + uiText(' 모델 검색'));
     list.setAttribute('aria-label', (inLabs ? labels[provider] : category) + uiText(' 모델 목록'));
-    filters.hidden = !inLabs || showConnections || connected.length < 2;
+    filters.hidden = !inLabs || audio || showConnections || connected.length < 2;
     for (const button of filters.children) {
       const id = button.dataset.provider;
       button.hidden = !counts[id];
@@ -540,6 +650,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const counts = Object.fromEntries(Object.keys(labels).map(id => [id, 0]));
     for (const item of choices.values()) counts[item.provider]++;
     const showLabs = hasLabs();
+    if (!hasText()) audioPane = true;
     const connected = services.filter(id => counts[id]);
     if (!connected.length) managing = false;
     if (inLabs && !showLabs) {
@@ -563,14 +674,19 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
         panes.delete(labsTab);
         if (inLabs) search.value = '';
       }
-      provider = external(current) ? current.provider : connected[0] || '';
+      provider = external(current) && !speechMode() ? current.provider : connected[0] || '';
     }
     if (!connectionAttempt && !data.connecting
         && (data.connection_error || !includes(data.providers, requestedSource))) requestedSource = '';
     let help = '';
     if (locked()) help = uiText('번역을 시작하기 전에 변경하세요.');
+    else if (inLabs && audioPane && speech.size) {
+      if (!canSelectSpeech()) help = uiPhrase('새 세션을 시작하기 전에 선택하세요.', 'Choose a service before starting a new session.');
+    }
     else if (inLabs && !managing && data.provider_issues?.[provider])
       help = uiText('CLI를 확인할 수 없습니다. 연결 관리에서 다시 찾아보세요.');
+    else if (!inLabs && !part && speechMode()) help = uiPhrase(
+      '현재 {service}에서 음성을 인식하고 번역합니다.', '{service} is selected for transcription and translation.', { service: current.name });
     else if (!inLabs && !part && direct()) help = uiPhrase(
       '{service}의 응답을 기다리는 동안 이 기기에서 번역합니다.',
       'New sentences are translated on this device while you wait for {service}.', { service: labels[current.provider] });
@@ -637,7 +753,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     confirm.hidden = true;
     browse.hidden = false;
     renderBrowser();
-    const focus = prev && find(returnToOptions ? '.choice-options' : '.translation-choice', prev);
+    const focus = prev && find(speech.has(prev) ? '.speech-service' : returnToOptions ? '.choice-options' : '.translation-choice', prev);
     menu.scrollTop = browseTop;
     const target = focus && !focus.disabled ? focus : firstControl();
     restoreFocus(target);
@@ -648,16 +764,19 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const state = getState();
     lastStatus = status;
     data = state.translations || {};
+    speech = new Map((data.items || []).filter(isSpeechService).map(item => [item.id, item]));
     if (state.language?.target === 'en') {
-      data = { local: data.local, selected: data.local, items: data.items?.filter(item => item.provider === 'local') };
+      data = { local: data.local, selected: speech.has(data.selected) ? data.selected : data.local,
+        consent_version: data.consent_version, automatic: speech.has(data.selected), notice: speech.size ? data.notice : '',
+        items: data.items?.filter(item => item.provider === 'local') };
     }
-    choices = new Map((data.items || []).filter(item => item && typeof item.name === 'string'
+    choices = new Map((data.items || []).filter(item => item && item.kind !== 'speech' && typeof item.name === 'string'
       && typeof item.id === 'string' && Object.hasOwn(labels, item.provider)
       && (!external(item) || (includes(data.providers, item.provider)
         && Array.isArray(item.efforts)))).map(item => [item.id, {
           ...item, preset: uiText(item.preset), warning: uiText(item.warning), detail: uiText(item.detail)
         }]));
-    current = choices.get(data.selected);
+    current = speech.get(data.selected) || choices.get(data.selected);
     local = choices.get(data.local);
     acknowledgeConnection();
     reviewing = data.reviewing || '';
@@ -676,9 +795,9 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     host.classList.toggle('has-preset', available && !direct() && !!local.preset);
     $('models-role').hidden = !available;
     if (available) {
-      setText($('models-role'), direct() ? labels[current.provider] : local.preset || uiText('번역'));
+      setText($('models-role'), speechMode() ? modeLabel() : direct() ? labels[current.provider] : local.preset || uiText('번역'));
       setText($('models-label'), direct() ? label(current) : headerName(local));
-      const description = direct() ? uiText('자동 번역 · ') + title(current) + uiText(' · 기기 번역 · ') + title(local)
+      const description = speechMode() ? current.name + ' · ' + speechRoute() : direct() ? uiText('자동 번역 · ') + title(current) + uiText(' · 기기 번역 · ') + title(local)
         : uiText('실시간 자막 · ') + title(local) + (outside ? uiText(' · 수동 재번역 · ') + title(current) : '');
       host.title = description + (transfer ? ' · ' + status.title : '');
       host.setAttribute('aria-label', host.title);
@@ -687,13 +806,16 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       host.title = status.title;
       host.setAttribute('aria-label', uiText('모델 선택 · ') + status.title);
     }
-    setText($('settings-intro'), hasLabs()
+    setText($('settings-intro'), speech.size ? uiPhrase(
+      '기본적으로 이 기기에서 처리합니다. 실험실에서는 허용한 텍스트 또는 이번 세션의 음성을 선택한 서비스에 보냅니다.',
+      'Processing is on device by default. Labs shares approved text or one session of audio with the service you choose.') : hasLabs()
       ? uiText('음성은 이 기기에서만 처리합니다. 실험실에서는 허용한 영어 원문만 외부로 보냅니다.')
       : uiText(localPrivacy));
     const strip = $('translation-strip');
     const notice = uiText(data.notice || '');
     strip.hidden = !!state.library.selected || (!outside && !notice);
-    $('return-local').hidden = !outside;
+    const running = speechMode() && ['starting', 'live', 'finishing'].includes(state.phase);
+    $('return-local').hidden = !outside || running;
     const stop = direct() ? uiText('기기 번역으로 전환') : uiText('재번역 끄기');
     setText($('return-local'), stop);
     setText($('stop-review'), stop);
@@ -703,9 +825,10 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
       const service = outside ? labels[current.provider] : '';
       const lost = unavailable(current);
       const named = outside && !lost && !direct();
-      const name = named ? label(current) : service;
-      const mode = lost || !outside ? '' : direct() ? uiText('자동 번역') : reviewing ? uiText('재번역 중…') : uiText('재번역');
-      const meta = lost ? [uiText('CLI를 확인할 수 없습니다.')] : !outside ? []
+      const name = speechMode() ? current.name : named ? label(current) : service;
+      const mode = speechMode() ? (running ? uiPhrase('음성 공유', 'Audio sharing') : uiPhrase('한 세션', 'One session'))
+        : lost || !outside ? '' : direct() ? uiText('자동 번역') : reviewing ? uiText('재번역 중…') : uiText('재번역');
+      const meta = speechMode() ? [speechRoute()] : lost ? [uiText('CLI를 확인할 수 없습니다.')] : !outside ? []
         : [named && !name.includes(service.split(' ')[0]) && service, uiText('추론 ') + effortLabel(data.effort),
           !direct() && uiText('선택한 문장만'), data.skipped && uiCount(data.skipped, '기기 번역 {n}문장', 'sentence translated on device', 'sentences translated on device')].filter(Boolean);
       const warning = lost ? '' : notice;
@@ -722,13 +845,15 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     }
     if (!menu.open) return;
     const stale = configuring && (locked() || confirmationVersion !== data.consent_version
-      || (!pendingOption && automaticAvailable !== canAutomate()));
-    if (!available || stale) {
+      || (!$('speech-options').hidden ? !speech.has(configuring) || !canSelectSpeech()
+        : !pendingOption && automaticAvailable !== canAutomate()));
+    if (!available || stale || running) {
       manual.checked = true;
       menu.close();
       return;
     }
-    if (configuring) {
+    if (configuring && !$('speech-options').hidden) renderSpeechConsent(speech.get(configuring));
+    if (configuring && $('speech-options').hidden) {
       const item = pendingOption ? componentMap().get(configuring) : choices.get(configuring);
       if (!item || unavailable(item) || (pendingOption && pendingOption !== JSON.stringify(item))
           || (external(item) && (item.efforts.length ? !item.efforts.includes(effort.value) : !!effort.value))) back();
@@ -768,10 +893,9 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const button = node.reviewButton;
     const pending = reviewing === caption.id;
     const done = caption.reviewed_by === model.id;
-    const action = pending ? uiText('재번역 중…') : done ? uiText('재번역 완료') : uiText('다시 번역');
+    const action = reviewAction(model.provider, pending, done);
     button.disabled = done || !!reviewing || !!data.connecting || !!getState().library.busy;
     button.dataset.state = pending ? 'pending' : done ? 'done' : 'ready';
-    // The byline names the model, so the visible action stays short.
     setText(button.lastElementChild, action);
     const name = label(model) + ' · ' + action;
     button.setAttribute('aria-label', name);
@@ -832,6 +956,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     configuring = pendingOption = listKey = sourcesKey = part = '';
     search.value = requestedSource = provider = '';
     inLabs = direct();
+    audioPane = !external(current) || speechMode();
     managing = false;
     $('provider-paths').open = false;
     panes.clear();
@@ -867,6 +992,13 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const target = labs ? labsTab : liveTab;
     if (event.target === toolbar && labs === inLabs) restoreFocus(target);
     else selectTab(target);
+  });
+  for (const button of [audioTab, textTab]) button.addEventListener('click', () => {
+    audioPane = button === audioTab;
+    managing = false;
+    requestedSource = '';
+    menu.scrollTop = 0;
+    renderBrowser();
   });
   manage.addEventListener('click', toggleConnections);
   const sizeObserver = new ResizeObserver(updateScrollEdges);
@@ -938,6 +1070,9 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
   search.addEventListener('input', () => { requestedSource = ''; menu.scrollTop = 0; renderList(); });
   for (const id of ['return-local', 'stop-review']) {
     $(id).addEventListener('click', () => {
+      if (speechMode() && ['starting', 'live', 'finishing'].includes(getState().phase)) {
+        return;
+      }
       if (external(current) && post('select_translation', { id: data.local, confirmed: false }) && configuring) back();
     });
   }
@@ -946,6 +1081,13 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
   $('confirm-local').addEventListener('click', () => {
     const item = components.get(configuring);
     if (pendingOption && pendingOption === JSON.stringify(item)) chooseComponent(item, true);
+  });
+  $('confirm-speech').addEventListener('click', () => {
+    const item = speech.get(configuring);
+    if (item && menu.open && !confirm.hidden && !$('speech-options').hidden && canSelectSpeech()
+        && confirmationVersion === data.consent_version && post('select_translation', {
+          id: item.id, confirmed: true, effort: '', automatic: true, consent_version: data.consent_version
+        })) menu.close();
   });
   $('confirm-translation').addEventListener('click', () => {
     const item = choices.get(configuring);

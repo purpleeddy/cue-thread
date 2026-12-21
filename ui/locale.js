@@ -645,6 +645,22 @@ Object.assign(englishUI, {
   '입력이 꺼져 있습니다. 시스템 소리나 마이크를 켜세요.': 'Turn on system audio or the microphone.',
   '번역을 중지했습니다.': 'Translation stopped.',
   '영어 자막 번역': 'English translation',
+  '전송할 데이터': 'Data to share',
+  '음성 인식 및 번역': 'Speech & translation',
+  '텍스트 번역': 'Text translation',
+  '시스템 소리나 마이크(계속 켬) 중 하나만 사용합니다. 번역을 중지하면 기기 번역으로 돌아갑니다.': 'Choose one input, either system audio or an always-on microphone. Stopping restores on-device translation.',
+  '번역 중 전송': 'Shared live',
+  '입력 음성 · 번역 언어': 'Audio and target language',
+  '전송 안 함': 'Not shared',
+  '등록한 용어': 'Your glossary',
+  '유료 ChatGPT 계정 필요': 'Paid ChatGPT account required',
+  '이번 세션에만 음성 전송 허용': 'Allow audio for this session',
+  'Codex Live에 연결하는 중입니다.': 'Connecting to Codex Live.',
+  'Codex CLI에서 유료 ChatGPT 계정으로 로그인하세요.': 'Sign in to Codex CLI with a paid ChatGPT account.',
+  'Codex Live에 연결할 수 없습니다. 네트워크와 Codex CLI를 확인하세요.': 'Unable to connect to Codex Live. Check your network and Codex CLI.',
+  'Codex Live 연결이 끊겼습니다. 받은 자막까지 남겼습니다.': 'Codex Live disconnected. Captions received so far are still available.',
+  'Codex Live에서는 시스템 소리 또는 항상 켜진 마이크 중 하나만 선택하세요.': 'For Codex Live, select only one input, either system audio or an always-on microphone.',
+  'Codex Live 실행 환경을 확인하세요.': 'Check your Codex Live setup.',
   '영어 번역': 'English translation'
 });
 

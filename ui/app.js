@@ -71,6 +71,16 @@
     child.replaceData(start, beforeEnd - start, value.slice(start, afterEnd));
   };
   const active = () => ['live', 'starting', 'finishing'].includes(state.phase);
+  const speechLocked = () => state.speechService && active();
+  function speechInputNotice() {
+    if (!state.speechService || active()) return '';
+    const { system, microphone } = state.inputs;
+    if (system.enabled === microphone.enabled)
+      return uiText('Codex Live에서는 시스템 소리 또는 항상 켜진 마이크 중 하나만 선택하세요.');
+    if (microphone.enabled && state.ptt?.mode === 'hold')
+      return uiPhrase('마이크 입력 방식을 ‘계속 켬’으로 변경하세요.', 'Set the microphone to “Always on” to start.');
+    return '';
+  }
   const noInputs = () => !state.inputs.system.enabled && !state.inputs.microphone.enabled;
   const modelsMissing = () => nativeReady && !(state.models.hy && state.models.qwen);
   const recoveryAction = () => state.action || (modelsMissing() ? 'models' : '');
@@ -274,14 +284,20 @@
     if (node.highlightTimer !== null) { clearTimeout(node.highlightTimer); node.highlightTimer = null; }
     node.translation.querySelectorAll('.caption-change').forEach((part) => part.classList.remove('caption-change'));
   }
-  function updateTranslation(node, korean, fallback) {
+  function updateTranslation(node, korean, fallback, reflow) {
     const value = korean || fallback;
     if (node.korean === korean && node.translationValue === value) return;
     const previous = node.korean;
     node.korean = korean;
     node.translationValue = value;
+    if (!reflow && previous && speechLocked() && korean.startsWith(previous)) {
+      // Preserve the highlight timer while new words arrive after a correction.
+      if (node.highlightTimer === null) setText(node.translation, value);
+      else node.translation.append(document.createTextNode(korean.slice(previous.length)));
+      return;
+    }
     clearCaptionHighlight(node);
-    if (!previous || !korean) { setText(node.translation, value); return; }
+    if (!previous || !korean || reflow) { setText(node.translation, value); return; }
     const fragment = document.createDocumentFragment();
     let highlighted = false;
     for (const part of koreanChanges(previous, korean)) {
@@ -330,14 +346,19 @@
     const localeChanged = node.locale !== document.documentElement.lang;
     const speakerChanged = updateSpeaker(node, caption.speaker, localeChanged);
     // Preserve readable captions during retries, but never revive a withdrawn draft.
+    const streaming = !!speechLocked() && caption.status === 'partial';
     const korean = caption.korean || (caption.clear_translation ? '' : node.korean);
-    if (caption.clear_translation) node.koreanRevised = false;
-    else if (node.korean && korean && node.korean !== korean) node.koreanRevised = true;
+    // Rebalancing a live sentence can move text to the next caption.
+    const reflow = speechLocked() && node.caption && (node.caption.at_ms !== caption.at_ms ||
+      (node.korean.length > korean.length && node.korean.startsWith(korean)));
+    if (caption.clear_translation || reflow) node.koreanRevised = false;
+    else if (node.korean && korean && node.korean !== korean &&
+      !(speechLocked() && korean.startsWith(node.korean))) node.koreanRevised = true;
     // Refining speaker identity must not touch the text, details state, or follow-latest control.
     reserveTranslation = reserveTranslation && !korean && state.language?.show_original !== false;
     const previous = node.caption;
     const showOriginal = state.language?.show_original !== false;
-    const contentChanged = node.showOriginal !== showOriginal || node.translation.lang !== state.captionTarget
+    const contentChanged = node.streaming !== streaming || node.showOriginal !== showOriginal || node.translation.lang !== state.captionTarget
       || localeChanged || !previous || previous.source !== caption.source || previous.at_ms !== caption.at_ms
       || previous.english !== caption.english || node.korean !== korean || previous.status !== caption.status
       || previous.revised !== caption.revised || previous.reason !== caption.reason
@@ -350,6 +371,8 @@
     const label = formatTime(caption.at_ms) + ', ' + (caption.speaker ? node.speaker.getAttribute('aria-label') + ', ' : '') + inputLabels[caption.source] + ', ' + statusLabel + (revised ? uiText(', 정정됨') : '');
     if (node.article.getAttribute('aria-label') !== label) node.article.setAttribute('aria-label', label);
     if (!contentChanged) return false;
+    node.streaming = streaming;
+    node.article.classList.toggle('streaming-speech', streaming);
     node.showOriginal = showOriginal;
     node.translation.lang = state.captionTarget;
     node.locale = document.documentElement.lang;
@@ -382,7 +405,7 @@
     node.translation.setAttribute('aria-hidden', String(reserveTranslation));
     const placeholder = failed ? caption.reason || uiText('번역하지 못했습니다')
       : pending ? uiText('번역 중') : uiText('번역 대기 중');
-    updateTranslation(node, korean, reserveTranslation ? '' : placeholder);
+    updateTranslation(node, korean, reserveTranslation ? '' : placeholder, reflow);
     node.translation.classList.toggle('pending', !korean && !reserveTranslation);
     node.review.hidden = failed || !caption.reason || !['uncertain','untranslated'].includes(caption.status);
     if (localeChanged) setText(node.review.querySelector('summary'), uiText('확인 사유'));
@@ -390,8 +413,17 @@
     // The source language follows each utterance, independent of the current settings.
     const koreanSource = /\p{Script=Hangul}/u.test(caption.english);
     node.english.lang = koreanSource ? 'ko' : 'en';
-    // A passthrough needs only one line, regardless of its language.
-    node.english.hidden = !showOriginal || !caption.english || caption.english.trim().normalize() === korean.trim().normalize();
+    // During interpretation either stream can catch up and overtake the
+    // other repeatedly. Keep the original anchored until the row is final.
+    const same = caption.english.trim().normalize() === korean.trim().normalize();
+    // When speech already matches the target, use the main line immediately.
+    // Keep matching product names in the original while interpreting another language.
+    const passthrough = streaming && same && node.english.lang === state.captionTarget;
+    node.english.hidden = !showOriginal || !caption.english || (same && (!streaming || passthrough));
+    if (streaming && showOriginal && same && !passthrough && caption.english) {
+      node.article.dataset.reserveTranslation = 'true';
+      node.translation.setAttribute('aria-hidden', 'true');
+    }
     setText(node.english, caption.english);
     return true;
   }
@@ -446,9 +478,13 @@
     dom.hint.dataset.signal = speaking.length ? 'speech' : stalled.length === enabled.length && stalled.length ? 'stalled' : 'quiet';
     let message;
     if (state.phase === 'finishing') message = uiText('자막을 마무리하는 중');
-    else if (state.phase === 'starting') message = uiText('선택한 입력과 음성 인식 모델을 준비하는 중');
+    else if (state.phase === 'starting') message = state.speechService
+      ? uiText('Codex Live에 연결하는 중입니다.') : uiText('선택한 입력과 음성 인식 모델을 준비하는 중');
     else if (waiting && !enabled.length) message = uiText('단축키나 마이크 버튼을 누른 채 말하세요.');
     else if (!enabled.length) message = uiText('아래에서 시스템 소리나 마이크를 켜세요.');
+    else if (state.speechService && stalled.length) message = activity(stalled, '신호 없음 · 입력 장치를 확인해 주세요');
+    else if (state.speechService && speaking.length && !latest)
+      message = activity(speaking, uiPhrase('소리 수신 중 · 첫 자막을 기다리는 중', 'Receiving audio · Waiting for first caption'));
     else if (speaking.length) message = activity(speaking, '듣는 중');
     else if (latest && activityLabels[latest.status]) message = activityLabels[latest.status];
     else if (starting.length) message = activity(starting, '연결 중');
@@ -1542,7 +1578,7 @@
     const button = dom.modelsButton;
     button.style.setProperty('--progress', status.percent + '%');
     translationPicker.render(status);
-    button.disabled = !!status.switching;
+    button.disabled = !!status.switching || !!speechLocked();
     button.setAttribute('aria-busy', String(!!status.switching));
     if (status.switching && switching.dialog && dom.models.open && switching.button) {
       for (const control of dom.models.querySelectorAll('.models-section :is(button,select):enabled')) {
@@ -1646,7 +1682,7 @@
         && (source !== 'microphone' || !showLidNotice) && (!hold || state.ptt.held);
       meter.listening = receiving && input.signal !== 'stalled';
       if (!meter.listening || changedMode) clearMeter(meter);
-      button.disabled = state.phase === 'finishing';
+      button.disabled = state.phase === 'finishing' || !!speechLocked();
       button.setAttribute('aria-pressed', String(input.enabled));
       const recovered = source === 'microphone' && state.action === 'microphone_permissions' &&
         micAccess === 'authorized' && input.state === 'error';
@@ -2358,7 +2394,8 @@
     const changing = switching && switching.command !== 'install_models';
     const manage = !recording && !changing && (prepareModels || state.models.installing);
     dom.record.classList.toggle('needs-model', manage);
-    dom.record.disabled = !!changing || finishing || (!recording && scanning) || (!recording && !manage && noInputs());
+    const inputNotice = speechInputNotice();
+    dom.record.disabled = !!inputNotice || !!changing || finishing || (!recording && scanning) || (!recording && !manage && noInputs());
     const status = modelStatus();
     const modelLabel = status.kind === 'progress' ? uiText('받는 중 ') + status.label :
       status.kind === 'error' ? uiText('설치 확인') : status.label;
@@ -2394,8 +2431,9 @@
     const languageRoute = state.language?.target ? $('source-language').textContent : state.bilingual ? uiText('영어·한국어 → 한국어') : uiText('영어 → 한국어');
     const activity = recording ? renderActivity() : '';
     const listening = state.language?.target || state.bilingual ? uiText('음성을 듣고 있습니다.') : uiText('영어 음성을 듣고 있습니다.');
-    setText(dom.status, changing ? '' : !recording && state.models.installing ? uiText('상단의 모델 버튼에서 진행 상황을 확인하세요.')
+    setText(dom.status, changing ? '' : inputNotice ? inputNotice : !recording && state.models.installing ? uiText('상단의 모델 버튼에서 진행 상황을 확인하세요.')
       : noInputs() ? (recording ? uiText('입력을 켜면 이어집니다. 지금까지의 자막은 유지돼요.') : uiText('시스템 소리나 마이크를 켜서 입력을 선택하세요.'))
+      : needsAttention && state.speechService ? languageRoute + ' · ' + state.speechService.name
       : needsAttention ? languageRoute + uiText(' · 이 기기에서 음성 인식')
       : state.phase === 'live' && state.captions.length ? activity
       : state.status || (recording ? listening : ''));
@@ -2418,9 +2456,9 @@
     $('suggest-model').hidden = !slower;
     if (slower) setText($('suggest-model'), suggested && suggested.id !== state.models.active ? suggested.name + uiText(' 구성 보기') : uiText('성능 다시 확인하기'));
     const holdKey = shortcuts.holdKey();
-    setText($('empty-instruction'), slower ? text(state.models.reason)
+    setText($('empty-instruction'), inputNotice ? inputNotice : slower ? text(state.models.reason)
       : noInputs() ? uiText('시스템 소리나 마이크를 켜세요.')
-      : holdKey ? uiPhrase('번역을 시작한 뒤 {key} 키를 누른 채 말하세요.', 'Start translation, then hold {key} while you speak.', { key: holdKey })
+      : holdKey && !state.speechService ? uiPhrase('번역을 시작한 뒤 {key} 키를 누른 채 말하세요.', 'Start translation, then hold {key} while you speak.', { key: holdKey })
       : state.language?.target ? uiText('영상이나 회의의 음성을 실시간으로 번역합니다.')
       : state.bilingual ? uiText('영어는 한국어로 번역하고, 한국어는 그대로 표시합니다.')
       : state.inputs.microphone.enabled ? uiText('영어로 말하면 한국어 자막이 표시됩니다.')
@@ -2603,6 +2641,8 @@
       action: ['permissions', 'microphone_permissions', 'models', 'lag', 'retry_translation'].includes(snapshot.action) ? snapshot.action : '',
       elapsed_ms: finiteMs(snapshot.elapsed_ms), models: readModels(snapshot.models, snapshot.translations),
       ptt: snapshot.ptt && typeof snapshot.ptt.key === 'string' ? snapshot.ptt : null,
+      speechService: Array.isArray(snapshot.translations?.items) &&
+        snapshot.translations.items.find(item => isSpeechService(item) && item.id === snapshot.translations.selected),
       translations: Array.isArray(snapshot.translations?.items) ? snapshot.translations : null,
       inputs, captions, history, library
     };
@@ -2666,7 +2706,11 @@
     if (!post(type)) return;
     if (type === 'start') {
       for (const input of Object.values(state.inputs)) { if (input.enabled) { input.state = 'starting'; input.signal = 'waiting'; } }
-      state.phase = 'starting'; state.status = uiText('오디오 입력과 음성 인식 모델을 준비하는 중…'); state.action = ''; elapsedAnchor = performance.now(); render();
+      state.phase = 'starting';
+      state.status = state.speechService ? uiText('Codex Live에 연결하는 중입니다.') : uiText('오디오 입력과 음성 인식 모델을 준비하는 중…');
+      state.action = '';
+      elapsedAnchor = performance.now();
+      render();
     } else {
       // The native process owns completion. Keep the stop control available until its snapshot arrives.
       dom.status.textContent = uiText('오디오 입력을 중지하고 마지막 문장을 번역하는 중…');
@@ -2900,6 +2944,7 @@
     if (command === 'F' && view === 'library' && !dom.libraryBrowser.hidden) { event.preventDefault(); dom.librarySearch.focus(); dom.librarySearch.select(); }
     if ((command === '1' || command === '2') && view === 'translation') {
       event.preventDefault();
+      if (speechLocked()) return;
       post(command === '1' ? 'toggle_system' : 'toggle_microphone');
     }
     if (command === ',') { event.preventDefault(); dom.settingsButton.click(); }
