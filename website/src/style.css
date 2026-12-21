@@ -2090,6 +2090,10 @@ html:has(dialog[open]) {
 .labs-info dt {
   font-weight: 650;
 }
+.labs-info dd strong {
+  color: var(--fg);
+  font-weight: 600;
+}
 .labs-info dd {
   margin: 0;
   color: var(--muted);
