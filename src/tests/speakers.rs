@@ -203,6 +203,7 @@ fn short_followup_requires_a_recent_new_unambiguous_voice_without_learning() {
         id: 1,
         epoch: 1,
         end_ms: 3000,
+        preceding: None,
         known: 1,
         embedding: normalize(vec![0.33, 0.57, 0.75]).unwrap(),
     };
@@ -240,6 +241,7 @@ fn full_followup_retries_a_known_voice_only_after_independent_confirmation() {
         id: 1,
         epoch: 1,
         end_ms: 3000,
+        preceding: None,
         known: 2,
         embedding: normalize(vec![0.52, 0., 0.85]).unwrap(),
     };
@@ -554,4 +556,66 @@ fn returning_voice_withholds_only_confirmed_middle_switches_without_learning() {
             Some(first.clone())
         );
     }
+}
+
+#[test]
+fn clear_brief_match_requires_agreeing_full_turns_without_learning() {
+    let mut voices = Voices::default();
+    let first = voices.classify(vec![1., 0., 0.], Sample::Full).unwrap();
+    let second = voices.classify(vec![0., 1., 0.], Sample::Full).unwrap();
+    let profiles = voices.profiles.clone();
+    let mut turn = Unassigned {
+        id: 2,
+        epoch: 1,
+        end_ms: 7000,
+        known: 2,
+        preceding: Some(first.clone()),
+        embedding: normalize(vec![0.52, 0.22, 0.825]).unwrap(),
+    };
+    let mut work = Work {
+        session: 1,
+        id: 3,
+        stage: Stage::Final,
+        source: InputSource::System,
+        epoch: 1,
+        end_ms: 11000,
+        pcm: vec![0; PROFILE_WINDOW],
+    };
+    assert!(turn.matches(&work, &first, &mut voices));
+    assert!(!turn.matches(&work, &second, &mut voices));
+    work.id = 4;
+    assert!(!turn.matches(&work, &first, &mut voices));
+    work.id = 3;
+    turn.preceding = Some(second);
+    assert!(!turn.matches(&work, &first, &mut voices));
+    turn.preceding = Some(first.clone());
+    work.end_ms -= 1;
+    assert!(!turn.matches(&work, &first, &mut voices));
+    work.end_ms += 1;
+    work.pcm.pop();
+    assert!(!turn.matches(&work, &first, &mut voices));
+    work.pcm.push(0);
+    for v in [vec![0.52, 0.42, 0.74], vec![0., 0., 1.]] {
+        turn.embedding = normalize(v).unwrap();
+        assert!(!turn.matches(&work, &first, &mut voices));
+    }
+    assert_eq!(voices.profiles, profiles);
+    let earlier = FullTurn {
+        id: 1,
+        epoch: 1,
+        end_ms: 4000,
+        profile: first,
+    };
+    work.pcm.resize(3000 * SAMPLES_PER_MS, 0);
+    work.end_ms = 7000;
+    assert!(!earlier.precedes(&work));
+    work.id = 2;
+    assert!(earlier.precedes(&work));
+    work.end_ms -= 1;
+    assert!(!earlier.precedes(&work));
+    work.end_ms = 14001;
+    assert!(!earlier.precedes(&work));
+    work.end_ms = 7000;
+    work.epoch += 1;
+    assert!(!earlier.precedes(&work));
 }

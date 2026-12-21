@@ -193,6 +193,7 @@ struct Unassigned {
     epoch: u64,
     end_ms: i64,
     known: usize,
+    preceding: Option<Profile>,
     embedding: Vec<f32>,
 }
 
@@ -202,17 +203,27 @@ impl Unassigned {
         if self.epoch != work.epoch || !(1..=RECOVERY_WINDOW_MS).contains(&elapsed) {
             return false;
         }
-        // A full, disjoint follow-up can refine an existing centroid enough
-        // to resolve a short turn. Retry against all voices without learning
-        // from the pending turn or relaxing its confidence and margin gates.
+        // A full, disjoint follow-up can refine an existing centroid.
+        // Only matching full turns on both sides allow a brief turn to
+        // use the clear-winner rule. Never learn from a retrospective match.
         let full_followup =
             work.pcm.len() >= PROFILE_WINDOW && work.pcm.len() <= elapsed as usize * SAMPLES_PER_MS;
+        // Some captions never reach the speaker queue. Check both ID gaps
+        // before using neighboring labels as evidence.
+        let sample = if full_followup
+            && self.id.checked_add(1) == Some(work.id)
+            && self.preceding.as_ref() == Some(profile)
+        {
+            Sample::Corroborated
+        } else {
+            Sample::KnownOnly
+        };
         (full_followup
             || voices.profiles[self.known..]
                 .iter()
                 .any(|(p, _)| p == profile))
             && voices
-                .classify_with_adaptation(self.embedding.clone(), Sample::KnownOnly, false)
+                .classify_with_adaptation(self.embedding.clone(), sample, false)
                 .as_ref()
                 == Some(profile)
     }
@@ -257,12 +268,30 @@ impl PreviewCache {
     }
 }
 
+struct FullTurn {
+    id: u64,
+    epoch: u64,
+    end_ms: i64,
+    profile: Profile,
+}
+
+impl FullTurn {
+    fn precedes(&self, work: &Work) -> bool {
+        let elapsed = work.end_ms - self.end_ms;
+        self.epoch == work.epoch
+            && self.id.checked_add(1) == Some(work.id)
+            && (1..=RECOVERY_WINDOW_MS).contains(&elapsed)
+            && work.pcm.len() <= elapsed as usize * SAMPLES_PER_MS
+    }
+}
+
 pub struct Detector {
     preview: PreviewCache,
     engine: SpeakerEngine,
     voices: Voices,
     short_turns: bool,
     pending: [Option<Unassigned>; 2],
+    previous: [Option<FullTurn>; 2],
 }
 
 impl Detector {
@@ -273,6 +302,7 @@ impl Detector {
             voices: Voices::default(),
             short_turns: short_turns_enabled(),
             pending: [None, None],
+            previous: [None, None],
         })
     }
 
@@ -294,6 +324,23 @@ impl Detector {
         } else {
             None
         };
+        if work.stage == Stage::Final {
+            // An intervening final breaks adjacency, even if unidentified.
+            if let Some(turn) = slot
+                && turn.id != work.id
+            {
+                turn.preceding = None;
+            }
+            self.previous[work.source.index()] = profile
+                .as_ref()
+                .filter(|_| work.pcm.len() >= PROFILE_WINDOW)
+                .map(|p| FullTurn {
+                    id: work.id,
+                    epoch: work.epoch,
+                    end_ms: work.end_ms,
+                    profile: p.clone(),
+                });
+        }
         Ok((profile, recovered))
     }
 
@@ -359,6 +406,10 @@ impl Detector {
                         epoch: work.epoch,
                         end_ms: work.end_ms,
                         known: self.voices.profiles.len(),
+                        preceding: self.previous[work.source.index()]
+                            .as_ref()
+                            .filter(|turn| sample == Sample::Brief && turn.precedes(work))
+                            .map(|turn| turn.profile.clone()),
                         embedding,
                     });
                 }
@@ -540,6 +591,7 @@ pub(crate) fn dominant_profile(spans: &[SpeechSpan], start: i64, end: i64) -> Op
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sample {
+    Corroborated,
     KnownOnly,
     Brief,
     Full,
@@ -663,16 +715,15 @@ impl Voices {
             }
             return Some(profile.clone());
         }
-        // Longer clips may identify a clear winner without updating its centroid.
-        // Keep short replies and retrospective matches on the stricter path.
-        if sample == Sample::Full
+        // A clear winner may be identified without updating its centroid.
+        if matches!(sample, Sample::Full | Sample::Corroborated)
             && best.1 >= CLEAR_MATCH_THRESHOLD
             && best.1 - next >= CLEAR_MATCH_MARGIN
         {
             return Some(self.profiles[best.0].0.clone());
         }
         let cutoff = match sample {
-            Sample::KnownOnly => return None,
+            Sample::KnownOnly | Sample::Corroborated => return None,
             Sample::Brief => NEW_BRIEF_SPEAKER_THRESHOLD,
             Sample::Full => NEW_SPEAKER_THRESHOLD,
         };
