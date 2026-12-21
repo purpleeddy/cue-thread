@@ -1,0 +1,38 @@
+// Shared by the static HTML and the interactive player.
+export const labels = {
+  ko: {
+    preview: 'Mac용 0.1.2 미리보기',
+    released: 'Mac용 0.1.2 새 기능',
+    support: 'Mac에서는 0.1.2부터 한국어와 영어를 양방향으로 번역할 수 있습니다.',
+    before: '현재 Mac 정식 버전의 번역 언어는 한국어입니다. 0.1.2부터 영어로도 번역할 수 있습니다.',
+    stable: '정식 ',
+    play: '예시 재생',
+    pause: '예시 일시정지',
+    motion: '애니메이션 재생',
+    freeze: '애니메이션 일시정지',
+    input: ['한국어 + 영어', '한국어', '영어'],
+    speakers: ['아늑한 잎새', '선선한 블루베리'],
+    lecturer: '강의자',
+    narrator: '내레이션',
+    audio: '시스템 소리',
+    both: '번역문 + 원문',
+  },
+  en: {
+    preview: 'Preview 0.1.2 for Mac',
+    released: 'New in 0.1.2 for Mac',
+    support:
+      'Translation between English and Korean in both directions requires CueThread 0.1.2 or later for Mac.',
+    before: 'The current Mac release translates into Korean. Translation into English is coming in 0.1.2.',
+    stable: 'Stable ',
+    play: 'Play example',
+    pause: 'Pause example',
+    motion: 'Play animation',
+    freeze: 'Pause animation',
+    input: ['Korean + English', 'Korean', 'English'],
+    speakers: ['Cozy Leaf', 'Breezy Blueberry'],
+    lecturer: 'Instructor',
+    narrator: 'Narrator',
+    audio: 'System audio',
+    both: 'Translation + original',
+  },
+}

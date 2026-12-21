@@ -2,6 +2,12 @@
 
 [공개 사이트](https://purpleeddy.github.io/cue-thread/)는 GitHub Pages에서 [gh-pages 브랜치](https://github.com/purpleeddy/cue-thread/tree/gh-pages)의 루트를 제공합니다. 사이트의 원본과 세 가지 시안은 이 폴더에서 관리합니다. 앱의 네이티브 화면과 패키징 작업은 독립적입니다.
 
+## 언어 선택
+
+공개 사이트의 기본 주소는 처음 방문할 때 브라우저 언어가 한국어이면 한국어로, 그 외에는 영어로 열립니다. 상단에서 언어를 바꾸면 현재 섹션을 유지하고 선택을 이 브라우저에 저장합니다. [한국어](https://purpleeddy.github.io/cue-thread/index.html)와 [English](https://purpleeddy.github.io/cue-thread/en.html) 주소로 직접 들어가면 저장된 선택과 관계없이 해당 언어로 열립니다.
+
+본문은 `src/copy.mjs`, 재생 화면과 버전 안내는 `src/labels.mjs`, 짧은 화면 문구와 메타데이터는 `src/pages.mjs`에서 관리합니다. 사용 예시의 번역 언어를 바꿔도 사이트 언어는 유지됩니다. 메인 문구를 바꿀 때는 두 언어의 링크 미리보기 이미지도 확인하세요.
+
 ## 개발과 확인
 
 저장소를 내려받은 뒤 이 디렉터리에서 실행합니다. Node.js 26과 npm 11에서 검증했습니다.

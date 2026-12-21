@@ -9,8 +9,8 @@ const html = readFileSync('dist/index.html', 'utf8')
 test('Pages contains only Signal with project-relative resources', () => {
   assert.match(html, /class="signal"/)
   assert.deepEqual(
-    readdirSync('dist').filter((n) => n.endsWith('.html')),
-    ['index.html'],
+    readdirSync('dist').filter((n) => n.endsWith('.html')).sort(),
+    ['en.html', 'index.html'],
   )
   assert.ok(existsSync('dist/.nojekyll'))
   assert.doesNotMatch(html, /시안 비교|localhost|127\.0\.0\.1|studio\.webp|listening\.webp|undefined/)
@@ -123,14 +123,13 @@ test('Labs identifies the private Mac build and explains audio consent separatel
   assert.match(labs, /API 키 없이 구독 한도/)
   assert.match(labs, /실험실 → Codex Live/)
   assert.match(labs, /구독 중인 ChatGPT 계정으로 로그인/)
-  assert.match(labs, /시스템 소리와 항상 켜진 마이크 중 하나만/)
+  assert.match(labs, /시스템 소리와 마이크 중 하나만 켜고, 마이크를 쓰려면 ‘계속 켬’/)
   assert.match(labs, /Windows와 Ubuntu에서는 기기 번역/)
-  assert.match(labs, /시스템 소리 또는 마이크\)를 OpenAI로 보냅니다/)
-  assert.match(labs, /번역 언어는 음성과 함께 OpenAI로 보냅니다/)
+  assert.match(labs, /시스템 소리 또는 마이크\)를 번역 언어와 함께 OpenAI로 보냅니다/)
   assert.match(labs, /기기에 녹음 파일을 저장하지 않습니다/)
   assert.match(labs, /음성 전송은 계속됩니다/)
   assert.match(labs, /등록한 용어는 보내지 않습니다/)
-  assert.match(labs, /번역 중지<\/dt><dd>음성 전송을 멈추고 기기 번역으로 돌아갑니다/)
+  assert.match(labs, /번역 중지<\/dt><dd>음성 전송을 멈추고 마지막 번역이 끝나면 기기 번역으로 돌아갑니다/)
   assert.doesNotMatch(labs, /releases\/latest\/download/)
   assert.doesNotMatch(html, /대화는 내 기기에만/)
 })
@@ -143,4 +142,35 @@ test('Meeting captions and the speaker card share the current app nicknames and 
   }
   assert.doesNotMatch(html, /느긋한 고양이|다정한 곰|화자 [12]/)
   assert.ok(html.indexOf('id="demo"') < html.indexOf('class="story wrap block"'))
+})
+
+test('Published locales have stable addresses, localized cards and reciprocal links', () => {
+  const base = 'https://purpleeddy.github.io/cue-thread/'
+  for (const [lang, file, other, dest, card] of [
+    ['ko', 'index.html', 'en', 'en.html', 'share.jpg'],
+    ['en', 'en.html', 'ko', 'index.html', 'share-en.jpg'],
+  ]) {
+    const page = readFileSync('dist/' + file, 'utf8')
+    assert.ok(page.includes(`<html lang="${lang}">`))
+    assert.ok(page.includes(`rel="canonical" href="${base}${file}"`))
+    assert.ok(page.includes(`hreflang="${other}" href="./${dest}"`))
+    assert.ok(page.includes(`property="og:image" content="${base}${card}"`))
+    assert.ok(existsSync('dist/' + card))
+    assert.ok(page.includes(speeches(0, lang, false, lang)))
+    assert.equal(page.match(/releases\/latest\/download\//g).length, 5)
+    assert.doesNotMatch(page, /undefined|localhost/)
+  }
+})
+
+test('English site localizes interface labels and explains Codex Live limits', () => {
+  const en = readFileSync('dist/en.html', 'utf8')
+  assert.match(html, /두 언어로 말해도,<br><em>번역은 한 언어로[.]/)
+  assert.match(en, /Two languages spoken[.]<br><em>Translated into one[.]/)
+  assert.doesNotMatch(en, /(?:alt|aria-label)="[^"]*[가-힣]/)
+  assert.match(en, /Mac only/)
+  assert.match(en, /Public downloads don’t include Codex Live/)
+  assert.match(en, /Audio still goes to OpenAI/)
+  assert.match(en, /Preview 0[.]1[.]2 for Mac/)
+  assert.doesNotMatch(en, /location.replace/)
+  assert.match(html, /location.replace/)
 })

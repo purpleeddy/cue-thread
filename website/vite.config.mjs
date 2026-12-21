@@ -31,6 +31,7 @@ export default defineConfig(({ mode, command }) => {
             'threads-800.webp',
             'threads-1440.webp',
             'share.jpg',
+            'share-en.jpg',
             'licenses.txt',
           ]) {
             copyFileSync('public/' + name, dir + '/' + name)
@@ -44,8 +45,8 @@ export default defineConfig(({ mode, command }) => {
       outDir: release ? 'dist' : 'concepts',
       rollupOptions: {
         input: release
-          ? 'index.html'
-          : ['index.html', 'signal.html', 'compare.html', 'paper.html', 'studio.html'],
+          ? ['index.html', 'en.html']
+          : ['index.html', 'en.html', 'signal.html', 'compare.html', 'paper.html', 'studio.html'],
       },
       chunkSizeWarningLimit: 650,
     },

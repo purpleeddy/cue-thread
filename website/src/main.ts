@@ -1,8 +1,30 @@
+import { labels } from './labels.mjs'
 import { bilingualAvailable, latestTag } from './release.mjs'
 import { examples, speeches } from './examples.mjs'
 const find = <T extends HTMLElement = HTMLElement>(selector: string) => document.querySelector<T>(selector)!
 const all = (selector: string) => document.querySelectorAll<HTMLElement>(selector)
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
+
+const locale = document.documentElement.lang === 'en' ? 'en' : 'ko'
+const ui = labels[locale]
+
+function setupLanguage() {
+  const link = find<HTMLAnchorElement>('a.language')
+  if (!link) return
+  const href = link.getAttribute('href')!
+  function update() {
+    link.href = href + location.search + location.hash
+  }
+  update()
+  window.addEventListener('hashchange', update)
+  link.addEventListener('click', () => {
+    try {
+      localStorage.setItem('cuethread.site.language', link.hreflang)
+    } catch {
+      // The link still works when storage is disabled.
+    }
+  })
+}
 
 function setupVersion() {
   const labels = all('[data-version]')
@@ -12,14 +34,12 @@ function setupVersion() {
     checked = performance.now()
     const tag = await latestTag()
     const available = bilingualAvailable(tag)
-    all('[data-stage]').forEach(el => {
-      el.textContent = available ? 'Mac용 0.1.2 새 기능' : 'Mac용 0.1.2 미리보기'
+    all('[data-stage]').forEach((el) => {
+      el.textContent = available ? ui.released : ui.preview
     })
-    find('[data-support]').textContent = tag && !available
-      ? '현재 Mac 정식 버전은 영어를 한국어로 번역합니다. 양방향 번역은 0.1.2부터 지원합니다.'
-      : 'Mac의 한영 양방향 번역은 0.1.2부터 지원합니다.'
+    find('[data-support]').textContent = tag && !available ? ui.before : ui.support
     labels.forEach((label) => {
-      label.textContent = label.classList.contains('version') && tag ? '정식 ' + tag : tag
+      label.textContent = label.classList.contains('version') && tag ? ui.stable + tag : tag
       label.hidden = !tag
     })
   }
@@ -153,7 +173,7 @@ function timeline() {
     playing = next
     cancelAnimationFrame(frame)
     windowEl.classList.toggle('running', playing)
-    run.setAttribute('aria-label', playing ? '예시 일시정지' : '예시 재생')
+    run.setAttribute('aria-label', playing ? ui.pause : ui.play)
     if (playing) {
       if (t >= 12) t = 0
       start = performance.now() - t * 1000
@@ -178,7 +198,7 @@ function timeline() {
   const both = find<HTMLInputElement>('.both')
   let scene = 0
   function repaint() {
-    find('.lines').innerHTML = speeches(scene, target.value, both.checked)
+    find('.lines').innerHTML = speeches(scene, target.value, both.checked, locale)
     render()
   }
   target.onchange = both.onchange = repaint
@@ -187,7 +207,7 @@ function timeline() {
     pristine = true
     t = 10
     scene = n
-    find('.source').textContent = ['한국어 + 영어', '한국어', '영어'][n]
+    find('.source').textContent = ui.input[n]
     repaint()
   }
 }
@@ -198,7 +218,7 @@ function setupSignal() {
   let change: ((paused: boolean) => void) | undefined
   function sync() {
     find('.hero').classList.toggle('frozen', paused)
-    btn.setAttribute('aria-label', paused ? '애니메이션 재생' : '애니메이션 일시정지')
+    btn.setAttribute('aria-label', paused ? ui.motion : ui.freeze)
     change?.(paused)
   }
   btn.onclick = () => {
@@ -232,6 +252,7 @@ if (find('.cards')) {
       }),
   )
 } else {
+  setupLanguage()
   setupVersion()
   setupNav()
   setupFilm()

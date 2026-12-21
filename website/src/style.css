@@ -2163,3 +2163,29 @@ html:has(dialog[open]) {
     padding: 20px 6px 0;
   }
 }
+
+/* Language switch and English text widths */
+.language { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; font-size: 14px; white-space: nowrap }
+html[lang=en] body { word-break: normal; letter-spacing: -.01em }
+html[lang=en] .source::before { content: 'Audio · ' }
+html[lang=en] .detected::before { content: 'Your OS' }
+html[lang=en] .signal h1 { font-size: min(7.2vw, 10cqh, 90px) }
+@media (max-width: 1120px) {
+  .tools .git { display: none }
+  .tools { gap: 14px }
+}
+@media (min-width: 841px) and (max-width: 1000px) {
+  nav a:last-child { display: none }
+}
+@media (max-width: 840px) {
+  html[lang=en] .signal h1 { font-size: min(8.1vw, 58px) }
+}
+@media (max-width: 480px) {
+  .language { font-size: 13px }
+  .tools { gap: 9px }
+  .language svg { display: none }
+  html[lang=en] .source::before { content: none }
+}
+@media (max-width: 370px) {
+  .tools .primary { display: none }
+}

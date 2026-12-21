@@ -43,7 +43,7 @@ for (const n of [0, 1]) {
 }
 
 // Ship only the upstream Unicode ranges used in the site's static and interactive copy.
-const alphabet = new Set([...['pages.mjs', 'examples.mjs', 'main.ts', 'style.css']
+const alphabet = new Set([...['pages.mjs', 'labels.mjs', 'copy.mjs', 'examples.mjs', 'main.ts', 'style.css']
   .map(file => readFileSync('src/' + file, 'utf8')).join('')].map(char => char.codePointAt(0)))
 const fontDir = 'pretendard/dist/web/variable/'
 const css = readFileSync('node_modules/' + fontDir + 'pretendardvariable-dynamic-subset.css', 'utf8')
