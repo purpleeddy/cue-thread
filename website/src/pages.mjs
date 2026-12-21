@@ -117,11 +117,11 @@ function benefits(v) {
 }
 const labs = `<section id="labs" class="wrap block" aria-labelledby="labs-title">
  <div class="labs-intro">
-  <div class="over">실험실 · 내 ChatGPT 구독으로 사용</div>
+  <div class="over">실험실<span class="labs-platform">${i('mac', 14)}Mac 전용</span></div>
   <h2 id="labs-title">Codex Live</h2>
-  <p>ChatGPT를 구독 중이라면 Codex CLI에 로그인해 회의와 영상을 실시간으로 번역할 수 있습니다. 한국어 또는 영어 번역문과 원문을 함께 볼 수 있습니다.</p>
-  <p class="labs-notice">API 키 없이 구독 한도 내에서 이용합니다.</p>
-  <a href="${repo}/blob/develop/docs/build.md#개인용-cli-번역-실험">개인용 빌드에서 시작하기 ${i('up', 16)}</a>
+  <p>ChatGPT를 구독 중이라면 Codex CLI에 로그인해 회의와 영상을 실시간으로 번역하세요. 한국어 또는 영어 번역문과 원문을 함께 볼 수 있습니다.</p>
+  <p class="labs-notice">공개 설치 파일에는 포함되지 않습니다.</p>
+  <a href="${repo}/blob/develop/docs/build.md#개인용-cli-번역-실험">Mac 개인용 빌드 설치 방법 ${i('up', 16)}</a>
  </div>
  <div class="labs-example">
   <div class="labs-flow">
@@ -144,8 +144,8 @@ const labs = `<section id="labs" class="wrap block" aria-labelledby="labs-title"
   </dl>
   <details><summary>Codex Live 사용 방법 ${i('plus', 19)}</summary>
    <ol>
-    <li>Codex Live는 Mac 개인용 빌드에서 지원합니다. Mac 공개 설치 파일에는 포함되지 않습니다. Windows와 Ubuntu에서는 기기 번역을 이용하세요.</li>
-    <li>Live 실행 환경을 설치하고 공식 Codex CLI에 구독 중인 ChatGPT 계정으로 로그인하세요.</li>
+    <li>Mac 개인용 빌드와 Live 실행 환경을 설치하세요. Windows와 Ubuntu에서는 기기 번역을 이용하세요.</li>
+    <li>공식 Codex CLI에 구독 중인 ChatGPT 계정으로 로그인하세요. API 키 없이 구독 한도 내에서 이용합니다.</li>
     <li>번역 언어를 고른 뒤 모델 메뉴에서 <b>실험실 → Codex Live</b>를 선택하고 이번 번역에 한해 음성 전송을 허용하세요.</li>
     <li>시스템 소리와 항상 켜진 마이크 중 하나만 켜고 <b>번역 시작</b>을 누르세요.</li>
    </ol>

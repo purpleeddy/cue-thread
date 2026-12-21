@@ -2016,6 +2016,18 @@ html:has(dialog[open]) {
   gap: 36px 7%;
   align-items: center;
 }
+.labs-platform {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  line-height: 1.2;
+  font-weight: 600;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--color) 13%, transparent);
+}
 .labs-intro p {
   margin-top: 20px;
   max-width: 410px;

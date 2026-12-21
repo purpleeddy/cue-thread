@@ -115,11 +115,12 @@ test('Labs identifies the private Mac build and explains audio consent separatel
   const labs = html.match(/<section id="labs"[^>]*>([\s\S]*?)<\/section>/)?.[1]
   assert.ok(labs)
   assert.match(html, /href="#labs"/)
-  assert.match(labs, /실험실 · 내 ChatGPT 구독으로 사용/)
+  const intro = labs.split('<div class="labs-example">')[0]
+  assert.match(intro, /실험실<span class="labs-platform">.*Mac 전용<\/span>/)
+  assert.match(intro, /Mac 개인용 빌드 설치 방법/)
+  assert.match(intro, /공개 설치 파일에는 포함되지 않습니다/)
   assert.match(labs, /ChatGPT를 구독 중이라면 Codex CLI에 로그인해/)
   assert.match(labs, /API 키 없이 구독 한도/)
-  assert.match(labs, /Mac 개인용 빌드에서 지원/)
-  assert.match(labs, /공개 설치 파일에는 포함되지 않습니다/)
   assert.match(labs, /실험실 → Codex Live/)
   assert.match(labs, /구독 중인 ChatGPT 계정으로 로그인/)
   assert.match(labs, /시스템 소리와 항상 켜진 마이크 중 하나만/)
