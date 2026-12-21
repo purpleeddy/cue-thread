@@ -119,7 +119,7 @@ const labs = `<section id="labs" class="wrap block" aria-labelledby="labs-title"
  <div class="labs-intro">
   <div class="over">실험실 · 내 ChatGPT 구독으로 사용</div>
   <h2 id="labs-title">Codex Live</h2>
-  <p>Codex CLI에 로그인한 유료 ChatGPT 계정으로 회의와 영상을 실시간 번역하세요. 한국어 또는 영어 번역문과 원문을 함께 볼 수 있습니다.</p>
+  <p>ChatGPT를 구독 중이라면 Codex CLI에 로그인해 회의와 영상을 실시간으로 번역할 수 있습니다. 한국어 또는 영어 번역문과 원문을 함께 볼 수 있습니다.</p>
   <p class="labs-notice">API 키 없이 구독 한도 내에서 이용합니다.</p>
   <a href="${repo}/blob/develop/docs/build.md#개인용-cli-번역-실험">개인용 빌드에서 시작하기 ${i('up', 16)}</a>
  </div>
