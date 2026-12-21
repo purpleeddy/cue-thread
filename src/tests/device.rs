@@ -1141,9 +1141,14 @@ fn trial_changes_only_the_slow_stage_and_never_promotes_a_failed_pair() {
     d = machine();
     d.available = 6 * GIB;
     let p = trial_profiles(&d);
+    // The fixture simulates Metal on every host, but trial_candidate also
+    // checks the compiled catalog. Portable builds exclude the Lite encoder.
+    let lite = "qwen17lite_hy18q4";
+    assert!(p.iter().any(|profile| profile["id"] == lite));
+    assert_eq!(catalog::is_profile(lite), cfg!(target_os = "macos"));
     assert_eq!(
         d.trial_candidate(&p, "", "efficient", 32 * GIB),
-        Some(("qwen17lite_hy18q4", "memory"))
+        cfg!(target_os = "macos").then_some((lite, "memory"))
     );
     assert!(d.trial_candidate(&p, "", "efficient", 0).is_none());
 }
