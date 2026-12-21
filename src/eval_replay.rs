@@ -1,8 +1,10 @@
 //! Paced, headless replay through the production App and its three workers.
 //! This adapter is installed only by --eval-meeting; normal capture is native.
+mod latency;
+
 use crate::storage::{private_dir, private_file_options};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs::File,
     hash::{DefaultHasher, Hash, Hasher},
     io::{BufRead, BufReader, BufWriter, Read, Write},
@@ -81,7 +83,20 @@ impl TranslationHistory {
             .collect()
     }
 
-    pub(super) fn push(&mut self, end: i64, turn: ContextTurn) {
+    pub(super) fn push(
+        &mut self,
+        end: i64,
+        english: &str,
+        translation: Option<String>,
+        review: Option<&str>,
+    ) {
+        // Live captions keep the original for reference even when a
+        // translation fails validation. Don't use suspect Korean as an
+        // echo reference for the next translation.
+        let turn = ContextTurn {
+            english: english.to_owned(),
+            korean: translation.filter(|_| review.is_none()).unwrap_or_default(),
+        };
         self.0.push((end, turn));
         if self.0.len() > crate::translation::CONTEXT_CANDIDATES {
             self.0.remove(0);
@@ -89,12 +104,26 @@ impl TranslationHistory {
     }
 }
 
-pub fn translate_reference(args: Vec<String>) -> Result<(), String> {
+pub(crate) fn target_arg(args: &mut Vec<String>) -> Result<bool, String> {
+    let Some(index) = args.iter().position(|a| a == "--target") else {
+        return Ok(false);
+    };
+    let value = match args.get(index + 1).map(String::as_str) {
+        Some("en") => true,
+        Some("ko") => false,
+        _ => return Err("Expected --target en or ko".into()),
+    };
+    args.drain(index..index + 2);
+    Ok(value)
+}
+
+pub fn translate_reference(mut args: Vec<String>) -> Result<(), String> {
+    let english_target = target_arg(&mut args)?;
     let (input, out, hy_path) = match args.as_slice() {
         [input, option, out] if option == "--out" => (input, out, None),
         [input, option, out, model, path] if option == "--out" && model == "--hy-model" =>
             (input, out, Some(PathBuf::from(path))),
-        _ => return Err("Usage: CueThread --eval-translate <input.jsonl> --out <new.jsonl> [--hy-model <absolute GGUF path>]".into()),
+        _ => return Err("Usage: CueThread --eval-translate <input.jsonl> --out <new.jsonl> [--target en|ko] [--hy-model <absolute GGUF path>]".into()),
     };
     let file = File::open(input).map_err(|error| error.to_string())?;
     if file.metadata().map_err(|error| error.to_string())?.len() > 16_000_000 {
@@ -122,20 +151,29 @@ pub fn translate_reference(args: Vec<String>) -> Result<(), String> {
             .ok_or("Expected an integer end_ms greater than start_ms.")?;
         let context = history.recent(start as i64);
         let started = Instant::now();
-        let (result, diagnostics) = translate_checked(&mut models, english, &context, true);
-        let item = json!({"start_ms":start, "end_ms":end, "korean":result.as_ref().ok(),
-            "review":result.as_ref().ok().and_then(|text| diagnostics.review(english, text)),
+        let (result, diagnostics) = crate::translation::translate_for_target(
+            &mut models,
+            english,
+            &context,
+            true,
+            english_target,
+        );
+        let review = result
+            .as_ref()
+            .ok()
+            .and_then(|text| diagnostics.review(english, text));
+        let mut item = json!({"start_ms":start, "end_ms":end, "korean":result.as_ref().ok(),
+            "review":review,
             "error":result.as_ref().err(), "translation_ms":started.elapsed().as_millis(),
             "input":translation_input(english, &diagnostics)});
+        if english_target {
+            item["target"] = "en".into();
+            item["source_text"] = english.into();
+            item["target_text"] = item.as_object_mut().unwrap().remove("korean").unwrap();
+        }
         serde_json::to_writer(&mut writer, &item).map_err(|error| error.to_string())?;
         writeln!(writer).map_err(|error| error.to_string())?;
-        history.push(
-            end as i64,
-            ContextTurn {
-                english: english.to_owned(),
-                korean: result.unwrap_or_default(),
-            },
-        );
+        history.push(end as i64, english, result.ok(), review);
     }
     writer.flush().map_err(|error| error.to_string())
 }
@@ -157,7 +195,7 @@ struct Options {
 impl Options {
     fn parse(args: Vec<String>) -> Result<Self, String> {
         let usage = concat!(
-            "Usage: CueThread --eval-meeting <mp4> --out <new directory> ",
+            "Usage: CueThread --eval-meeting <mp4> --out <new directory> [--target en|ko] [--recognition auto|en|ko] ",
             "[--mic-track <file>] [--loop-mic] [--qwen-model <absolute directory path>] ",
             "[--hy-model <absolute GGUF path>] [--start-ms N] [--duration-ms N] ",
             "[--drain-seconds N] [--stop-at-eof] [--record]"
@@ -243,6 +281,10 @@ struct Ring {
     unavailable_reads: u64,
     unavailable_samples: u64,
     max_pacing_late_us: u64,
+    // Replay-only timestamps. Record each block once when ASR first reaches
+    // its end. Speaker reads and repeated requests do not count.
+    pending_blocks: VecDeque<(u64, Instant)>,
+    asr_read_ms: Vec<u64>,
     session: u64,
     epoch: u64,
 }
@@ -264,6 +306,16 @@ impl Ring {
             .max_lag_samples
             .max(self.total.saturating_sub(self.consumed));
         self.max_pacing_late_us = self.max_pacing_late_us.max(late.as_micros() as u64);
+        while self
+            .pending_blocks
+            .front()
+            .is_some_and(|&(end, _)| end <= floor)
+        {
+            self.pending_blocks.pop_front();
+        }
+        if !pcm.is_empty() {
+            self.pending_blocks.push_back((self.total, Instant::now()));
+        }
     }
 
     fn read(&mut self, start_ms: i64, end_ms: i64, consume: bool) -> Vec<i16> {
@@ -282,6 +334,16 @@ impl Ring {
         }
         if consume {
             self.consumed = self.consumed.max(last);
+            let now = Instant::now();
+            while let Some(&(end, arrived)) = self.pending_blocks.front()
+                && end <= last
+            {
+                self.pending_blocks.pop_front();
+                if end > first {
+                    self.asr_read_ms
+                        .push(now.duration_since(arrived).as_millis() as u64);
+                }
+            }
         }
         (first..last)
             .map(|index| self.samples[index as usize % RING_SAMPLES])
@@ -360,18 +422,21 @@ impl Capture {
 }
 
 struct Journal {
+    english_target: bool,
     file: BufWriter<File>,
     origin: Instant,
     unix_origin_ms: u64,
     source_start_ms: u64,
     latest: BTreeMap<u64, EvaluationCaption<'static>>,
     visible: HashSet<u64>,
-    times: HashMap<u64, Value>,
+    times: HashMap<u64, latency::Timing>,
+    quiet_at_end_ms: HashMap<(usize, i64), i64>,
 }
 
 impl Journal {
     fn open(options: &Options, origin: Instant) -> Result<Self, String> {
         Ok(Self {
+            english_target: false,
             file: BufWriter::new(private_file(&options.out.join("events.jsonl"))?),
             origin,
             unix_origin_ms: unix_ms(),
@@ -379,10 +444,37 @@ impl Journal {
             latest: BTreeMap::new(),
             visible: HashSet::new(),
             times: HashMap::new(),
+            quiet_at_end_ms: HashMap::new(),
         })
     }
 
+    // Retain the existing format for historical English-to-Korean comparisons.
+    // A reverse run records roles explicitly, including the wall-clock fields.
+    fn target_fields(&self, value: &mut Value) {
+        if !self.english_target {
+            return;
+        }
+        if let Some(fields) = value.as_object_mut() {
+            for (old, new) in [("english", "source_text"), ("korean", "target_text")] {
+                if let Some(v) = fields.remove(old) {
+                    fields.insert(new.into(), v);
+                }
+            }
+            if let Some(timing) = fields.get_mut("timing").and_then(Value::as_object_mut) {
+                for (old, new) in [
+                    ("first_english_wall_ms", "first_source_wall_ms"),
+                    ("first_korean_wall_ms", "first_target_wall_ms"),
+                ] {
+                    if let Some(v) = timing.remove(old) {
+                        timing.insert(new.into(), v);
+                    }
+                }
+            }
+        }
+    }
+
     fn write(&mut self, mut value: Value, source_ms: u64) -> Result<(), String> {
+        self.target_fields(&mut value);
         let wall = self.origin.elapsed().as_millis() as u64;
         let object = value.as_object_mut().expect("journal events are objects");
         object.insert("schema_version".into(), json!(SCHEMA));
@@ -417,20 +509,10 @@ impl Journal {
             if self.latest.get(&id) == Some(&caption) {
                 continue;
             }
-            let timing = self
-                .times
+            self.times
                 .entry(id)
-                .or_insert_with(|| json!({"first_seen_wall_ms": wall}));
-            let timing = timing.as_object_mut().unwrap();
-            if !caption.english.is_empty() {
-                timing.entry("first_english_wall_ms").or_insert(json!(wall));
-            }
-            if !caption.korean.is_empty() {
-                timing.entry("first_korean_wall_ms").or_insert(json!(wall));
-            }
-            if caption.status == CaptionStatus::Final {
-                timing.entry("first_final_wall_ms").or_insert(json!(wall));
-            }
+                .or_insert_with(|| latency::Timing::new(wall))
+                .observe(self.latest.get(&id), &caption, wall);
             let start = caption.start_ms.max(0) as u64;
             let end = caption.end_ms.max(0) as u64;
             let mut state = caption.json();
@@ -445,7 +527,7 @@ impl Journal {
                 "visibility".into(),
                 json!(if final_scan { "drain" } else { "ui_tick" }),
             );
-            object.insert("timing".into(), self.times[&id].clone());
+            object.insert("timing".into(), json!(self.times[&id]));
             self.write(state, source_ms)?;
             self.latest.insert(id, caption.into_owned());
         }
@@ -455,8 +537,15 @@ impl Journal {
             .copied()
             .collect::<Vec<_>>();
         for id in removed {
+            // Retain the last state of captions that aged out of the buffer.
+            // A rejected draft must not survive in the final transcript.
+            let withdrawn = !self.latest[&id].final_input && !captions.was_evicted(id);
+            if withdrawn {
+                self.latest.remove(&id);
+                self.times.remove(&id);
+            }
             self.write(
-                json!({"event":"caption_removed", "id": id.to_string()}),
+                json!({"event":"caption_removed", "id": id.to_string(), "withdrawn": withdrawn}),
                 source_ms,
             )?;
         }
@@ -479,7 +568,8 @@ impl Journal {
                 json!(self.source_start_ms + start),
             );
             object.insert("source_end_ms".into(), json!(self.source_start_ms + end));
-            object.insert("timing".into(), self.times[&caption.id].clone());
+            object.insert("timing".into(), json!(self.times[&caption.id]));
+            self.target_fields(&mut entry);
             serde_json::to_writer(&mut output, &entry).map_err(|error| error.to_string())?;
             output.write_all(b"\n").map_err(|error| error.to_string())?;
         }
@@ -498,14 +588,23 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
     }
     let audio = std::fs::read(path).map_err(|error| error.to_string())?;
     let pcm = audio
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
         .collect::<Vec<_>>();
     let source_clock = Instant::now();
     let assembler = std::cell::RefCell::new(SentenceAssembler::default());
     let finals = std::cell::RefCell::new(Vec::<Piece>::new());
     live::replay_pcm(&pcm, &mut models, |event| {
-        if let AsrEvent::Transcript {
+        if let AsrEvent::Withdraw { id, .. } = event {
+            if let Some(withdrawal) = assembler.borrow_mut().withdraw(id)
+                && let Some(replacement) = withdrawal.replacement
+                && replacement.finality.is_final()
+            {
+                finals.borrow_mut().push(replacement);
+            }
+        } else if let AsrEvent::Transcript {
             id,
             start_ms,
             end_ms,
@@ -524,14 +623,14 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
                 id,
                 start_ms,
                 end_ms,
-                is_final,
+                finality: crate::sentences::Finality::from_asr(is_final),
                 text,
             };
             finals.extend(
                 assembler
                     .push(piece, time)
                     .into_iter()
-                    .filter(|piece| piece.is_final),
+                    .filter(|piece| piece.finality.is_final()),
             );
         }
         true
@@ -574,13 +673,7 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
                 "speaker": speaker,
             })
         );
-        history.push(
-            piece.end_ms,
-            ContextTurn {
-                english: piece.text.clone(),
-                korean: translated.unwrap_or_default(),
-            },
-        );
+        history.push(piece.end_ms, &piece.text, translated.ok(), review);
     }
     println!(
         "{}",
@@ -596,7 +689,10 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
     }
 }
 
-pub fn run(args: Vec<String>) -> Result<(), String> {
+pub fn run(mut args: Vec<String>) -> Result<(), String> {
+    let english_target = target_arg(&mut args)?;
+    use crate::recognition::{LanguagePreference, RecognitionMode};
+    let recognition = RecognitionMode::for_evaluation(&mut args, english_target)?;
     let options = Options::parse(args)?;
     if !options.media.is_file() {
         return Err("Input media file not found.".into());
@@ -639,13 +735,15 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         .map_err(|error| format!("Could not create the output directory: {error}"))?;
     let origin = Instant::now();
     let mut journal = Journal::open(&options, origin)?;
+    journal.english_target = english_target;
     let mut metadata = json!({
         "event":"metadata", "app_version":env!("CARGO_PKG_VERSION"),
-        "bilingual":std::env::var("CUETHREAD_BILINGUAL").as_deref()==Ok("1"),
+        "target":if english_target {"en"}else{"ko"},
+        "recognition":recognition, "bilingual":recognition == RecognitionMode::Auto,
         "speaker_experiment":crate::experiments::OPTIONS.speaker,
         "translation_experiment":crate::experiments::OPTIONS.translation,
         "preview_experiment":crate::experiments::OPTIONS.previews,
-        "audio_wake_experiment":crate::experiments::OPTIONS.audio_wake,
+        "audio_wake_experiment":if crate::live::pcm_wakeups_enabled() { "event" } else { "poll" },
         "asr_cadence_experiment":crate::experiments::OPTIONS.asr_cadence,
         "measurement":"production_path_paced", "speed":1.0, "sample_rate":RATE,
         "channels":1, "sample_format":"s16le", "frame_samples":FRAME_SAMPLES,
@@ -692,6 +790,12 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         model_probe,
         true,
     );
+    let mut language = LanguagePreference::load(None, recognition == RecognitionMode::Auto);
+    language.settings.recognition = recognition;
+    if english_target {
+        language.settings.target = crate::recognition::Language::En;
+    }
+    app.language = Some(language);
     app.refresh();
     let cancel = Arc::new(AtomicBool::new(false));
     let result = (|| -> Result<(), String> {
@@ -761,11 +865,12 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         let mut warm_translation_ms = None;
         let completed;
         loop {
-            let event = match inbox.recv_timeout(TICK) {
-                Ok(event) => Some(event),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(error) => return Err(error.to_string()),
-            };
+            let event =
+                match inbox.recv_timeout(crate::frame_wait(app.dirty, last_ui.elapsed(), false)) {
+                    Ok(event) => Some(event),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(error) => return Err(error.to_string()),
+                };
             let now = Instant::now();
             let source_ms = ring.lock().unwrap().total / 16;
             if let Some(event) = event {
@@ -908,7 +1013,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         journal.captions(&app.pipeline.captions, source_ms, true)?;
         journal.final_captions(&options.out.join("captions.jsonl"))?;
         let (pending_translations, pending_speakers) = app.pipeline.captions.evaluation_pending();
-        let summary = json!({"event":"summary", "completed":completed && decode_error.is_none() && !error_seen
+        let mut summary = json!({"event":"summary", "completed":completed && decode_error.is_none() && !error_seen
                 && decoded_samples > 0 && (!two_inputs || microphone_samples > 0),
             "asr_drained":drained.iter().all(|&ended| ended),"decode_error":decode_error,"asr_error":error_seen,
             "stop_timed_out": app.pipeline.stop_timed_out,
@@ -923,6 +1028,38 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             "speaker_notice":app.pipeline.speaker_notice,"audio":ring.lock().unwrap().stats()});
         journal.write(summary.clone(), source_ms)?;
         journal.flush()?;
+        // Aggregate only after pacing and event logging have finished.
+        for (track, name) in rings.iter().zip(["audio", "microphone_audio"]) {
+            if summary[name].is_object() {
+                let waits = std::mem::take(&mut track.lock().unwrap().asr_read_ms);
+                summary[name]["asr_read_wait"] = latency::distribution(waits);
+            }
+        }
+        summary["recognition"] = json!(recognition);
+        summary["caption_latency"] = journal.caption_latency();
+        if english_target {
+            summary["target"] = "en".into();
+            let latency = &mut summary["caption_latency"];
+            for key in ["coverage", ""] {
+                let node = if key.is_empty() {
+                    &mut *latency
+                } else {
+                    &mut latency[key]
+                };
+                if let Some(fields) = node.as_object_mut() {
+                    *fields = std::mem::take(fields)
+                        .into_iter()
+                        .map(|(name, value)| {
+                            (
+                                name.replace("english", "source")
+                                    .replace("korean", "target"),
+                                value,
+                            )
+                        })
+                        .collect();
+                }
+            }
+        }
         let mut summary_file = private_file(&options.out.join("summary.json"))?;
         serde_json::to_writer_pretty(&mut summary_file, &summary)
             .map_err(|error| error.to_string())?;
@@ -1016,7 +1153,9 @@ fn spawn_decoder(
                     return Err("FFmpeg returned an incomplete S16LE sample.".into());
                 }
                 let mut pcm = bytes[..length]
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|sample| i16::from_le_bytes([sample[0], sample[1]]))
                     .collect::<Vec<_>>();
                 samples += pcm.len() as u64;
@@ -1108,6 +1247,18 @@ fn record_event(journal: &mut Journal, event: &Event, source_ms: u64) -> Result<
             "start_ms":start_ms,"end_ms":end_ms,"source_start_ms":journal.source_start_ms+(*start_ms).max(0) as u64,
             "source_end_ms":journal.source_start_ms+(*end_ms).max(0) as u64,"is_final":is_final,"english":text}),
         Event::Asr {
+            event: AsrEvent::PreviewPause { source, epoch, id },
+            ..
+        } => json!({
+            "event":"preview_pause","source":source,"epoch":epoch,"source_id":((epoch<<32)|id).to_string()
+        }),
+        Event::Asr {
+            event: AsrEvent::Withdraw { source, epoch, id },
+            ..
+        } => json!({
+            "event":"asr_withdraw","source":source,"epoch":epoch,"source_id":((epoch<<32)|id).to_string()
+        }),
+        Event::Asr {
             event:
                 AsrEvent::DecodeTiming {
                     source,
@@ -1115,16 +1266,27 @@ fn record_event(journal: &mut Journal, event: &Event, source_ms: u64) -> Result<
                     id,
                     end_ms,
                     samples,
+                    trailing_quiet_ms,
                     finalizing,
                     decoded_chunks,
                     elapsed,
                 },
             ..
-        } => json!({
-            "event":"asr_decode","source":source,"epoch":epoch,"source_id":((epoch<<32)|id).to_string(),
-            "source_end_ms":journal.source_start_ms+(*end_ms).max(0) as u64,
-            "samples":samples,"finalizing":finalizing,"decoded_chunks":decoded_chunks,"decode_us":elapsed.as_micros()
-        }),
+        } => {
+            if let Some(quiet) = *trailing_quiet_ms
+                && quiet > 0
+            {
+                journal
+                    .quiet_at_end_ms
+                    .insert((source.index(), *end_ms), quiet);
+            }
+            json!({
+                "event":"asr_decode","source":source,"epoch":epoch,"source_id":((epoch<<32)|id).to_string(),
+                "source_end_ms":journal.source_start_ms+(*end_ms).max(0) as u64,
+                "samples":samples,"finalizing":finalizing,"decoded_chunks":decoded_chunks,"decode_us":elapsed.as_micros(),
+                "trailing_quiet_ms":trailing_quiet_ms
+            })
+        }
         Event::Asr {
             event: AsrEvent::Warm,
             ..
@@ -1215,5 +1377,91 @@ fn private_file(path: &Path) -> Result<File, String> {
 }
 
 #[cfg(test)]
+#[test]
+fn withdraw_removes_only_the_rejected_draft_from_the_final_replay() {
+    let out = tempfile::tempdir().unwrap();
+    let options = Options::parse(vec![
+        "fixture.wav".into(),
+        "--out".into(),
+        out.path().to_str().unwrap().into(),
+    ])
+    .unwrap();
+    let now = Instant::now();
+    let mut journal = Journal::open(&options, now).unwrap();
+    let mut captions = Captions::default();
+    captions.ingest(1, 0, 600, true, "Confirmed.", vec![], false, now);
+    captions.ingest(2, 700, 1_200, false, "Rejected.", vec![], false, now);
+    journal.captions(&captions, 1_200, false).unwrap();
+    let withdrawal = crate::sentences::Withdrawal {
+        id: 2,
+        replacement: None,
+    };
+    assert!(captions.withdraw(InputSource::System, &withdrawal, now));
+    journal.captions(&captions, 1_300, false).unwrap();
+    journal.captions(&Captions::default(), 1_400, true).unwrap();
+    let saved = out.path().join("captions.jsonl");
+    journal.final_captions(&saved).unwrap();
+    let entry: Value = serde_json::from_str(&std::fs::read_to_string(saved).unwrap()).unwrap();
+    assert_eq!(entry["english"], "Confirmed.");
+    assert!(!journal.times.contains_key(&2));
+    let latency = journal.caption_latency();
+    assert_eq!(latency["first_english"]["count"], 1);
+    assert_eq!(latency["first_korean"]["count"], 0);
+    assert_eq!(latency["final_korean"]["count"], 0);
+    assert!(!latency.to_string().contains("Confirmed"));
+}
+
+#[cfg(test)]
 #[path = "tests/eval_replay.rs"]
 mod tests;
+
+#[test]
+fn replay_recognition_is_independent_of_output_language() {
+    use crate::recognition::RecognitionMode;
+    for (target, mode, expected) in [
+        ("en", "ko", RecognitionMode::Ko),
+        ("ko", "auto", RecognitionMode::Auto),
+        ("en", "en", RecognitionMode::En),
+    ] {
+        let mut args = ["--recognition", mode, "--target", target, "movie.mp4"]
+            .map(String::from)
+            .to_vec();
+        let english = target_arg(&mut args).unwrap();
+        assert_eq!(english, target == "en");
+        assert_eq!(
+            RecognitionMode::for_evaluation(&mut args, english).unwrap(),
+            expected
+        );
+        assert_eq!(args, ["movie.mp4"]);
+    }
+    assert!(
+        RecognitionMode::for_evaluation(&mut vec!["--recognition".into(), "other".into()], true)
+            .is_err()
+    );
+    assert_eq!(
+        RecognitionMode::for_evaluation(&mut vec![], true).unwrap(),
+        RecognitionMode::Auto
+    );
+}
+
+#[test]
+fn english_journal_uses_role_based_timing_without_mutating_legacy_records() {
+    let out = tempfile::tempdir().unwrap();
+    let options = Options::parse(vec![
+        "clip.wav".into(),
+        "--out".into(),
+        out.path().to_str().unwrap().into(),
+    ])
+    .unwrap();
+    let mut journal = Journal::open(&options, Instant::now()).unwrap();
+    let legacy = json!({"english":"원문","korean":"Output","timing":{"first_english_wall_ms":15,"first_korean_wall_ms":42,"first_final_wall_ms":80}});
+    let mut row = legacy.clone();
+    journal.target_fields(&mut row);
+    assert_eq!(row, legacy);
+    journal.english_target = true;
+    journal.target_fields(&mut row);
+    assert_eq!(
+        row,
+        json!({"source_text":"원문","target_text":"Output","timing":{"first_source_wall_ms":15,"first_target_wall_ms":42,"first_final_wall_ms":80}})
+    );
+}

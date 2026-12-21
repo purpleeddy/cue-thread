@@ -1,19 +1,43 @@
+[workspace]
+members = ["crates/*"]
+default-members = ["."]
+exclude = [".local", "target"]
+resolver = "3"
+
 [package]
 name = "cue-thread"
-version = "0.1.1"
+version = "0.1.2"
 license = "Apache-2.0"
 edition = "2024"
 rust-version = "1.89"
 build = "build.rs"
 
+[features]
+# Personal experiments only. Release builds must remain local by default.
+private-cli = []
+
 [dependencies]
 base64 = "0.22.1"
+cue-model-store = { path = "crates/model-store" }
+getrandom = "0.3"
+libloading = "0.8.9"
+regex = "1.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10.9"
+tempfile = "3.23"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+cue-desktop = { path = "crates/desktop" }
+cue-qwen-cpu = { path = "crates/qwen-cpu" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ogg = "0.9"
 opus = "0.4"
+cue-qwen-core = { path = "crates/qwen-core" }
 
 [profile.release]
 lto = "thin"
@@ -23,4 +47,4 @@ strip = "none"
 strip = "none"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

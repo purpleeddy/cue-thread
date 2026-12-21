@@ -2,10 +2,22 @@
 # Use only on an ephemeral macOS runner with a protected signing environment.
 set -euo pipefail
 test "${GITHUB_ACTIONS:-}" = true
-test "${GITHUB_EVENT_NAME:-}" = workflow_dispatch
+test "${GITHUB_REPOSITORY:-}" = purpleeddy/cue-thread
 test "${GITHUB_REF:-}" = refs/heads/main
+test "${GITHUB_REPOSITORY_OWNER:-}" = purpleeddy
 test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
 test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+case "${GITHUB_EVENT_NAME:-}" in
+    workflow_dispatch) test -z "${CUETHREAD_RELEASE_TAG:-}" ;;
+    workflow_run)
+        # Recheck the event against the tag approved by the source job.
+        (
+            unset MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD
+            target/debug/cue-release-tools verify-tag-run "${CUETHREAD_RELEASE_TAG:?Missing approved tag}"
+        )
+        ;;
+    *) exit 1 ;;
+esac
 : "${MACOS_CERTIFICATE_P12:?Missing base64 Developer ID Application certificate}"
 : "${MACOS_CERTIFICATE_PASSWORD:?Missing PKCS12 password}"
 
@@ -21,6 +33,10 @@ cleanup() {
     security list-keychains -d user -s "${original[@]}" || true
     security delete-keychain "$keychain" 2>/dev/null || true
     rm -f "$dir/identity.p12"
+    if [[ -e "$keychain" || -e "$dir/identity.p12" ]]; then
+        echo "Temporary signing credentials could not be removed." >&2
+        exit 1
+    fi
     rmdir "$dir" 2>/dev/null || true
 }
 trap cleanup EXIT

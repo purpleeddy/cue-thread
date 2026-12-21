@@ -10,6 +10,7 @@ type UiCallback = extern "C" fn(*const c_char);
 type AudioCallback = extern "C" fn(u64, u32, u64, *const c_char);
 
 unsafe extern "C" {
+    fn ct_prefers_korean() -> bool;
     fn ct_recording_default() -> bool;
     fn ct_save_recording_default(enabled: bool);
     fn ct_window_run(html: *const c_char, callback: UiCallback);
@@ -19,9 +20,19 @@ unsafe extern "C" {
     fn ct_session_timestamp(epoch_ms: u64, buffer: *mut u8, capacity: usize) -> isize;
     fn ct_reveal_record(path: *const c_char);
     fn ct_trash_record(path: *const c_char) -> i32;
-    fn ct_audio_start(session: u64, source: u32, epoch: u64, callback: AudioCallback);
+    fn ct_audio_start(
+        session: u64,
+        source: u32,
+        epoch: u64,
+        streaming: bool,
+        callback: AudioCallback,
+    );
+    fn ct_audio_standby(session: u64, epoch: u64, callback: AudioCallback);
+    fn ct_audio_gate(session: u64, epoch: u64, open: bool) -> i64;
     fn ct_audio_stop(session: u64, source: u32, epoch: u64);
     fn ct_audio_freeze(session: u64, source: u32, epoch: u64) -> i64;
+    #[cfg(feature = "private-cli")]
+    fn ct_audio_consent_cutoff(session: u64, source: u32, epoch: u64, begin: bool) -> i64;
     fn ct_audio_pcm(
         session: u64,
         source: u32,
@@ -54,7 +65,24 @@ pub fn show(json: String) {
 
 pub fn start_audio(session: u64, source: InputSource, epoch: u64) {
     // The function pointer is static. The callback copies its payload before returning.
-    unsafe { ct_audio_start(session, source.index() as u32, epoch, audio_event) };
+    unsafe { ct_audio_start(session, source.index() as u32, epoch, false, audio_event) };
+}
+
+#[cfg(feature = "private-cli")]
+pub fn start_streaming_audio(session: u64, source: InputSource, epoch: u64) {
+    // Only the PCM notification cadence changes. The callback and lifetime are identical.
+    unsafe { ct_audio_start(session, source.index() as u32, epoch, true, audio_event) };
+}
+
+pub fn start_standby(session: u64, epoch: u64) {
+    // The callback and the session/epoch lifetime match ct_audio_start.
+    unsafe { ct_audio_standby(session, epoch, audio_event) }
+}
+
+pub fn set_gate(session: u64, epoch: u64, open: bool) -> Option<i64> {
+    // Swift serializes gate transitions with the microphone sample clock.
+    let end = unsafe { ct_audio_gate(session, epoch, open) };
+    (end >= 0).then_some(end)
 }
 
 pub fn stop_audio(session: u64, source: InputSource, epoch: u64) {
@@ -63,6 +91,12 @@ pub fn stop_audio(session: u64, source: InputSource, epoch: u64) {
 
 pub fn freeze_audio(session: u64, source: InputSource, epoch: u64) -> i64 {
     unsafe { ct_audio_freeze(session, source.index() as u32, epoch) }
+}
+
+#[cfg(feature = "private-cli")]
+pub fn consent_cutoff(session: u64, source: InputSource, epoch: u64, begin: bool) -> Option<i64> {
+    let samples = unsafe { ct_audio_consent_cutoff(session, source.index() as u32, epoch, begin) };
+    (samples >= 0).then_some(samples)
 }
 
 pub fn read_audio(
@@ -149,6 +183,10 @@ extern "C" fn audio_event(session: u64, source: u32, epoch: u64, pointer: *const
             event,
         });
     }
+}
+
+pub fn prefers_korean() -> bool {
+    unsafe { ct_prefers_korean() }
 }
 
 pub fn recording_default() -> bool {

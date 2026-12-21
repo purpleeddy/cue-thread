@@ -16,10 +16,6 @@ pub(crate) fn read_json(path: &Path) -> Value {
         .and_then(|s| serde_json::from_slice(&s).ok())
         .unwrap_or(Value::Null)
 }
-pub(crate) fn selection(root: &Path) -> Value {
-    read_json(&root.join("selection.json"))
-}
-
 pub(crate) fn selected_id<'a>(state: &'a Value, key: &str) -> Option<&'a str> {
     state[key]["id"].as_str().filter(|id| is_profile(id))
 }
@@ -51,10 +47,28 @@ pub(crate) fn active_paths(root: &Path) -> Option<Value> {
     if !root.join("selection.json").is_file() && !root.join("active.json").is_file() {
         return None;
     }
-    let state = selection(root);
+    let state = cue_model_store::read_selection(root).ok()?;
     let scan = store::run(root, "scan", "", || false, |_| {}).ok()?;
     let id = active_id(&scan, &state);
     scan["paths"].get(id).cloned()
+}
+
+/// Resolve the pair on the worker from a fresh offline inventory. UI messages
+/// can only name a catalog entry, never a path or a different ASR model.
+pub(crate) fn translation_paths(
+    root: &Path,
+    profile: &str,
+    cancelled: impl Fn() -> bool,
+) -> Option<Value> {
+    if !is_profile(profile) || cancelled() {
+        return None;
+    }
+    let scan = store::run(root, "scan", "", cancelled, |_| {}).ok()?;
+    let state = cue_model_store::read_selection(root).ok()?;
+    let active = active_id(&scan, &state);
+    let paths = &scan["paths"][profile];
+    let asr = scan["paths"][active]["qwen"].as_str()?;
+    (paths["qwen"] == asr && paths["hy"].is_string()).then(|| paths.clone())
 }
 
 pub(crate) fn candidate_paths(root: &Path, paths: &Value) -> Option<(PathBuf, PathBuf)> {

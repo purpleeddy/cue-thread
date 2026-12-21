@@ -82,6 +82,7 @@ impl Manager {
                 signal,
                 events: &events,
                 id: &id,
+                removal_token: None,
             };
             let mut job = task
                 .transfer(cancel)
@@ -97,6 +98,7 @@ impl Task<'_> {
     fn transfer(&self, cancel: bool) -> Result<Value> {
         let root = models::model_root()?;
         let _lock = lock_operation(&root)?;
+        setup_selection(&root)?;
         let pending = root.join("pending.json");
         let saved = read_json(&pending);
         if pending.exists() && (saved["id"] != self.id || saved["action"] != "download") {
@@ -130,7 +132,10 @@ impl Task<'_> {
                 }
                 CANCEL => (),
                 _ => {
-                    transferred?;
+                    if let Err(error) = transferred {
+                        release_pending(&pending, self.id)?;
+                        return Err(error);
+                    }
                     return Ok(
                         json!({"stage":"paused","staged":true,"message":"번역을 마치면 파일을 확인합니다."}),
                     );
@@ -138,7 +143,7 @@ impl Task<'_> {
             }
         }
         self.script(&root, "cancel")?;
-        fs::remove_file(pending).map_err(|_| "다운로드 상태를 확인하세요.")?;
+        release_pending(&pending, self.id)?;
         Ok(json!({"stage":"idle"}))
     }
 }

@@ -85,15 +85,21 @@ fn one_edit(a: &str, b: &str) -> bool {
     a[n + usize::from(a.len() == b.len())..] == b[n + 1..]
 }
 
-pub fn run(args: Vec<String>) -> Result<(), String> {
+pub fn run(mut args: Vec<String>) -> Result<(), String> {
+    use crate::recognition::RecognitionMode;
+    let english = crate::eval_replay::target_arg(&mut args)?;
+    let recognition = RecognitionMode::for_evaluation(&mut args, english)?;
     let checkpoint = match args.as_slice() {
         [] => None,
         [flag, path] if flag == "--qwen-model" => Some(std::path::Path::new(path)),
-        _ => return Err("Usage: CueThread --probe-asr [--qwen-model <absolute directory>]".into()),
+        _ => return Err("Usage: CueThread --probe-asr [--target en|ko] [--recognition auto|en|ko] [--qwen-model <absolute directory>]".into()),
     };
     let mut models = Models::new().with_asr_evaluation_model(checkpoint)?;
+    models.set_english_captions(english);
+    models.set_bilingual_recognition(recognition == RecognitionMode::Auto);
+    models.set_korean_recognition(recognition == RecognitionMode::Ko);
     if !models.capabilities().1 {
-        return Err("Install an English speech recognition model before running the probe.".into());
+        return Err("Install a speech recognition model before running the probe.".into());
     }
     for line in io::stdin().lock().lines() {
         let clip: Clip =
@@ -120,7 +126,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             );
         }
         let mut pcm: Vec<_> = raw
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|p| i16::from_le_bytes([p[0], p[1]]))
             .collect();
         pcm.resize(pcm.len() + 16000, 0);
@@ -132,24 +140,30 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         let events = RefCell::new(Vec::new());
         let start = Instant::now();
         live::replay_input(&pcm, &mut models, lane, |e| {
-            if let AsrEvent::Transcript {
-                start_ms,
-                end_ms,
-                text,
-                is_final,
-                ..
-            } = e
-            {
-                events.borrow_mut().push((start_ms, end_ms, text, is_final));
+            if matches!(e, AsrEvent::Transcript { .. } | AsrEvent::Withdraw { .. }) {
+                events.borrow_mut().push(e);
             }
             true
         })?;
         let elapsed = start.elapsed().as_millis();
         let mut results = Vec::new();
         let mut risk = Risk::default();
-        for (a, b, text, done) in events.into_inner() {
+        for event in events.into_inner() {
+            let AsrEvent::Transcript {
+                start_ms: a,
+                end_ms: b,
+                text,
+                is_final,
+                ..
+            } = event
+            else {
+                // This probe replays a single lane. A withdrawn draft must
+                // not increase the risk score of the following utterance.
+                risk = Risk::default();
+                continue;
+            };
             risk.observe(&text);
-            if !done {
+            if !is_final {
                 continue;
             }
             let signal = &pcm[a.max(0) as usize * 16..(b.max(0) as usize * 16).min(pcm.len())];

@@ -1,5 +1,7 @@
 use super::*;
 
+mod streaming_score;
+
 #[test]
 fn asr_context_modes_match_synthetic_benchmark() {
     let recent = [
@@ -108,17 +110,31 @@ fn glossary_only_supplies_matching_complete_terms() {
     assert!(matching_terms(&dictionary, "The noisy rasp blocks the sublibrary.").is_empty());
 }
 
-fn fake(script: &str) -> Command {
-    let mut command = local_command(&runtime_python());
-    command.args(["-I", "-u", "-c", script]);
-    command
+// Keep the fixture directory alive until all children started by this test
+// have been dropped. Compilation is outside the cancellation timeouts.
+fn worker_fixture() -> impl Fn(&str) -> Command {
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("worker{}", std::env::consts::EXE_SUFFIX);
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/native/model_worker.rs");
+    let status = Command::new("rustc")
+        .args(["--edition=2024", "--crate-name", "cue_test_worker"])
+        .arg(source)
+        .arg("-o")
+        .arg(dir.path().join(&name))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    move |mode| {
+        let mut command = local_command(&dir.path().join(&name));
+        command.arg(mode);
+        command
+    }
 }
 
 #[test]
 fn stdio_preserves_unicode_quotes_and_request_ids() {
-    let command = fake(
-        "import sys,json\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin:\n r=json.loads(line); print(json.dumps({'id':r['id'],'text':r['text']}),flush=True)",
-    );
+    let fake = worker_fixture();
+    let command = fake("echo");
     let mut worker = Worker::spawn(command, None).unwrap();
     let input = "조건 ‘unless’와 $(touch /tmp/not-a-command), \"한글\"";
     assert_eq!(
@@ -147,9 +163,8 @@ fn stdio_preserves_unicode_quotes_and_request_ids() {
 
 #[test]
 fn streaming_protocol_allows_empty_partials_and_checks_finish_flags() {
-    let command = fake(
-        "import sys,json\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin:\n r=json.loads(line); print(json.dumps({'id':r['id'],'text':'','stable_text':'','is_final':r['finish']}),flush=True)",
-    );
+    let fake = worker_fixture();
+    let command = fake("stream");
     let mut worker = Worker::spawn(command, None).unwrap();
     let result = worker
         .rpc(
@@ -182,10 +197,22 @@ fn streaming_protocol_allows_empty_partials_and_checks_finish_flags() {
 }
 
 #[test]
+fn only_an_explicit_empty_final_can_withdraw_a_draft() {
+    let mut reply = json!({"text":"", "is_final":true});
+    assert!(!parse_stream_result(&reply, true).unwrap().rejected);
+    reply["rejected"] = json!(true);
+    assert!(parse_stream_result(&reply, true).unwrap().rejected);
+    reply["text"] = json!("keep");
+    assert!(parse_stream_result(&reply, true).is_err());
+    reply["text"] = json!("");
+    reply["is_final"] = json!(false);
+    assert!(parse_stream_result(&reply, false).is_err());
+}
+
+#[test]
 fn a_loaded_worker_handles_requests_without_reading_the_installation() {
-    let command = fake(
-        "import sys,json\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin:\n r=json.loads(line); print(json.dumps({'id':r['id'],'text':r['op']}),flush=True)",
-    );
+    let fake = worker_fixture();
+    let command = fake("echo");
     let mut models = Models {
         root: Err("설치를 사용할 수 없습니다.".into()),
         qwen: Some(Worker::spawn(command, None).unwrap()),
@@ -214,9 +241,9 @@ fn separate_workers_reuse_a_probed_release_until_the_manifest_changes() {
             stamp: Some(stamp),
             probed: Some((
                 Installation {
-                    release: root.join("release"),
-                    python: root.join("python"),
-                    paths: None,
+                    recognizer: root.join("qwen"),
+                    translator: root.join("hy.gguf"),
+                    server: root.join("server"),
                 },
                 (true, true),
             )),
@@ -239,9 +266,8 @@ fn separate_workers_reuse_a_probed_release_until_the_manifest_changes() {
 
 #[test]
 fn timeout_is_bounded_and_stale_id_is_rejected() {
-    let command = fake(
-        "import sys,json,time\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin: time.sleep(10)",
-    );
+    let fake = worker_fixture();
+    let command = fake("decoding");
     let mut worker = Worker::spawn(command, None).unwrap();
     let started = Instant::now();
     assert!(
@@ -251,9 +277,7 @@ fn timeout_is_bounded_and_stale_id_is_rejected() {
     );
     drop(worker);
     assert!(started.elapsed() < Duration::from_secs(2));
-    let command = fake(
-        "import sys,json\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin: print(json.dumps({'id':999,'text':'stale'}),flush=True)",
-    );
+    let command = fake("stale");
     let mut worker = Worker::spawn(command, None).unwrap();
     assert!(
         worker
@@ -264,6 +288,7 @@ fn timeout_is_bounded_and_stale_id_is_rejected() {
 
 #[test]
 fn generation_change_cancels_cold_load_and_decoding() {
+    let fake = worker_fixture();
     for cold_load in [true, false] {
         let generation = Arc::new(AtomicU64::new(5));
         let cancellation = Cancellation {
@@ -271,11 +296,9 @@ fn generation_change_cancels_cold_load_and_decoding() {
             expected: 5,
         };
         let mut decoding_worker = (!cold_load).then(|| {
-                let command = fake(
-                    "import sys,json,time\nprint(json.dumps({'ready':True}),flush=True)\nfor line in sys.stdin: time.sleep(30)",
-                );
-                Worker::spawn(command, Some(&cancellation)).unwrap()
-            });
+            let command = fake("decoding");
+            Worker::spawn(command, Some(&cancellation)).unwrap()
+        });
         // Schedule the cancellation after readiness for the decoding case.
         // Slow process creation must not accidentally exercise cold loading twice.
         let started = Instant::now();
@@ -296,9 +319,7 @@ fn generation_change_cancels_cold_load_and_decoding() {
             );
             drop(worker);
         } else {
-            assert!(
-                Worker::spawn(fake("import time; time.sleep(30)"), Some(&cancellation)).is_err()
-            );
+            assert!(Worker::spawn(fake("loading"), Some(&cancellation)).is_err());
         }
         assert!(started.elapsed() < Duration::from_secs(1));
     }
@@ -306,16 +327,11 @@ fn generation_change_cancels_cold_load_and_decoding() {
 
 #[test]
 fn language_changes_invalidate_only_the_recognizer() {
-    let spawn = || {
-        Worker::spawn(
-            fake("import sys; print('{\"ready\":true}'); sys.stdin.read()"),
-            None,
-        )
-        .unwrap()
-    };
+    let fake = worker_fixture();
+    let spawn = || Worker::spawn(fake("echo"), None).unwrap();
     let mut models = Models {
         qwen: Some(spawn()),
-        hy: Some(spawn()),
+        hy: Some(hy::Server::idle(spawn()._process)),
         ..Models::new()
     };
     models.set_bilingual_recognition(false);
@@ -326,19 +342,19 @@ fn language_changes_invalidate_only_the_recognizer() {
 }
 
 #[test]
-fn only_bilingual_asr_overrides_the_inherited_language() {
+fn explicit_asr_mode_overrides_the_inherited_language() {
     let installation = Installation {
-        release: PathBuf::new(),
-        python: runtime_python(),
-        paths: None,
+        recognizer: PathBuf::new(),
+        translator: PathBuf::new(),
+        server: PathBuf::new(),
     };
     for (mode, bilingual, expected) in [
         ("qwen", true, Some(Some("1"))),
-        ("qwen", false, None),
+        ("qwen", false, Some(Some("0"))),
         ("hy", true, None),
         ("probe", false, None),
     ] {
-        let command = installation.command(mode, bilingual);
+        let command = installation.command(mode, bilingual).unwrap();
         let setting = command
             .get_envs()
             .find(|(key, _)| *key == "CUETHREAD_BILINGUAL")

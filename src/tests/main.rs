@@ -8,12 +8,153 @@ use crate::{
 use std::sync::atomic::Ordering;
 
 #[test]
+fn pending_caption_waits_only_until_next_display_deadline() {
+    let just_before = TICK - Duration::from_millis(1);
+    assert_eq!(frame_wait(true, Duration::ZERO, false), TICK);
+    assert_eq!(
+        frame_wait(true, just_before, false),
+        Duration::from_millis(1)
+    );
+    assert_eq!(frame_wait(true, TICK * 2, false), Duration::ZERO);
+    assert_eq!(frame_wait(false, TICK * 2, false), TICK);
+}
+
+#[test]
+fn live_translation_just_after_source_draw_uses_the_same_short_deadline() {
+    let ms = Duration::from_millis;
+    // Source just drew. Translation follows at +1ms and audio at +17ms.
+    assert_eq!(frame_wait(true, ms(1), true), ms(15));
+    assert_eq!(frame_wait(true, ms(15), true), ms(1));
+    assert!(frame_wait(true, ms(16), true).is_zero());
+    assert!(frame_wait(true, ms(17), true).is_zero());
+    assert_eq!(frame_wait(true, ms(20), false), ms(20));
+    assert_eq!(frame_wait(false, ms(40), true), ms(20));
+}
+
+#[test]
+fn individual_removal_requires_the_confirmed_token() {
+    for (kind, action) in [
+        ("remove_profile", "remove"),
+        ("remove_current_profile", "remove_current"),
+    ] {
+        let mut data = serde_json::json!({"type":kind,"id":"light"});
+        assert!(serde_json::from_value::<Request>(data.clone()).is_err());
+        for token in [String::new(), "a".repeat(63), "g".repeat(64)] {
+            data["token"] = token.into();
+            let request: Request = serde_json::from_value(data.clone()).unwrap();
+            assert!(request.model_action().is_none());
+        }
+        let token = "a1".repeat(32);
+        data["token"] = token.clone().into();
+        let request: Request = serde_json::from_value(data).unwrap();
+        assert_eq!(
+            request.model_action(),
+            Some((action, "light", Some(token.as_str())))
+        );
+    }
+}
+
+#[test]
 fn settings_show_the_compiled_app_version() {
     let expected = format!(
         r#"<span class="app-version">CueThread 버전 {}</span>"#,
         env!("CARGO_PKG_VERSION")
     );
     assert!(interface().contains(&expected));
+}
+
+#[test]
+fn withdraw_routes_only_to_the_active_session_and_matching_audio_or_ptt_drain() {
+    let now = Instant::now();
+    let mut pipeline = pipeline::Pipeline::new(
+        Arc::new(AtomicU64::new(7)),
+        mpsc::channel().0,
+        mpsc::channel().0,
+        mpsc::sync_channel(1).0,
+        Arc::new(capture::Silent),
+    );
+    pipeline.session = 7;
+    pipeline.phase = Phase::Live;
+    let lane = |epoch| InputLane {
+        state: InputPhase::Active,
+        epoch,
+        ..InputLane::new(true)
+    };
+    let system = InputSource::System;
+    let mic = InputSource::Microphone;
+    pipeline.inputs[system.index()] = lane(1);
+    pipeline.inputs[mic.index()] = lane(3);
+    pipeline.drains[InputSource::Microphone.index()].push_back(lane(2));
+    let send = |pipeline: &mut pipeline::Pipeline, session, event| {
+        pipeline.handle(Event::Asr { session, event }, now, |_, _| {});
+    };
+    let transcript = |source, epoch, id, is_final, text: &str| AsrEvent::Transcript {
+        source,
+        epoch,
+        id,
+        is_final,
+        start_ms: (id as i64 - 1) * 500,
+        end_ms: id as i64 * 500,
+        text: text.into(),
+    };
+    let withdraw = |source, epoch, id| AsrEvent::Withdraw { source, epoch, id };
+    send(
+        &mut pipeline,
+        7,
+        transcript(system, 1, 1, true, "My name is."),
+    );
+    send(&mut pipeline, 7, transcript(system, 1, 2, false, "Teresa."));
+    send(&mut pipeline, 7, transcript(mic, 2, 1, false, "Old press."));
+    send(
+        &mut pipeline,
+        7,
+        transcript(mic, 3, 1, false, "Current press."),
+    );
+    assert_eq!(pipeline.captions.views().len(), 3);
+    pipeline.changed = false;
+    send(&mut pipeline, 6, withdraw(system, 1, 2));
+    send(&mut pipeline, 7, withdraw(system, 2, 1));
+    send(&mut pipeline, 7, withdraw(mic, 4, 1));
+    send(&mut pipeline, 7, withdraw(system, 1, 1));
+    assert!(!pipeline.changed);
+    send(&mut pipeline, 7, withdraw(mic, 2, 1));
+    assert!(pipeline.changed);
+    send(
+        &mut pipeline,
+        7,
+        AsrEvent::Drained {
+            source: mic,
+            epoch: 2,
+            end_ms: 500,
+        },
+    );
+    assert!(pipeline.drains[InputSource::Microphone.index()].is_empty());
+    assert_eq!(pipeline.captions.views().len(), 2);
+    pipeline.phase = Phase::Finishing;
+    send(&mut pipeline, 7, withdraw(system, 1, 2));
+    send(&mut pipeline, 7, withdraw(system, 1, 1));
+    send(
+        &mut pipeline,
+        7,
+        AsrEvent::Drained {
+            source: system,
+            epoch: 1,
+            end_ms: 1_000,
+        },
+    );
+    let rows = pipeline.captions.archive();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].english, "My name is.");
+    assert_eq!(rows[0].end_ms, 500);
+    assert_eq!(rows[1].english, "Current press.");
+    assert!(
+        pipeline
+            .captions
+            .evaluation_snapshot()
+            .next()
+            .unwrap()
+            .final_input
+    );
 }
 
 #[test]
@@ -80,7 +221,7 @@ fn a_speaker_timeline_only_redraws_when_a_visible_label_changes() {
             id: 1,
             start_ms: 200,
             end_ms: 1_600,
-            is_final: true,
+            finality: crate::sentences::Finality::Confirmed,
             text: "We can start now.".into(),
         },
         now,
@@ -206,7 +347,7 @@ fn microphone_status_and_english_do_not_wait_for_translation_warmup() {
             id: 1,
             start_ms: 80,
             end_ms: 980,
-            is_final: true,
+            finality: crate::sentences::Finality::Confirmed,
             text: "The microphone is ready.".into(),
         },
         now,
@@ -230,7 +371,8 @@ fn microphone_status_and_english_do_not_wait_for_translation_warmup() {
         translation_jobs.try_recv(),
         Ok(TranslationCommand::Run {
             session: 1,
-            work: Some(_)
+            work: Some(_),
+            ..
         })
     ));
 }
@@ -255,7 +397,7 @@ fn stopping_retains_the_last_recognized_words() {
             id: 1,
             start_ms: 0,
             end_ms: 500,
-            is_final: true,
+            finality: crate::sentences::Finality::Confirmed,
             text: "My name is".into(),
         },
         now,
@@ -335,6 +477,7 @@ fn stopping_an_active_input_drains_the_last_transcript_and_its_translation() {
     let TranslationCommand::Run {
         session,
         work: Some(work),
+        ..
     } = translations.try_recv().unwrap()
     else {
         panic!("last translation should be scheduled before stopping");
@@ -400,7 +543,7 @@ fn cancel_returns_home_and_drops_results_from_the_closed_session() {
     }
     assert_eq!(app.pipeline.captions.views().len(), 2);
     let _ = app.pump(now);
-    let TranslationCommand::Run { session, work } = translation_jobs.try_recv().unwrap() else {
+    let TranslationCommand::Run { session, work, .. } = translation_jobs.try_recv().unwrap() else {
         panic!("expected a queued translation");
     };
 
@@ -460,20 +603,11 @@ fn question_correction_and_translation_retry_persist_both_question_marks() {
         id: 5,
         start_ms: 0,
         end_ms: 1000,
-        is_final: true,
+        finality: crate::sentences::Finality::Confirmed,
         text: text.into(),
     };
     for piece in assembler.push(input("You finished."), now) {
-        captions.ingest(
-            piece.id,
-            piece.start_ms,
-            piece.end_ms,
-            piece.is_final,
-            &piece.text,
-            Vec::new(),
-            false,
-            now,
-        );
+        captions.ingest_piece(InputSource::System, &piece, Vec::new(), false, now);
     }
     let original = captions
         .next_translation(now + Duration::from_secs(2))
@@ -483,16 +617,7 @@ fn question_correction_and_translation_retry_persist_both_question_marks() {
     // A Qwen final may change only the original punctuation, at the same
     // timestamp. That must invalidate an older translation of the statement.
     for piece in assembler.push(input("You finished?"), now) {
-        captions.ingest(
-            piece.id,
-            piece.start_ms,
-            piece.end_ms,
-            piece.is_final,
-            &piece.text,
-            Vec::new(),
-            false,
-            now,
-        );
+        captions.ingest_piece(InputSource::System, &piece, Vec::new(), false, now);
     }
     let corrected = captions
         .next_translation(now + Duration::from_secs(2))
@@ -520,6 +645,91 @@ fn question_correction_and_translation_retry_persist_both_question_marks() {
             .next_translation(now + Duration::from_secs(3))
             .is_none()
     );
+}
+
+#[test]
+fn captions_retry_preserves_other_results_and_survives_an_unrelated_success() {
+    let mut pipeline = pipeline::Pipeline::new(
+        Arc::new(AtomicU64::new(1)),
+        mpsc::channel().0,
+        mpsc::channel().0,
+        mpsc::sync_channel(1).0,
+        Arc::new(capture::Silent),
+    );
+    let now = Instant::now();
+    pipeline.phase = Phase::Live;
+    pipeline.session = 1;
+    pipeline.translation_warm = true;
+    let send = |pipeline: &mut pipeline::Pipeline, result| {
+        let work = pipeline.captions.next_translation(now).unwrap();
+        let id = work.id;
+        pipeline.handle(
+            Event::Translation {
+                session: 1,
+                work: Some(work),
+                result,
+            },
+            now,
+            |_, _| {},
+        );
+        id
+    };
+    let captions = &mut pipeline.captions;
+    captions.ingest(1, 0, 1000, true, "The limit is 15.", vec![], false, now);
+    assert_eq!(send(&mut pipeline, Ok("한도는 15입니다.".into())), 1);
+    let captions = &mut pipeline.captions;
+    captions.ingest(1, 0, 1100, true, "The limit is 50.", vec![], false, now);
+    assert_eq!(send(&mut pipeline, Err("연결 실패".into())), 1);
+    pipeline.captions.ingest_from(
+        InputSource::Microphone,
+        2,
+        400,
+        1200,
+        true,
+        "The file is ready.",
+        vec![],
+        false,
+        now,
+    );
+    assert_eq!(send(&mut pipeline, Ok("파일이 준비됐어요.".into())), 2);
+    assert!(pipeline.translation_error().unwrap().contains("연결 실패"));
+    pipeline.retry_translations();
+    assert_eq!(
+        serde_json::json!(pipeline.captions.views())[0]["korean"],
+        "한도는 15입니다."
+    );
+    let rows = pipeline.captions.archive();
+    assert!(rows[0].korean.is_empty());
+    assert_eq!(rows[1].korean, "파일이 준비됐어요.");
+    assert_eq!(send(&mut pipeline, Ok("한도는 50입니다.".into())), 1);
+    assert!(pipeline.translation_error().is_none());
+    assert_eq!(pipeline.captions.evaluation_pending().0, 0);
+    assert_eq!(pipeline.captions.archive()[0].korean, "한도는 50입니다.");
+}
+
+#[test]
+fn captions_refresh_after_stop_keeps_failed_rows_in_the_archive() {
+    let mut pipeline = pipeline::Pipeline::new(
+        Arc::new(AtomicU64::new(0)),
+        mpsc::channel().0,
+        mpsc::channel().0,
+        mpsc::sync_channel(1).0,
+        Arc::new(capture::Silent),
+    );
+    let now = Instant::now();
+    let captions = &mut pipeline.captions;
+    captions.ingest(1, 0, 1000, true, "It was 15.", vec![], false, now);
+    let work = captions.next_translation(now).unwrap();
+    assert!(captions.translated(&work, Ok("50이었습니다.".into())));
+    captions.stop();
+    let before = serde_json::json!(captions.archive());
+    assert_eq!(before[0]["status"], "uncertain");
+    for phase in [Phase::Stopped, Phase::Error] {
+        pipeline.phase = phase;
+        pipeline.retry_translations();
+        assert_eq!(serde_json::json!(pipeline.captions.archive()), before);
+        assert_eq!(pipeline.captions.evaluation_pending().0, 0);
+    }
 }
 
 #[test]
@@ -559,7 +769,7 @@ fn translation_review_is_per_row_without_a_global_notice() {
             &events,
             now,
         );
-        assert!(app.pipeline.translation_error.is_none());
+        assert!(app.pipeline.translation_error().is_none());
         let views = serde_json::to_value(app.pipeline.captions.views()).unwrap();
         assert_eq!(views[0]["status"], "uncertain");
         assert_eq!(views[0]["reason"], reason);
@@ -599,6 +809,7 @@ fn meeting_replay_flags_changed_values_units_and_negation() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn language_is_saved_only_on_explicit_changes_outside_a_session() {
     let dir = std::env::temp_dir().join(format!("cue-language-{}", std::process::id()));
@@ -778,7 +989,7 @@ fn disconnected_translation_queue_releases_reserved_caption() {
         .ingest(1, 0, 950, true, "We should leave now.", vec![], false, now);
     assert_eq!(app.pipeline.captions.evaluation_pending().0, 1);
     assert!(app.pump(now).is_none());
-    assert!(app.pipeline.translation_error.is_some());
+    assert!(app.pipeline.translation_error().is_some());
     assert_eq!(app.pipeline.captions.evaluation_pending().0, 0);
     let views = serde_json::to_value(app.pipeline.captions.views()).unwrap();
     assert_eq!(views[0]["status"], "untranslated");
@@ -825,4 +1036,318 @@ fn save_failure_keeps_the_draft_and_success_returns_home() {
     assert!(app.pipeline.captions.views().is_empty());
     assert_eq!(app.library.sessions[0].id, "sample");
     assert!(!app.library.message.is_empty());
+}
+
+#[test]
+fn hidden_corrections_invalidate_queued_and_in_flight_previews_then_can_recover() {
+    for in_flight in [false, true] {
+        let mut p = Pipeline::new(
+            Arc::default(),
+            mpsc::channel().0,
+            mpsc::channel().0,
+            mpsc::sync_channel(1).0,
+            Arc::new(capture::Silent),
+        );
+        p.phase = Phase::Live;
+        let now = Instant::now();
+        let source = InputSource::System;
+        p.inputs[source.index()] = InputLane {
+            state: InputPhase::Active,
+            epoch: 1,
+            ..InputLane::new(true)
+        };
+        let update = |p: &mut Pipeline, end_ms, text: &str| {
+            let event = AsrEvent::Transcript {
+                source,
+                epoch: 1,
+                id: 7,
+                start_ms: 0,
+                end_ms,
+                text: text.into(),
+                is_final: false,
+            };
+            p.handle(
+                Event::Asr {
+                    session: p.session,
+                    event,
+                },
+                now + Duration::from_millis(end_ms as u64),
+                |_, _| {},
+            );
+        };
+        let time = |ms| now + Duration::from_millis(ms);
+        update(&mut p, 1_000, "We can send the updated files.");
+        let first = p.captions.next_translation(time(1_000)).unwrap();
+        assert!(
+            p.captions
+                .translated(&first, Ok("수정한 파일을 보낼 수 있습니다.".into()))
+        );
+        let draft = "We can send the updated files tomorrow.";
+        update(&mut p, 1_500, draft);
+        let event = AsrEvent::PreviewPause {
+            source,
+            epoch: 1,
+            id: 7,
+        };
+        p.handle(
+            Event::Asr {
+                session: p.session,
+                event,
+            },
+            time(1_610),
+            |_, _| {},
+        );
+        let active = in_flight.then(|| {
+            p.captions
+                .next_translation_with_previews(time(1_660), true, true)
+                .unwrap()
+        });
+        update(&mut p, 2_000, "We can send the updated files next week if");
+        if let Some(work) = active {
+            assert!(
+                !p.captions
+                    .translated(&work, Ok("내일 보낼 수 있습니다.".into()))
+            );
+        }
+        assert!(p.captions.next_translation(time(2_250)).is_none());
+        update(&mut p, 2_500, draft);
+        assert_eq!(
+            p.captions.next_translation(time(2_700)).unwrap().text,
+            draft
+        );
+    }
+}
+
+#[test]
+fn a_slow_system_input_leaves_live_microphone_translation_available_and_vice_versa() {
+    for delayed in InputSource::ALL {
+        let (tx, rx) = mpsc::channel();
+        let mut p = Pipeline::new(
+            Arc::default(),
+            mpsc::channel().0,
+            tx,
+            mpsc::sync_channel(1).0,
+            Arc::new(capture::Silent),
+        );
+        let now = Instant::now();
+        p.phase = Phase::Live;
+        p.translation_warm = true;
+        for source in InputSource::ALL {
+            let feed = Arc::new(AudioFeed::default());
+            if source == delayed {
+                feed.advance(3_000);
+            }
+            let epoch = source.index() as u64 + 1;
+            p.inputs[source.index()] = InputLane {
+                state: InputPhase::Active,
+                epoch,
+                feed: Some(feed),
+                ..InputLane::new(true)
+            };
+            let event = AsrEvent::Transcript {
+                source,
+                epoch,
+                id: 1,
+                start_ms: 0,
+                end_ms: 1_200,
+                text: "The meeting starts now.".into(),
+                is_final: false,
+            };
+            p.handle(
+                Event::Asr {
+                    session: p.session,
+                    event,
+                },
+                now,
+                |_, _| {},
+            );
+        }
+        p.pump(now + Duration::from_millis(200))
+            .expect("the current input's preview");
+        let TranslationCommand::Run {
+            work: Some(work), ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("expected local work")
+        };
+        assert_eq!(work.id >> 32, 2 - delayed.index() as u64);
+        assert!(!work.is_final);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn language_route_is_locked_but_display_preferences_are_independent() {
+    use recognition::{Language, LanguagePreference, Locale, RecognitionMode};
+    let dir = tempfile::tempdir().unwrap();
+    let load = || LanguagePreference::load(Some(dir.path().to_owned()), false);
+    std::fs::write(dir.path().join("bilingual.json"), b"true").unwrap();
+    let mut pref = load();
+    assert_eq!(pref.settings.recognition, RecognitionMode::Auto);
+    let Request::SetLanguage(mut next)=serde_json::from_str(r#"{"type":"set_language","locale":"en","recognition":"ko","target":"en","show_original":false}"#).unwrap() else{panic!()};
+    pref.update(next, true);
+    assert_eq!(load().settings.target, Language::Ko);
+    pref.update(next, false);
+    assert_eq!(load().settings, next);
+    assert_eq!(
+        serde_json::to_value(load()).unwrap()["other"]["recognition"],
+        "auto"
+    );
+    next.locale = Locale::Ko;
+    next.show_original = true;
+    pref.update(next, true);
+    assert_eq!(load().settings, next);
+    assert_eq!(
+        std::fs::read(dir.path().join("bilingual.json")).unwrap(),
+        b"true"
+    );
+}
+
+#[test]
+fn english_output_and_korean_input_clear_asr_hints_and_restore_them_on_return() {
+    use recognition::{Language, RecognitionMode, Vocabulary};
+    let (asr, commands) = mpsc::channel();
+    let mut app = App::new(
+        Arc::new(AtomicU64::new(0)),
+        asr,
+        mpsc::channel().0,
+        mpsc::sync_channel(1).0,
+        Arc::new(capture::Silent),
+        Models::new(),
+    );
+    app.model_view.hy = true;
+    app.model_view.qwen = true;
+    app.pipeline.inputs[0].enabled = true;
+    let hints = Vocabulary {
+        enabled: true,
+        terms: vec![("Beam".into(), "빔".into())],
+    };
+    app.applied_vocabulary = Some(hints.clone());
+    for (target, mode, enabled) in [
+        (Language::En, RecognitionMode::Auto, false),
+        (Language::Ko, RecognitionMode::Ko, false),
+        (Language::Ko, RecognitionMode::En, true),
+    ] {
+        let mut language = recognition::LanguagePreference::load(None, false);
+        language.settings.target = target;
+        language.settings.recognition = mode;
+        app.language = Some(language);
+        app.start(Instant::now());
+        let mut jobs = commands.try_iter();
+        let Some(AsrCommand::Vocabulary(v)) = jobs.next() else {
+            panic!("missing ASR hints")
+        };
+        assert_eq!(
+            v,
+            if enabled {
+                hints.clone()
+            } else {
+                Vocabulary::default()
+            }
+        );
+        assert!(
+            matches!(jobs.next(),Some(AsrCommand::Warm{english_captions,fixed_korean,bilingual,..})
+            if english_captions==(target==Language::En) && fixed_korean==(mode==RecognitionMode::Ko) && bilingual==(mode==RecognitionMode::Auto))
+        );
+        app.pipeline.reset(Instant::now());
+        commands.try_iter().for_each(drop);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_language_defaults_are_seeded_once_and_respect_legacy_choices() {
+    use recognition::{Language, LanguagePreference, Locale, RecognitionMode};
+    for (first, second) in [(Language::Ko, Language::En), (Language::En, Language::Ko)] {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |lang| {
+            LanguagePreference::load_with_system(Some(dir.path().to_owned()), false, Some(lang))
+        };
+        let mut pref = load(first);
+        assert_eq!(pref.settings.target, first);
+        assert_eq!(pref.settings.locale, Locale::System);
+        assert_eq!(pref.settings.recognition, RecognitionMode::Auto);
+        assert!(!pref.settings.show_original);
+        assert_eq!(load(second).settings, pref.settings);
+        let mut next = pref.settings;
+        next.target = second;
+        next.locale = Locale::Ko;
+        next.recognition = RecognitionMode::Ko;
+        next.show_original = true;
+        pref.update(next, false);
+        assert_eq!(pref.settings, next);
+        next.recognition = RecognitionMode::Auto;
+        assert_eq!(load(first).settings, next);
+        std::fs::remove_file(dir.path().join("language.json")).unwrap();
+        std::fs::write(dir.path().join("bilingual.json"), b"false").unwrap();
+        let legacy = load(Language::En);
+        assert_eq!(legacy.settings.target, Language::Ko);
+        assert_eq!(legacy.settings.recognition, RecognitionMode::Auto);
+        assert!(legacy.settings.show_original);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_clears_hidden_input_overrides_for_both_targets_only() {
+    use recognition::{Language, LanguagePreference, Locale, RecognitionMode};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("language.json");
+    let old = br#"{"target":"ko","locale":"en","recognition":"en","show_original":true,"other":{"recognition":"ko","show_original":false}}"#;
+    std::fs::write(&path, old).unwrap();
+    let load =
+        || LanguagePreference::load_with_system(Some(dir.path().into()), false, Some(Language::En));
+    let mut pref = load();
+    assert!(pref.bilingual && pref.settings.show_original);
+    assert_eq!(pref.settings.target, Language::Ko);
+    assert_eq!(pref.settings.locale, Locale::En);
+    assert_eq!(
+        serde_json::to_value(&pref).unwrap()["other"],
+        serde_json::json!({"recognition":"auto","show_original":false})
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), old);
+    let mut manual = pref.settings;
+    manual.recognition = RecognitionMode::En;
+    pref.update(manual, false);
+    assert!(!pref.bilingual);
+    manual.target = Language::En;
+    manual.recognition = RecognitionMode::Ko;
+    pref.update(manual, false);
+    assert_eq!(pref.settings, manual);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["recognition"], "auto");
+    assert_eq!(saved["other"]["recognition"], "auto");
+    assert!(load().bilingual);
+}
+
+#[test]
+fn an_early_trial_failure_preserves_the_working_pair_and_retry_intent() {
+    let (events, _) = mpsc::channel();
+    let mut app = App::new(
+        Arc::new(AtomicU64::new(0)),
+        mpsc::channel().0,
+        mpsc::channel().0,
+        mpsc::sync_channel(1).0,
+        Arc::new(capture::Silent),
+        Models::new(),
+    );
+    app.model_view.hy = true;
+    app.model_view.qwen = true;
+    app.model_view.installing = true;
+    app.model_view.details = serde_json::json!({
+        "active":"light", "job":{"action":"trial","id":"turbo_hy18q4","stage":"downloading"}
+    });
+    app.handle(
+        Event::SetupFinished(Err("busy".into()), (false, false)),
+        &events,
+        Instant::now(),
+    );
+    assert!(app.model_view.hy && app.model_view.qwen && !app.model_view.installing);
+    assert_eq!(app.model_view.details["active"], "light");
+    assert_eq!(
+        app.model_view.details["job"],
+        serde_json::json!({
+            "action":"trial","id":"turbo_hy18q4","stage":"error","message":"busy"
+        })
+    );
 }

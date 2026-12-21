@@ -32,7 +32,7 @@ impl Evidence {
         if self.samples < 960 {
             return true;
         }
-        for block in pcm.chunks_exact(320) {
+        for block in pcm.as_chunks::<320>().0 {
             let power = block
                 .iter()
                 .map(|&v| i64::from(v) * i64::from(v))
@@ -91,7 +91,7 @@ impl Evidence {
             return None;
         }
         let mut run = 0;
-        for block in self.short_clip.chunks_exact(320) {
+        for block in self.short_clip.as_chunks::<320>().0 {
             let energy: i64 = block.iter().map(|&x| i64::from(x).pow(2)).sum();
             if energy >= 320 * 12 * 12 {
                 run += 1;
@@ -161,7 +161,7 @@ mod tests {
         assert!(!e.allows(&packet));
         assert_eq!(e.short_response(), Some(packet.as_slice()));
         let mut scattered = Evidence::default();
-        for block in packet.chunks_exact_mut(640) {
+        for block in packet.as_chunks_mut::<640>().0 {
             block[..320].fill(0);
         }
         assert!(!scattered.allows(&packet));
@@ -189,7 +189,9 @@ mod tests {
         let mut e = Evidence::default();
         let mut packet = [0; 8000];
         for (block, level) in packet
-            .chunks_exact_mut(320)
+            .as_chunks_mut::<320>()
+            .0
+            .iter_mut()
             .zip([12, 24, 27, 30, 32, 28, 20, 12])
         {
             block.fill(level);
@@ -214,7 +216,9 @@ mod tests {
         let mut e = Evidence::default();
         let mut packet = [0; 8000];
         for (frame, level) in packet
-            .chunks_exact_mut(320)
+            .as_chunks_mut::<320>()
+            .0
+            .iter_mut()
             .zip([55, 81, 96, 128, 3000, 102, 88, 72, 57])
         {
             frame.fill(level);
@@ -227,7 +231,9 @@ mod tests {
         let mut e = Evidence::default();
         let mut packet = [0i16; 8000];
         for (frame, level) in packet
-            .chunks_exact_mut(320)
+            .as_chunks_mut::<320>()
+            .0
+            .iter_mut()
             .zip([700, 550, 300, 180, 110, 90, 45, 22])
         {
             frame.fill(level);
@@ -308,5 +314,100 @@ mod tests {
         assert!(e.allows(&packet));
         assert!(e.allows(&[0; 8000]));
         assert!(e.allows(&[]));
+    }
+}
+
+/// An instrumental track sometimes produces its first short English caption
+/// after several blank decodes. Keep the onset until we know whether we need
+/// audio confirmation. Normal speech and previously published text bypass it.
+#[derive(Default)]
+pub(super) struct LateOnset {
+    pending: Vec<i16>,
+    checked: bool,
+    confirmed: bool,
+}
+
+impl LateOnset {
+    pub(super) fn allows(
+        &mut self,
+        pcm: &[i16],
+        candidate: &str,
+        mut detect: impl FnMut(&[i16]) -> Option<bool>,
+    ) -> bool {
+        if self.confirmed
+            || candidate
+                .chars()
+                .any(|c| !c.is_ascii() && c.is_alphabetic())
+        {
+            return true;
+        }
+        self.pending.extend_from_slice(pcm);
+        // With 500 ms packets, at most two independent windows per call,
+        // even if the first non-empty hypothesis arrives after many seconds.
+        // A very short interjection can surface one packet earlier than
+        // longer musical hallucinations. Never delay an immediate reply.
+        let short_onset = self.pending.len() >= 24_000
+            && !candidate.is_empty()
+            && candidate
+                .chars()
+                .filter(char::is_ascii_alphabetic)
+                .take(3)
+                .count()
+                < 3;
+        if self.pending.len() < 32_000 && !short_onset && (!self.checked || candidate.is_empty()) {
+            return true;
+        }
+        for start in (0..self.pending.len()).step_by(24_000) {
+            let end = (start + 24_000).min(self.pending.len());
+            let clip = &self.pending[end.saturating_sub(24_000)..end];
+            if clip.len() >= 1_600 && detect(clip) != Some(false) {
+                self.confirmed = true;
+                self.pending.clear();
+                return true;
+            }
+        }
+        self.checked = true;
+        self.pending
+            .drain(..self.pending.len().saturating_sub(8_000));
+        candidate.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod late_onset_tests {
+    use super::*;
+    #[test]
+    fn normal_speech_and_service_errors_are_not_silenced() {
+        let mut late = LateOnset::default();
+        assert!(late.allows(&[0; 8000], "Yes.", |_| panic!()));
+        assert!(late.allows(&[0; 32000], "안녕하세요", |_| panic!()));
+        assert!(late.allows(&[0; 32000], "Good morning", |_| None));
+    }
+
+    #[test]
+    fn late_interjection_uses_audio_not_a_word_blacklist() {
+        for speech in [false, true] {
+            let mut onset = LateOnset::default();
+            for _ in 0..2 {
+                assert!(onset.allows(&[0; 8000], "", |_| panic!()));
+            }
+            assert_eq!(onset.allows(&[0; 8000], "Oh.", |_| Some(speech)), speech);
+        }
+        let mut early = LateOnset::default();
+        assert!(early.allows(&[0; 8000], "Oh.", |_| panic!()));
+    }
+
+    #[test]
+    fn withhold_music_until_new_speech_without_forgetting_onset() {
+        let mut late = LateOnset::default();
+        for _ in 0..4 {
+            assert!(late.allows(&[0; 8000], "", |_| Some(false)));
+        }
+        assert!(!late.allows(&[0; 8000], "I", |_| Some(false)));
+        assert!(!late.allows(&[0; 8000], "I am", |_| Some(false)));
+        assert!(late.allows(&[1; 8000], "Hello", |s| Some(s.contains(&1))));
+        let mut slow = LateOnset::default();
+        slow.allows(&[1; 8000], "", |_| None);
+        assert!(slow.allows(&[0; 32000], "Late", |s| Some(s.contains(&1))));
     }
 }

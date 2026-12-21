@@ -151,3 +151,21 @@ fn clip_options_are_explicit_and_pacing_cannot_be_accelerated() {
         .is_err()
     );
 }
+
+#[test]
+fn audio_read_latency_counts_each_consumed_block_once() {
+    let mut ring = Ring::default();
+    ring.append(&[1; FRAME_SAMPLES], Duration::ZERO);
+    ring.append(&[2; FRAME_SAMPLES], Duration::ZERO);
+    ring.append(&[3; 16], Duration::ZERO);
+    ring.read(0, 160, false);
+    ring.read(0, 162, true);
+    ring.read(0, 40, true);
+    assert!(ring.asr_read_ms.is_empty());
+    ring.read(40, 160, true);
+    ring.read(80, 160, true);
+    assert_eq!(ring.asr_read_ms.len(), 2);
+    ring.read(160, 161, true);
+    assert_eq!(ring.asr_read_ms.len(), 3);
+    assert!(ring.pending_blocks.is_empty());
+}

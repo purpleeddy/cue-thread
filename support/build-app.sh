@@ -2,35 +2,14 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=26.0
-runtime=target/runtime-resources
-if ! python3 -B support/package_runtime.py --check-cache; then
-    python3 -B support/package_runtime.py >&2
+
+app=${CUETHREAD_APP_OUTPUT:-dist/CueThread.app}
+[[ "$app" = /* ]] || app="$PWD/$app"
+if [[ "$app" != *.app || -L "$app" ]] ||
+   { [[ -e "$app" ]] && [[ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" != com.cuethread.mac ]]; }; then
+    echo "Choose a new .app path or a previous CueThread build." >&2
+    exit 1
 fi
-for input in support/{package_runtime.py,build-server.sh,runtime-main.c,model-requirements.txt,speaker-requirements.txt}; do
-    if [[ ! -x "$runtime/runtime/bin/python3" || ! -x "$runtime/runtime/bin/speaker-python3" ||
-          ! -x "$runtime/llama-server" || "$input" -nt "$runtime" ||
-          "${CUETHREAD_REBUILD_RUNTIME:-0}" == 1 ]]; then
-        python3 -B support/package_runtime.py >&2
-        break
-    fi
-done
-python3 -B support/build_whisper.py "$runtime" >&2
-cargo build --release --locked "$@"
-bin="${CARGO_TARGET_DIR:-target}/release/cue-thread"
-app="${CUETHREAD_APP_OUTPUT:-dist/CueThread.app}"
-case "$app" in
-    /*) ;;
-    *) app="$(pwd)/$app" ;;
-esac
-mkdir -p -- "$app/Contents/MacOS" "$app/Contents/Resources"
-for item in runtime RuntimeLicenses; do
-    /usr/bin/rsync -a --delete "$runtime/$item/" "$app/Contents/Resources/$item/"
-done
-install -m 755 -- "$runtime/llama-server" "$app/Contents/Resources/llama-server"
-install -m 644 LICENSE support/CueThread.icns support/silero_vad.onnx support/Silero-LICENSE.txt support/Opus-LICENSE.txt "$app/Contents/Resources/"
-install -m 755 -- "$bin" "$app/Contents/MacOS/CueThread"
-install -m 644 -- support/Info.plist "$app/Contents/Info.plist"
-plutil -lint -- "$app/Contents/Info.plist"
 # Ad hoc signing ties macOS privacy grants to a single build's cdhash.
 # Prefer a unique Developer ID. Never silently change teams when ambiguous.
 identity="${CUETHREAD_SIGN_IDENTITY:-}"
@@ -45,6 +24,39 @@ fi
 if [[ "$identity" == "-" ]]; then
     echo "Ad hoc build: macOS may ask again for audio access after updates." >&2
 fi
-codesign --force --sign "$identity" --timestamp=none "$app"
-codesign --verify --deep --strict "$app"
+
+cargo run --locked -p cue-native-build -- resources >&2
+cargo build --release --locked "$@"
+bin="${CARGO_TARGET_DIR:-target}/release/cue-thread"
+
+# Stage from an empty directory so obsolete runtime files never enter a new
+# build. Keep a working app in place until all nested signatures have passed.
+parent=$(dirname -- "$app")
+mkdir -p -- "$parent"
+stage=$(mktemp -d "$parent/.cuethread-build.XXXXXXXX")
+cleanup() {
+    if [[ -d "$stage/previous.app" && ! -e "$app" ]]; then
+        mv "$stage/previous.app" "$app" || return 1
+    fi
+    rm -rf -- "$stage"
+}
+trap cleanup EXIT
+next="$stage/CueThread.app"
+res="$next/Contents/Resources"
+mkdir -p -- "$next/Contents/MacOS"
+ditto target/native-resources "$res"
+install -m 644 support/CueThread.icns support/Opus-LICENSE.txt "$res/"
+install -m 755 -- "$bin" "$next/Contents/MacOS/CueThread"
+install -m 644 support/Info.plist "$next/Contents/Info.plist"
+plutil -lint -- "$next/Contents/Info.plist"
+test -z "$(find "$next" -type l -print -quit)"
+for file in "$res/runtime/"*.dylib "$res/llama-server" "$next"; do
+    codesign --force --sign "$identity" --timestamp=none "$file"
+done
+codesign --verify --deep --strict "$next"
+cargo run --locked -p cue-native-build -- verify-macos --output "$next" >&2
+if [[ -e "$app" ]]; then
+    mv -- "$app" "$stage/previous.app"
+fi
+mv -- "$next" "$app"
 printf '%s\n' "$app"

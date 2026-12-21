@@ -1,0 +1,138 @@
+[
+  {
+    "id": "G7yn-oqYcUA",
+    "video": "G7yn-oqYcUA",
+    "start_ms": 240000,
+    "duration_ms": 29500,
+    "split": "development",
+    "reference": "manual",
+    "pcm_sha256": "494a5389af265a2d70ac20251894c1e0fed56d5295dc9f3fdde2888c2bda996e",
+    "checkpoints": [
+      "QA",
+      "휴대폰 발열",
+      "화면 지연"
+    ]
+  },
+  {
+    "id": "7lOahOMThrA",
+    "video": "7lOahOMThrA",
+    "start_ms": 340000,
+    "duration_ms": 29500,
+    "split": "development",
+    "reference": "manual",
+    "pcm_sha256": "d299415cec81ee41dad87be285802d3d03f0346d8477fdca2e610e1384a2e781",
+    "checkpoints": [
+      "Cloudflare",
+      "Active-Active",
+      "AWS Lambda"
+    ]
+  },
+  {
+    "id": "QutIXPbKWpw",
+    "video": "QutIXPbKWpw",
+    "start_ms": 340000,
+    "duration_ms": 29500,
+    "split": "development",
+    "reference": "music",
+    "pcm_sha256": "bc18953244c47276dd849e2c0694892c11bc9b3fb108297d2904ae8c09ca573d",
+    "checkpoints": []
+  },
+  {
+    "id": "rxurfKT2lD8",
+    "video": "rxurfKT2lD8",
+    "start_ms": 340000,
+    "duration_ms": 29500,
+    "split": "development",
+    "reference": "manual",
+    "pcm_sha256": "280fd76029b25d57c39b305cd989cabedd0dfec7e7fa07287e3c7b6d968725ab",
+    "checkpoints": [
+      "로깅",
+      "트레이싱",
+      "메트릭"
+    ]
+  },
+  {
+    "id": "6y_lR3yjg7k",
+    "video": "6y_lR3yjg7k",
+    "start_ms": 178000,
+    "duration_ms": 29500,
+    "split": "development",
+    "reference": "manual",
+    "pcm_sha256": "6d229e40ae3baf0e20d46fef8049fbfeaa639fe2d8868ef4b40eea13643a8582",
+    "checkpoints": [
+      "12코어",
+      "128기가",
+      "15분"
+    ]
+  },
+  {
+    "id": "5OUS8uEwpR8",
+    "video": "5OUS8uEwpR8",
+    "start_ms": 340000,
+    "duration_ms": 29500,
+    "split": "development",
+    "reference": "manual",
+    "pcm_sha256": "74b6c1e2f77a260bb18984d85033330f5e14c88549a090939d8b885e01dced93",
+    "checkpoints": [
+      "동남아 대용량 다운로드",
+      "서버만 늘려서는 해결 안 됨",
+      "지역별 기기 환경"
+    ]
+  },
+  {
+    "id": "UhnERp2AYRo",
+    "video": "UhnERp2AYRo",
+    "start_ms": 340000,
+    "duration_ms": 29500,
+    "split": "development",
+    "reference": "manual",
+    "pcm_sha256": "1ffc585f81f244232d32c722ee7b216d583199cab037d9992fcaec427e791440",
+    "checkpoints": [
+      "메타데이터 갱신 전 신규 파티션 인지 불가",
+      "5분 지연 가능성",
+      "주문 취소 위험"
+    ]
+  },
+  {
+    "id": "NKbmLyWlVpg",
+    "video": "NKbmLyWlVpg",
+    "start_ms": 340000,
+    "duration_ms": 29500,
+    "split": "development",
+    "reference": "manual",
+    "pcm_sha256": "a653532604e9ef0cca6f92381bc1af1a07a2ad8899b766aaca6fe61bb6b657fe",
+    "checkpoints": [
+      "결정 지연이 피해 확대",
+      "비효율적인 소통",
+      "세 문제의 공통점"
+    ]
+  },
+  {
+    "id": "trAtxluzj-g",
+    "video": "trAtxluzj-g",
+    "start_ms": 340000,
+    "duration_ms": 29500,
+    "split": "development",
+    "reference": "manual",
+    "pcm_sha256": "9bfeacee7e79c5fcd56445ccbc0947d70db7eb8a25489358d7b36f1c467262eb",
+    "checkpoints": [
+      "마이크로서비스",
+      "SBS의 신규 서비스 계획",
+      "서비스 지향 아키텍처"
+    ]
+  },
+  {
+    "id": "HI0fPiZpniY",
+    "video": "HI0fPiZpniY",
+    "start_ms": 340000,
+    "duration_ms": 29500,
+    "split": "development",
+    "reference": "manual",
+    "pcm_sha256": "de4497637d39df9f8341fe9cf3b38d8713338521ba6d56f2b2efd58b3055aabd",
+    "checkpoints": [
+      "인스턴스 10대 1시간과 동일 비용",
+      "수백 대까지 확장",
+      "사용량에 따른 과금"
+    ]
+  }
+]

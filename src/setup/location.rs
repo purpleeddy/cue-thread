@@ -1,9 +1,11 @@
 //! An interrupted copy leaves the active store untouched. Commit its locator last.
 use super::*;
+use crate::storage::FILE_MANAGER;
 use std::path::PathBuf;
 
 const MARKER: &str = ".cuethread-store";
-const MISSING: &str = "모델 저장 장치를 연결하거나 설정에서 기본 위치를 복원하세요.";
+const MODEL_FOLDER: &str = "CueThread Models";
+const MISSING: &str = "모델 폴더를 확인할 수 없습니다. 저장 장치를 연결하거나 CueThread 설정에서 ‘기본 위치 복원’을 누르세요.";
 
 fn data() -> Result<PathBuf> {
     crate::storage::data_dir().ok_or_else(|| "사용자 데이터 경로를 찾을 수 없습니다.".into())
@@ -46,10 +48,10 @@ fn destination(parent: &str, home: &Path) -> Result<(PathBuf, Value)> {
     if !base.is_absolute() || !base.is_dir() || base.is_symlink() || parent.starts_with(r"\\") {
         return Err("로컬 디스크의 폴더를 선택하세요.".into());
     }
-    let root = if base.file_name().is_some_and(|s| s == "CueThread Models") {
+    let root = if base.file_name().is_some_and(|s| s == MODEL_FOLDER) {
         base.to_owned()
     } else {
-        base.join("CueThread Models")
+        base.join(MODEL_FOLDER)
     };
     if !root.exists() {
         crate::storage::private_dir()
@@ -58,7 +60,9 @@ fn destination(parent: &str, home: &Path) -> Result<(PathBuf, Value)> {
         let id = format!("{}-{:?}", std::process::id(), std::time::SystemTime::now());
         models::atomic_write(&root.join(MARKER), json!({"id":id}).to_string().as_bytes())?;
     }
-    let id = marker(&root).ok_or("기존 폴더와 이름이 겹칩니다. 다른 위치를 선택하세요.")?;
+    let id = marker(&root).ok_or_else(|| {
+        format!("이 위치에 ‘{MODEL_FOLDER}’가 이미 있습니다. {FILE_MANAGER}에서 확인하거나 다른 위치를 선택하세요.")
+    })?;
     Ok((root.clone(), json!({"root":root,"id":id})))
 }
 
@@ -83,10 +87,7 @@ pub(super) fn change(parent: &str, signal: &AtomicU64) -> Result<()> {
         return Ok(());
     }
     let _target_lock = lock_operation(&target)?;
-    let mut state = selection(&target);
-    if target.join("selection.json").exists() && !state.is_object() {
-        return Err("대상 폴더의 모델 설정을 확인하세요.".into());
-    }
+    let mut state = setup_selection(&target).map_err(|_| "대상 폴더의 모델 설정을 확인하세요.")?;
     if target.join("pending.json").exists() {
         return Err("대상 폴더에 진행 중인 다운로드가 있습니다.".into());
     }
@@ -97,14 +98,7 @@ pub(super) fn change(parent: &str, signal: &AtomicU64) -> Result<()> {
         }
         _source_lock = lock_operation(&src)?;
         let old = store::run(&src, "scan", "", || false, |_| {})?;
-        let saved = if src.join("selection.json").exists() {
-            selection(&src)
-        } else {
-            json!({})
-        };
-        if !saved.is_object() {
-            return Err("기존 모델 설정을 확인하세요.".into());
-        }
+        let saved = setup_selection(&src)?;
         let active = active_id(&old, &saved);
         state = json!({"active":false,"previous":saved["previous"]});
         if !active.is_empty() {
@@ -193,13 +187,14 @@ mod tests {
 
         // A same-named user directory must never be adopted or modified.
         fs::create_dir(&store).unwrap();
-        assert!(change(parent.to_str().unwrap(), &signal).is_err());
+        let conflict = change(parent.to_str().unwrap(), &signal).unwrap_err();
+        assert!(conflict.contains(FILE_MANAGER) && conflict.contains("CueThread Models"));
         fs::remove_dir(&store).unwrap();
         assert!(!home.join("model-location.json").exists());
 
         change(parent.to_str().unwrap(), &signal).unwrap();
         assert_eq!(configured().unwrap(), store);
-        assert_eq!(selection(&store)["active"], false);
+        assert_eq!(setup_selection(&store).unwrap()["active"], false);
         let id = marker(&store).unwrap();
         let unrelated = store.join("notes.txt");
         fs::write(&unrelated, b"keep").unwrap();
@@ -220,7 +215,7 @@ mod tests {
 
         // A replacement volume at the same path cannot impersonate the old store.
         fs::rename(&store, sandbox.join("detached")).unwrap();
-        assert!(configured().is_err());
+        assert!(configured().unwrap_err().contains("기본 위치 복원"));
         fs::create_dir(&store).unwrap();
         fs::write(store.join(MARKER), br#"{"id":"other"}"#).unwrap();
         assert!(configured().is_err());

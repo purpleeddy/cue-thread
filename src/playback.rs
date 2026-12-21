@@ -150,6 +150,8 @@ impl Player {
                     current += 1;
                 }
                 let position = spans[current].start + rendered.saturating_sub(base);
+                // try_update is unavailable on our minimum Rust version (1.89).
+                #[allow(deprecated)]
                 if clock
                     .fetch_update(Ordering::AcqRel, Ordering::Acquire, |p| {
                         (p != STOP).then_some(position)

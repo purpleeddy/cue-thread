@@ -2,12 +2,21 @@
 :root {
   color-scheme: light dark;
 
+  /* Korean and the interface stay on the system sans. Only an English source
+     line uses the system serif, so it reads as a second voice at full contrast. */
   --font-ui: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", sans-serif;
+  --font-source: ui-serif, "New York", "Iowan Old Style", Georgia, serif;
+  --text-micro: 11px;
   --text-caption: 12px;
   --text-small: 13px;
   --text-body: 14px;
+  --text-lead: 16px;
   --text-title: 20px;
-  --text-translation: 21px;
+  --text-translation: 23px;
+  --text-display: 28px;
+  --leading-ui: 1.45;
+  --leading-source: 1.55;
+  --leading-read: 1.6;
   --weight-normal: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
@@ -21,58 +30,129 @@
   --space-8: 32px;
   --space-10: 40px;
   --space-12: 48px;
+  --radius-tiny: 4px;
   --radius-small: 6px;
+  --radius-button: 8px;
   --radius-control: 10px;
+  --radius-card: 12px;
   --radius-dialog: 16px;
+  --radius-pill: 999px;
   --titlebar-height: 40px;
   --titlebar-leading: 80px;
-  --control-height: 44px;
-  --content-width: 760px;
+  --control-height: 40px;
+  --content-width: 680px;
 
-  --surface-canvas: light-dark(#f6f8fc, #191b21);
-  --surface-panel: light-dark(#ffffff, #23262f);
-  --surface-hover: light-dark(#eeeef3, #303442);
-  --surface-pressed: light-dark(#e4e3eb, #3b3a43);
-  --surface-track: light-dark(#ebeaf0, #19191e);
-  --text-primary: light-dark(#222129, #f2f1f5);
-  --text-secondary: light-dark(#5e5d69, #bab9c5);
-  --text-tertiary: light-dark(#666573, #a3a2b0);
-  --border-subtle: light-dark(#e3e2e9, #353944);
-  --border-strong: light-dark(#a7a5b3, #797787);
-  --accent: light-dark(#2159c4, #91bcff);
-  --accent-soft: light-dark(#e7efff, #233958);
-  --accent-hover: light-dark(#203f8d, #c4d7ff);
-  --brand: light-dark(#7040c7, #c8a5ff);
-  --brand-soft: light-dark(#eee9fc, #39304f);
-  --signal-blue: light-dark(#1575e3, #57baff);
-  --signal-purple: light-dark(#873bec, #bb85ff);
-  --signal: linear-gradient(90deg, var(--signal-blue), var(--signal-purple));
-  --action-fill: linear-gradient(115deg, #1666dc, #394fea 56%, #6940d8);
-  --action-hover: linear-gradient(115deg, #1059c7, #313fda 56%, #5b30ca);
-  --action-text: #fff;
-  --focus-ring: light-dark(#5374cf, #92b2ff);
-  --status-live: light-dark(#326b5b, #a0cebb);
-  --status-live-soft: light-dark(#e8f1eb, #283d34);
-  --status-warning: light-dark(#8a5518, #e9c083);
-  --status-warning-soft: light-dark(#f8efdf, #403526);
-  --status-error: light-dark(#ab3d39, #f0b0a9);
-  --status-error-soft: light-dark(#fbedeb, #452e2d);
-  --status-stop: light-dark(#a13d39, #d28882);
-  --status-stop-hover: light-dark(#862c29, #e5a29c);
-  --status-stop-text: light-dark(#ffffff, #221b1b);
-  --speaker-0: light-dark(#285f86, #9ac9ee);
-  --speaker-1: light-dark(#86602b, #e8bf88);
-  --speaker-2: light-dark(#78509a, #ceb0ed);
-  --speaker-3: light-dark(#28705f, #94d3bd);
-  --speaker-4: light-dark(#9a4556, #eeb0bf);
-  --speaker-5: light-dark(#5b6699, #b8c2f0);
-  --speaker-6: light-dark(#706919, #d2cd83);
-  --speaker-7: light-dark(#386d78, #99d0da);
-  --shadow-overlay: 0 16px 64px light-dark(#252a2e24, #00000050), 0 2px 8px light-dark(#252a2e12, #00000030);
-  --shadow-float: 0 3px 16px light-dark(#252a2e12, #00000030);
-  --backdrop: light-dark(#20272f38, #090d1266);
+  /* One page gutter and one time rail line up the toolbar, captions and footer. */
+  --gutter: 32px;
+  --rail: 44px;
+  --caption-gap: 20px;
+
+  /* Neutral paper and ink. Surfaces carry no hue, so only the mark, speakers
+     and status use color. Each light-dark() pair keeps the same role when the
+     OS theme changes. */
+  --surface-canvas: light-dark(#f9f9f9, #0c0c0c);
+  --surface-panel: light-dark(#ffffff, #161616);
+  --surface-track: light-dark(#ededed, #232323);
+  --surface-inset: light-dark(#f9f9f9, #111111);
+  --surface-hover: light-dark(#efefef, #1e1e1e);
+  --surface-pressed: light-dark(#e4e4e4, #292929);
+  --text-primary: light-dark(#171717, #ebebeb);
+  --text-secondary: light-dark(#444444, #bababa);
+  --text-tertiary: light-dark(#616161, #929292);
+  --text-time: light-dark(#686868, #898989);
+  --border-subtle: light-dark(#e3e3e3, #272727);
+  --border-strong: light-dark(#808080, #6c6c6c);
+
+  /* One accent on the mark's indigo carries selection, progress and the live
+     state. */
+  --accent: light-dark(#4539c2, #a5a0f7);
+  --accent-soft: light-dark(#eeeffd, #1f1e3f);
+  --accent-hover: light-dark(#332699, #c9c6fd);
+  --accent-border: color-mix(in srgb, var(--accent) 36%, var(--border-subtle));
+  --on-accent: light-dark(#ffffff, #0c0c0c);
+  --brand: var(--accent);
+  --brand-soft: var(--accent-soft);
+  --focus-ring: var(--accent);
+
+  /* The thread colors stay in the mark and the start artwork only. */
+  --signal-blue: light-dark(#095cab, #69bdff);
+  --signal-indigo: light-dark(#4c53cd, #b0b4ff);
+  --signal-purple: light-dark(#8835be, #d799fe);
+  --signal: linear-gradient(90deg, var(--accent), var(--accent));
+
+  /* Primary actions are ink on paper and invert with the theme. */
+  --action-fill: light-dark(#171717, #ebebeb);
+  --action-hover: light-dark(#303030, #d2d2d2);
+  --action-text: light-dark(#ffffff, #0c0c0c);
+  --switch-track: light-dark(#808080, #6c6c6c);
+  --switch-thumb: light-dark(#ffffff, #0c0c0c);
+  --slider-thumb: light-dark(#ffffff, #ebebeb);
+
+  /* Live is a sound signal. Success is a completed check, never a meter. */
+  --status-live: var(--accent);
+  --status-live-soft: var(--accent-soft);
+  --status-success: light-dark(#136b4b, #76d3ae);
+  --status-success-soft: light-dark(#e8f6ee, #0e2b21);
+  --status-warning: light-dark(#875306, #ebc076);
+  --status-warning-soft: light-dark(#faf1dd, #32250f);
+  --status-error: light-dark(#ab243e, #fd9da6);
+  --status-error-soft: light-dark(#fceced, #421d27);
+  --status-stop: var(--status-error-soft);
+  --status-stop-hover: light-dark(#fde0e2, #582734);
+  --status-stop-text: var(--status-error);
+  --status-stop-border: color-mix(in srgb, var(--status-stop-text) 42%, var(--status-stop));
+
+  /* Keep speaker identities stable across themes and independent of state. */
+  --speaker-0: light-dark(#0661a8, #81b8f4);
+  --speaker-1: light-dark(#865512, #d8ac68);
+  --speaker-2: light-dark(#8443a6, #cfa1f1);
+  --speaker-3: light-dark(#1d6c4a, #69c5a0);
+  --speaker-4: light-dark(#a6365f, #f09cb5);
+  --speaker-5: light-dark(#5757a7, #abadf4);
+  --speaker-6: light-dark(#5d641c, #acbb6c);
+  --speaker-7: light-dark(#0f6978, #68c1d5);
+
+  /* A shadow cannot lift a layer off the near-black page, so in dark a
+     hairline ring separates menus and dialogs. */
+  --shadow-overlay: 0 0 0 1px light-dark(transparent, #ffffff14), 0 18px 56px light-dark(#00000026, #000000b3), 0 2px 8px light-dark(#0000000f, #00000066);
+  --shadow-float: 0 0 0 1px light-dark(transparent, #ffffff0f), 0 4px 16px light-dark(#00000017, #00000080);
+  --shadow-control: 0 1px 2px light-dark(#0000000f, #00000066);
+  --shadow-thumb: 0 1px 3px light-dark(#00000030, #00000080);
+  --backdrop: light-dark(#14141438, #000000a3);
+
+  /* Decorative threads on the translation start screen. */
+  --wave-sky: light-dark(#006fcc, #00caff);
+  --wave-violet: light-dark(#5121c7, #7730ff);
+  --wave-orchid: light-dark(#b313ce, #ec31ff);
+  --wave-azure: light-dark(var(--mark-blue), #003dff);
+  --wave-iris: light-dark(#5b39bd, #4214ff);
+  --wave-glow: .83;
+
+  /* Keep the same mark gradients in the header, empty library and settings. */
+  --mark-sky: #00acf9;
+  --mark-blue: #2257f6;
+  --mark-indigo: #4934db;
+  --mark-tail-start: #4425c3;
+  --mark-tail-end: #aa50fb;
+  --mark-dot-start: #b452fa;
+  --mark-dot-end: #6328db;
+
   --duration-fast: 140ms;
 }
 
 :root[data-theme="dark"] { color-scheme: dark; }
-:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="light"] { color-scheme: light; --wave-glow: .3; }
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] { --wave-glow: .3; }
+}
+
+/* The minimum window keeps whole captions on screen with a tighter measure. */
+@media (max-width: 600px) {
+  :root {
+    --text-translation: 21px;
+    --text-display: 24px;
+    --gutter: 20px;
+    --rail: 40px;
+    --caption-gap: 16px;
+  }
+}

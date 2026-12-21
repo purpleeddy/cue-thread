@@ -23,7 +23,7 @@ enum Job {
 }
 struct Recorder {
     jobs: mpsc::SyncSender<Job>,
-    thread: thread::JoinHandle<io::Result<()>>,
+    thread: thread::JoinHandle<io::Result<bool>>,
     cursors: [(u64, i64); 2],
     checkpoint: Instant,
 }
@@ -48,9 +48,18 @@ impl Recorder {
     fn start(path: PathBuf, mask: u8) -> Self {
         let (jobs, rx) = mpsc::sync_channel(256);
         let thread = thread::spawn(move || {
+            // A meeting can end without a single push-to-talk press. Only
+            // create the recording and recovery files once audio arrives.
+            let mut samples = rx
+                .into_iter()
+                .skip_while(|job| matches!(job, Job::Checkpoint(_)))
+                .peekable();
+            if samples.peek().is_none() {
+                return Ok(false);
+            }
             let mut encoder = recording::Writer::new(&path.join("audio"), mask)?;
             let mut result = Ok(());
-            for job in rx {
+            for job in samples {
                 result = match job {
                     Job::Samples(i, start, block) => encoder.push(i, start, &block),
                     Job::Checkpoint(rows) => checkpoint(&path, &rows),
@@ -59,7 +68,7 @@ impl Recorder {
                     break;
                 }
             }
-            encoder.finish().and(result)
+            encoder.finish().and(result).map(|()| true)
         });
         Self {
             jobs,
@@ -78,31 +87,43 @@ impl Recorder {
             if mask & (1 << index) == 0 {
                 continue;
             }
-            let lane = &pipeline.inputs[index];
-            let Some(feed) = &lane.feed else { continue };
-            let cursor = &mut self.cursors[index];
-            if cursor.0 != lane.epoch {
-                *cursor = (lane.epoch, 0)
-            }
-            let end = feed.end();
-            while cursor.1 < end {
-                let start = cursor.1;
-                let until = end.min(start + 1000);
-                let block =
-                    pipeline
-                        .capture
-                        .read_audio(pipeline.session, source, lane.epoch, start, until);
-                if block.len() as i64 != (until - start) * 16 {
-                    return Err(());
+            for lane in pipeline.drains[index]
+                .iter()
+                .chain(std::iter::once(&pipeline.inputs[index]))
+            {
+                let Some(feed) = &lane.feed else { continue };
+                let cursor = &mut self.cursors[index];
+                if cursor.0 > lane.epoch {
+                    continue;
                 }
-                self.jobs
-                    .try_send(Job::Samples(
-                        index,
-                        (lane.offset_ms + start).max(0) as u64,
-                        block,
-                    ))
-                    .map_err(|_| ())?;
-                cursor.1 = until;
+                if cursor.0 != lane.epoch {
+                    *cursor = (lane.epoch, 0)
+                }
+                let end = feed.end();
+                while cursor.1 < end {
+                    let start = cursor.1;
+                    let until = end.min(start + 1000);
+                    let block = feed.read(start, until, || {
+                        pipeline.capture.read_audio(
+                            pipeline.session,
+                            source,
+                            lane.epoch,
+                            start,
+                            until,
+                        )
+                    });
+                    if block.len() as i64 != (until - start) * 16 {
+                        return Err(());
+                    }
+                    self.jobs
+                        .try_send(Job::Samples(
+                            index,
+                            (lane.offset_ms + start).max(0) as u64,
+                            block,
+                        ))
+                        .map_err(|_| ())?;
+                    cursor.1 = until;
+                }
             }
         }
         if self.checkpoint.elapsed() >= Duration::from_secs(10) {
@@ -184,6 +205,12 @@ impl Audio {
                 .create_new(true)
                 .open(path.join(".active"))?;
             lock.try_lock()?;
+            if pipeline.target == crate::recognition::Language::En {
+                storage::private_file_options()
+                    .write(true)
+                    .create_new(true)
+                    .open(path.join("target-en"))?;
+            }
             Ok((path, lock))
         };
         match acquire() {
@@ -209,7 +236,20 @@ impl Audio {
             .jobs
             .try_send(Job::Checkpoint(pipeline.captions.archive()));
         drop(recorder.jobs);
-        let saved = matches!(recorder.thread.join(), Ok(Ok(())));
+        let saved = recorder.thread.join();
+        if !failed && matches!(saved, Ok(Ok(false))) {
+            self.draft_lock.take();
+            if let Some(path) = self.path.take()
+                && let Some(root) = path.parent()
+            {
+                let _ = fs::remove_file(root.join(".active"));
+                let _ = fs::remove_file(root.join("target-en"));
+                let _ = fs::remove_dir(root);
+            }
+            self.mask = 0;
+            return;
+        }
+        let saved = matches!(saved, Ok(Ok(true)));
         if let Some(path) = self.path.take() {
             if failed || !saved {
                 let _ = recording::repair(&path);
@@ -246,6 +286,11 @@ fn recovered(draft: &Draft) -> io::Result<session_store::Save> {
         vec![]
     };
     Ok(session_store::Save {
+        target: if dir.join("target-en").is_file() {
+            crate::recognition::Language::En
+        } else {
+            Default::default()
+        },
         id: draft.id.clone(),
         title: String::new(),
         created_at_ms: draft.created_at_ms,
@@ -256,6 +301,20 @@ fn recovered(draft: &Draft) -> io::Result<session_store::Save> {
 }
 
 impl App {
+    pub(super) fn finish_recording_before_close(&mut self, now: Instant) {
+        if self.library.audio.recorder.is_none() {
+            return;
+        }
+        // A held input can have a tail shorter than one PCM notification.
+        if matches!(
+            self.pipeline.phase,
+            crate::Phase::Starting | crate::Phase::Live
+        ) {
+            self.pipeline.begin_finish(now);
+        }
+        self.library.audio.finish(&self.pipeline);
+    }
+
     pub fn media_tick(&mut self, now: Instant) {
         let audio = &mut self.library.audio;
         if let Some(recorder) = audio.recorder.as_mut()
@@ -419,8 +478,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{capture::Capture, live::AudioFeed, models::Models, pipeline::InputPhase};
-    use std::sync::{Arc, atomic::AtomicU64};
+    use crate::{
+        AsrEvent, AudioEvent,
+        capture::Capture,
+        live::AudioFeed,
+        models::Models,
+        pipeline::{
+            InputPhase,
+            ptt::{Mode, Origin},
+        },
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, AtomicU64, Ordering::Relaxed},
+    };
 
     struct Synthetic;
     impl Capture for Synthetic {
@@ -441,6 +512,196 @@ mod tests {
             (start * 16..end * 16)
                 .map(|n| ((n as f32 * 0.17).sin() * 11000.) as i16)
                 .collect()
+        }
+    }
+
+    #[derive(Default)]
+    struct PressCapture {
+        device: AtomicU64,
+        end: AtomicI64,
+        hz: AtomicI64,
+    }
+
+    impl Capture for PressCapture {
+        fn start_standby(&self, session: u64, epoch: u64) -> bool {
+            self.start_audio(session, InputSource::Microphone, epoch);
+            true
+        }
+
+        fn start_audio(&self, _: u64, source: InputSource, epoch: u64) {
+            assert_eq!(source, InputSource::Microphone);
+            self.device.store(epoch, Relaxed);
+            self.end.store(0, Relaxed);
+        }
+
+        fn set_gate(&self, _: u64, epoch: u64, _: bool) -> Option<i64> {
+            assert_eq!(epoch, self.device.load(Relaxed));
+            Some(self.end.load(Relaxed))
+        }
+
+        fn freeze_audio(&self, _: u64, _: InputSource, epoch: u64) -> i64 {
+            assert_eq!(epoch, self.device.load(Relaxed));
+            self.end.load(Relaxed)
+        }
+
+        fn read_audio(
+            &self,
+            _: u64,
+            source: InputSource,
+            epoch: u64,
+            start: i64,
+            end: i64,
+        ) -> Vec<i16> {
+            assert_eq!(source, InputSource::Microphone);
+            assert_eq!(epoch, self.device.load(Relaxed));
+            assert!(0 <= start && start < end && end <= self.end.load(Relaxed));
+            let step = std::f64::consts::TAU * self.hz.load(Relaxed) as f64 / 16_000.;
+            (start * 16..end * 16)
+                .map(|n| ((n as f64 * step).sin() * 11000.) as i16)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn closing_an_unused_hold_input_creates_no_recording_or_recovery_error() {
+        let mut app = App::new(
+            Arc::default(),
+            mpsc::channel().0,
+            mpsc::channel().0,
+            mpsc::sync_channel(1).0,
+            Arc::new(PressCapture::default()),
+            Models::new(),
+        );
+        let now = Instant::now();
+        app.pipeline.toggle_input(InputSource::System, now);
+        app.pipeline.set_microphone_mode(Mode::Hold, now);
+        app.pipeline.start(now, false);
+        let root = std::env::temp_dir().join(format!("cue-empty-{}", Draft::start().id));
+        storage::private_dir().create(&root).unwrap();
+        app.library.audio.prepare(true);
+        app.library.audio.start_in(Ok(root.clone()), &app.pipeline);
+        app.finish_recording_before_close(now);
+        assert!(!root.exists());
+        let audio = &app.library.audio;
+        assert!(audio.error.is_empty());
+        assert!(!audio.has_draft());
+        assert_eq!(audio.bytes, 0);
+    }
+
+    #[test]
+    fn ptt_recording_preserves_both_draining_tails_and_the_silent_gap() {
+        const MIC: InputSource = InputSource::Microphone;
+        for fast in [false, true] {
+            let capture = Arc::new(PressCapture::default());
+            let (commands, _pending) = mpsc::channel();
+            let mut pipeline = Pipeline::new(
+                Arc::default(),
+                commands,
+                mpsc::channel().0,
+                mpsc::sync_channel(1).0,
+                capture.clone(),
+            );
+            let now = Instant::now();
+            let at = |ms| now + Duration::from_millis(ms);
+            pipeline.toggle_input(InputSource::System, now);
+            pipeline.set_microphone_mode(Mode::Hold, now);
+            pipeline.configure_ptt("F8".into(), fast);
+            pipeline.start(now, false);
+            pipeline.handle(
+                Event::Asr {
+                    session: 1,
+                    event: AsrEvent::Warm,
+                },
+                now,
+                |_, _| unreachable!(),
+            );
+            let root = std::env::temp_dir().join(format!("cue-ptt-{}", Draft::start().id));
+            storage::private_dir().create(&root).unwrap();
+            let mut audio = Audio::default();
+            audio.prepare(true);
+            audio.start_in(Ok(root.clone()), &pipeline);
+            assert_eq!(audio.mask, 2);
+            let recorder = audio.recorder.as_mut().unwrap();
+            let ready = |p: &mut Pipeline, t| {
+                assert!(p.handle_audio(
+                    MIC,
+                    capture.device.load(Relaxed),
+                    AudioEvent::Ready,
+                    t,
+                    |_, _| unreachable!()
+                ));
+            };
+            if fast {
+                ready(&mut pipeline, now);
+            }
+            for (start, hz) in [(180, 400), (700, 800)] {
+                capture.hz.store(hz, Relaxed);
+                pipeline.hold_mic(1, true, Origin::Native, at(start));
+                if !fast {
+                    ready(&mut pipeline, at(start));
+                }
+                let base = capture.end.load(Relaxed);
+                let end_ms = base + 240;
+                capture.end.store(end_ms, Relaxed);
+                pipeline.handle_audio(
+                    MIC,
+                    capture.device.load(Relaxed),
+                    AudioEvent::Pcm { end_ms, peak: 0 },
+                    at(start + 240),
+                    |_, _| unreachable!(),
+                );
+                if start == 180 {
+                    recorder.collect(&pipeline, audio.mask).unwrap();
+                }
+                // Release exposes another 79 ms before the next PCM notice.
+                capture.end.store(base + 319, Relaxed);
+                // In fast mode also exercise shutdown while the last key is down.
+                if !fast || start == 180 {
+                    pipeline.hold_mic(1, false, Origin::Native, at(start + 319));
+                }
+            }
+            pipeline.begin_finish(at(1019));
+            assert_eq!(pipeline.drains[InputSource::Microphone.index()].len(), 2);
+            // Check both ticks before encoding, since the writer ignores overlapping samples.
+            let (probe, pending) = mpsc::sync_channel(8);
+            let writer = std::mem::replace(&mut recorder.jobs, probe);
+            recorder.collect(&pipeline, audio.mask).unwrap();
+            recorder.collect(&pipeline, audio.mask).unwrap();
+            recorder.jobs = writer;
+            let mut spans = Vec::new();
+            for job in pending {
+                if let Job::Samples(i, start, ref block) = job {
+                    spans.push((i, start, block.len()));
+                }
+                recorder.jobs.send(job).unwrap();
+            }
+            assert_eq!(spans, [(1, 420, 79 * 16), (1, 700, 319 * 16)]);
+            audio.finish(&pipeline);
+            assert!(audio.error.is_empty(), "{}", audio.error);
+            assert_eq!(audio.duration, 1019);
+            let samples = recording::Reader::open(audio.path.as_ref().unwrap())
+                .unwrap()
+                .read(0, 1200, 2)
+                .unwrap();
+            drop(audio);
+            fs::remove_dir_all(root).unwrap();
+            assert_eq!(samples.len(), 1019 * 16);
+            let segment = |a: usize, b: usize| &samples[a * 16..b * 16];
+            for pause in [segment(0, 140), segment(570, 660)] {
+                assert!(pause.iter().all(|x| x.unsigned_abs() < 100));
+            }
+            // Count rising zero crossings in the body and the unannounced tail of each tone.
+            for (start, cycles) in [(180, 20), (700, 40)] {
+                for offset in [50, 250] {
+                    let tone = segment(start + offset, start + offset + 50);
+                    assert!(tone.iter().any(|s| s.unsigned_abs() > 3000));
+                    let rises = tone.windows(2).filter(|s| s[0] <= 0 && s[1] > 0).count();
+                    assert!(
+                        rises.abs_diff(cycles) <= 2,
+                        "fast={fast}, {start}+{offset}: {rises}"
+                    );
+                }
+            }
         }
     }
 

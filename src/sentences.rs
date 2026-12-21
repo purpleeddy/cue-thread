@@ -6,38 +6,169 @@ const MAX_COMPLEMENT_GAP_MS: i64 = 1_800;
 const MAX_HISTORY: usize = 128;
 const MAX_PARTS: usize = 16;
 const LONG_TURN_MS: i64 = 8_000;
+const JOINED_CLAUSE_MS: i64 = 12_000;
+
+/// Closing a row on input loss preserves the last words locally. Only
+/// an actual ASR confirmation authorizes the consented external route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finality {
+    Draft,
+    Confirmed,
+    LocalOnly,
+}
+
+impl Finality {
+    pub fn from_asr(confirmed: bool) -> Self {
+        if confirmed {
+            Self::Confirmed
+        } else {
+            Self::Draft
+        }
+    }
+
+    pub fn is_final(self) -> bool {
+        self != Self::Draft
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
     pub id: u64,
     pub start_ms: i64,
     pub end_ms: i64,
-    pub is_final: bool,
+    pub finality: Finality,
     pub text: String,
+}
+
+pub(crate) struct Withdrawal {
+    pub id: u64,
+    pub replacement: Option<Piece>,
 }
 
 /// Joins a narrowly recognized unfinished phrase to a nearby complement.
 /// This is a bounded grammar heuristic; timestamps alone never authorize a join.
 #[derive(Default)]
 pub struct SentenceAssembler {
+    pub(crate) english_target: bool,
     pending: Option<Sentence>,
     history: VecDeque<Sentence>,
 }
 
 struct Sentence {
+    english_target: bool,
     id: u64,
     parts: Vec<Piece>,
     deadline: Instant,
-    published: Option<(String, bool)>,
+    published: Option<(String, Finality)>,
+    preview_invalidated: bool,
+}
+
+// A particle may also be part of an ordinary word. Require the expected
+// Hangul final consonant (jongseong) and a tightly adjacent continuation.
+fn korean_particle(word: &str) -> bool {
+    let mut chars = word.chars().rev();
+    let (Some(particle), Some(stem @ '가'..='힣')) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    let consonant = !(stem as u32 - '가' as u32).is_multiple_of(28);
+    match particle {
+        '은' | '을' => consonant,
+        '는' | '를' => !consonant,
+        // Short forms include ordinary nouns (결과) and commands (나와).
+        '과' => consonant && chars.next().is_some(),
+        '와' => !consonant && chars.next().is_some(),
+        _ => false,
+    }
+}
+
+// A pause before a Korean negative auxiliary can reverse an entire request.
+// Only wait on explicit dependencies, never on a generic polite ending.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KoreanTail {
+    Negative,
+    Connective,
+    Nominal,
+}
+
+fn korean_tail(text: &str) -> Option<KoreanTail> {
+    let text = text.trim_end_matches(['.', ',', '…', ' ']);
+    let last = text.split_whitespace().next_back()?;
+    if ["하지", "되지는", "하지는", "하지도", "되지", "하지를"]
+        .iter()
+        .any(|s| last.ends_with(s))
+    {
+        return Some(KoreanTail::Negative);
+    }
+    if [
+        "아니라",
+        "아니고",
+        "아니면",
+        "때문에",
+        "하면",
+        "한다면",
+        "된다면",
+        "하려면",
+    ]
+    .iter()
+    .any(|s| last.ends_with(s))
+    {
+        return Some(KoreanTail::Connective);
+    }
+    (!has_internal_boundary(text) && (last == "및" || korean_particle(last)))
+        .then_some(KoreanTail::Nominal)
+}
+
+// A first syllable in a draft may still grow into a new sentence
+// ("마지막으로", "말씀"). Join only a recognizable negative auxiliary.
+fn negative_auxiliary(next: &Piece) -> bool {
+    let first = next
+        .text
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(['.', ',', '?', '!']);
+    if first == "마" || first == "못" {
+        return next.finality.is_final();
+    }
+    first.starts_with("않")
+        || [
+            "마세요",
+            "마십시오",
+            "마시",
+            "마셔",
+            "마라",
+            "마요",
+            "말고",
+            "말아",
+            "말자",
+            "말지",
+            "말았",
+            "맙시다",
+            "못하",
+            "못한",
+            "못합",
+            "못했",
+            "못해",
+            "못할",
+        ]
+        .iter()
+        .any(|word| first.starts_with(word))
 }
 
 impl Sentence {
+    fn unfinished(&self, text: &str) -> bool {
+        if self.english_target && !crate::translation::latin_only(text) {
+            return korean_tail(text).is_some();
+        }
+        unfinished(text)
+    }
+
     fn text(&self) -> String {
         let mut text = String::new();
         for part in &self.parts {
             if !text.is_empty() {
                 // ASR may put a period on a grammatically unfinished final.
-                if unfinished(&text) {
+                if self.unfinished(&text) {
                     text = text
                         .trim_end_matches(['.', '?', '!', ',', ';', ':'])
                         .to_string();
@@ -54,17 +185,60 @@ impl Sentence {
     }
 
     fn all_final(&self) -> bool {
-        self.parts.iter().all(|part| part.is_final)
+        self.parts
+            .iter()
+            .all(|part| part.finality == Finality::Confirmed)
+    }
+
+    // A series of pauses after "and" or "or" can otherwise keep replacing
+    // the same long caption. Close only between confirmed ASR windows.
+    // Leave incomplete names, counts and qualifications for their complements.
+    fn ends_long_clause(&self) -> bool {
+        self.parts.len() >= 2
+            && self.end_ms().saturating_sub(self.parts[0].start_ms) >= JOINED_CLAUSE_MS
+            && self.all_final()
+            && self.parts.last().is_some_and(|last| {
+                (self.english_target && korean_tail(&last.text) == Some(KoreanTail::Nominal))
+                    || matches!(
+                        words(&last.text).last().map(String::as_str),
+                        Some("and" | "or" | "but")
+                    )
+            })
     }
 
     fn publish(&mut self, force_final: bool) -> Option<Piece> {
         let mut text = self.text();
-        let incomplete = unfinished(&text);
+        let incomplete = self.unfinished(&text);
         if incomplete && !force_final {
-            return None;
+            if let Some((last, _)) = &self.published {
+                // Keep the display stable as a sentence grows. A correction
+                // to already visible words must also cancel their queued work.
+                let body = last.trim_end_matches(['.', '?', '!', ',', ';', ':']);
+                self.preview_invalidated |= !text.strip_prefix(body).is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with([' ', '.', '?', '!', ',', ';', ':'])
+                });
+                return None;
+            }
+            if self.all_final() {
+                return None;
+            }
+            // A causal clause can be shown on its own while the consequence
+            // is still arriving. Keep waiting for the complement at final.
+            let cause = self.english_target
+                && text.ends_with("기 때문에.")
+                && text.split_whitespace().nth(3).is_some();
+            if !cause {
+                text.truncate(opening_preview(&text)?.len());
+            }
         }
-        let is_final = force_final || self.all_final();
-        if is_final && !incomplete {
+        let finality = if self.all_final() {
+            Finality::Confirmed
+        } else if force_final {
+            Finality::LocalOnly
+        } else {
+            Finality::Draft
+        };
+        if finality.is_final() && !incomplete {
             let (body, closing) = sentence_ending(&text);
             if !body.ends_with(['!', '…']) && direct_question(&text) {
                 text = with_question_mark(&text);
@@ -72,10 +246,16 @@ impl Sentence {
                 text = format!("{body}.{closing}");
             }
         }
-        if self.published.as_ref() == Some(&(text.clone(), is_final)) {
+        if !self.preview_invalidated
+            && self
+                .published
+                .as_ref()
+                .is_some_and(|(last, state)| *state == finality && *last == text)
+        {
             return None;
         }
-        self.published = Some((text.clone(), is_final));
+        self.preview_invalidated = false;
+        self.published = Some((text.clone(), finality));
         Some(Piece {
             id: self.id,
             start_ms: self
@@ -85,7 +265,7 @@ impl Sentence {
                 .min()
                 .unwrap_or(0),
             end_ms: self.end_ms(),
-            is_final,
+            finality,
             text,
         })
     }
@@ -95,8 +275,8 @@ impl Sentence {
             return false;
         };
         if piece.end_ms < previous.end_ms
-            || (previous.is_final && !piece.is_final)
-            || (previous.is_final
+            || (previous.finality.is_final() && !piece.finality.is_final())
+            || (previous.finality.is_final()
                 && piece.end_ms == previous.end_ms
                 && (words(&piece.text) != words(&previous.text)
                     || (has_question_ending(&previous.text) && !has_question_ending(&piece.text))))
@@ -104,7 +284,7 @@ impl Sentence {
             return false;
         }
         // A later final can correct only punctuation (notably '.' to '?').
-        let changed = piece.text != previous.text || piece.is_final != previous.is_final;
+        let changed = piece.text != previous.text || piece.finality != previous.finality;
         if !changed {
             previous.end_ms = previous.end_ms.max(piece.end_ms);
             return false;
@@ -126,13 +306,80 @@ impl Sentence {
             && (-200..=MAX_COMPLEMENT_GAP_MS).contains(&gap)
             && self.parts.len() < MAX_PARTS
             && text.len() + next.text.len() < 4_096
-            && unfinished(&text)
-            && !turn_restart(&text, &next.text, gap)
-            && plausible_complement(&next.text)
+            && self.unfinished(&text)
+            && if self.english_target
+                && let Some(tail) = korean_tail(&text)
+            {
+                match tail {
+                    KoreanTail::Negative => negative_auxiliary(next),
+                    _ => {
+                        let next = next.text.trim_start();
+                        let first = next
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or_default()
+                            .trim_end_matches(['.', ',', '?', '!', '…']);
+                        (tail != KoreanTail::Nominal
+                            || (gap <= 500
+                                && self.end_ms() - self.parts[0].start_ms < JOINED_CLAUSE_MS))
+                            && next.starts_with(|c| ('가'..='힣').contains(&c))
+                            && !matches!(
+                                first,
+                                "네" | "예" | "아니요" | "아뇨" | "감사합니다" | "안녕하세요"
+                            )
+                    }
+                }
+            } else {
+                !turn_restart(&text, &next.text, gap) && plausible_complement(&next.text)
+            }
     }
 }
 
 impl SentenceAssembler {
+    pub(crate) fn invalidated_preview(&self) -> Option<u64> {
+        self.pending
+            .as_ref()
+            .filter(|s| s.preview_invalidated)
+            .map(|s| s.id)
+    }
+
+    /// A joined draft keeps the first piece's ID. A pause in the last piece
+    /// should only release a preview that actually includes that piece.
+    pub(crate) fn preview_id(&self, id: u64) -> Option<u64> {
+        let sentence = self.pending.as_ref()?;
+        let tail = sentence.parts.last()?;
+        let (text, Finality::Draft) = sentence.published.as_ref()? else {
+            return None;
+        };
+        (!sentence.preview_invalidated
+            && tail.id == id
+            && !tail.finality.is_final()
+            && text.ends_with(&tail.text))
+        .then_some(sentence.id)
+    }
+
+    /// The recognizer can retract only its current draft. A complement may
+    /// already be visible under an earlier, independently confirmed part's ID.
+    pub(crate) fn withdraw(&mut self, id: u64) -> Option<Withdrawal> {
+        let sentence = self.pending.as_mut()?;
+        let tail = sentence.parts.last()?;
+        if tail.id != id || tail.finality.is_final() {
+            return None;
+        }
+        let id = sentence.id;
+        sentence.parts.pop();
+        sentence.published = None;
+        let replacement = if sentence.parts.is_empty() {
+            self.pending = None;
+            None
+        } else if sentence.all_final() {
+            self.flush()
+        } else {
+            sentence.publish(false)
+        };
+        Some(Withdrawal { id, replacement })
+    }
+
     pub fn push(&mut self, mut piece: Piece, now: Instant) -> Vec<Piece> {
         let mut output = Vec::new();
         if piece.text.trim().is_empty() || piece.start_ms < 0 || piece.end_ms < piece.start_ms {
@@ -150,7 +397,7 @@ impl SentenceAssembler {
             .iter_mut()
             .find(|sentence| sentence.parts.iter().any(|part| part.id == piece.id))
         {
-            if piece.is_final
+            if piece.finality.is_final()
                 && sentence.update(piece, now)
                 && let Some(corrected) = sentence.publish(true)
             {
@@ -167,6 +414,22 @@ impl SentenceAssembler {
             return output;
         }
 
+        // Do not flush or join a pending negative on an ambiguous first
+        // syllable. A longer draft or final will decide before the deadline.
+        if !piece.finality.is_final()
+            && matches!(
+                piece.text.trim_end_matches(['.', ',', '…']),
+                "마" | "말" | "못" | "맙"
+            )
+            && self.pending.as_ref().is_some_and(|s| {
+                s.english_target
+                    && s.all_final()
+                    && korean_tail(&s.text()) == Some(KoreanTail::Negative)
+                    && (-200..=MAX_COMPLEMENT_GAP_MS).contains(&(piece.start_ms - s.end_ms()))
+            })
+        {
+            return output;
+        }
         let joins = self
             .pending
             .as_ref()
@@ -180,10 +443,12 @@ impl SentenceAssembler {
             sentence.deadline = now + COMPLEMENT_WAIT;
         } else {
             self.pending = Some(Sentence {
+                english_target: self.english_target,
                 id: piece.id,
                 parts: vec![piece],
                 deadline: now + COMPLEMENT_WAIT,
                 published: None,
+                preview_invalidated: false,
             });
         }
         self.publish_ready(&mut output);
@@ -216,11 +481,12 @@ impl SentenceAssembler {
         let Some(sentence) = self.pending.as_mut() else {
             return;
         };
-        let complete = !unfinished(&sentence.text());
-        if let Some(piece) = sentence.publish(false) {
-            output.push(piece);
-        }
-        if complete && sentence.all_final() {
+        let Some(piece) = sentence.publish(sentence.ends_long_clause()) else {
+            return;
+        };
+        let complete = piece.finality.is_final();
+        output.push(piece);
+        if complete {
             let sentence = self.pending.take().unwrap();
             self.remember(sentence);
         }
@@ -610,6 +876,50 @@ fn parallel_condition(tokens: &[String]) -> bool {
             && prefix.windows(2).any(|pair| pair == ["no", "matter"]))
 }
 
+// A run of partials can all end just before a noun. Show one useful
+// prefix, leaving the actual pieces untouched for the join and final result.
+// Never drop a qualifier such as "unless", "without", "must" or "might".
+fn opening_preview(mut text: &str) -> Option<&str> {
+    for _ in 0..2 {
+        let (head, tail) = text.rsplit_once(' ')?;
+        if !preview_tail(&tail.trim_end_matches(['.', ',']).to_ascii_lowercase()) {
+            return None;
+        }
+        if !unfinished(head) {
+            return head.contains(' ').then_some(head);
+        }
+        text = head;
+    }
+    None
+}
+
+fn preview_tail(word: &str) -> bool {
+    matches!(
+        word,
+        "a" | "an"
+            | "the"
+            | "my"
+            | "your"
+            | "our"
+            | "their"
+            | "his"
+            | "her"
+            | "at"
+            | "by"
+            | "from"
+            | "in"
+            | "on"
+            | "to"
+            | "with"
+            | "into"
+            | "of"
+            | "for"
+            | "and"
+            | "or"
+            | "that"
+    )
+}
+
 fn needs_complement(text: &str) -> bool {
     if has_question_ending(text) {
         return false;
@@ -618,70 +928,51 @@ fn needs_complement(text: &str) -> bool {
     let Some(last) = tokens.last().map(String::as_str) else {
         return true;
     };
-    matches!(
-        last,
-        "a" | "an"
-            | "the"
-            | "my"
-            | "your"
-            | "his"
-            | "her"
-            | "our"
-            | "their"
-            | "to"
-            | "of"
-            | "for"
-            | "from"
-            | "with"
-            | "without"
-            | "at"
-            | "in"
-            | "on"
-            | "by"
-            | "into"
-            | "onto"
-            | "about"
-            | "than"
-            | "as"
-            | "between"
-            | "because"
-            | "whose"
-            | "who"
-            | "which"
-            | "that"
-            | "but"
-            | "and"
-            | "or"
-            | "if"
-            | "unless"
-            | "although"
-            | "while"
-            | "when"
-            | "whether"
-            | "am"
-            | "is"
-            | "are"
-            | "was"
-            | "were"
-            | "be"
-            | "been"
-            | "being"
-            | "do"
-            | "does"
-            | "did"
-            | "can"
-            | "could"
-            | "will"
-            | "would"
-            | "shall"
-            | "should"
-            | "may"
-            | "might"
-            | "must"
-            | "have"
-            | "has"
-            | "had"
-    ) || quantity_tail(&tokens)
+    preview_tail(last)
+        || matches!(
+            last,
+            "without"
+                | "onto"
+                | "about"
+                | "than"
+                | "as"
+                | "between"
+                | "because"
+                | "whose"
+                | "who"
+                | "which"
+                | "but"
+                | "if"
+                | "unless"
+                | "although"
+                | "while"
+                | "when"
+                | "whether"
+                | "am"
+                | "is"
+                | "are"
+                | "was"
+                | "were"
+                | "be"
+                | "been"
+                | "being"
+                | "do"
+                | "does"
+                | "did"
+                | "can"
+                | "could"
+                | "will"
+                | "would"
+                | "shall"
+                | "should"
+                | "may"
+                | "might"
+                | "must"
+                | "have"
+                | "has"
+                | "had"
+        )
+        || quantity_tail(&tokens)
         || parallel_condition(&tokens)
         || (tokens.len() == 2
             && last == "name"

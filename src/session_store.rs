@@ -1,6 +1,6 @@
 //! Local session archives and recoverable recording drafts.
 
-use crate::storage::{private_dir, private_file_options};
+use crate::storage::{FILE_MANAGER, private_dir, private_file_options};
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, BufWriter, Write},
@@ -14,11 +14,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Event,
-    captions::{ArchivedCaption, HISTORY_PAGE, HISTORY_STEP, HistoryAction},
+    captions::{ArchivedCaption, CaptionStatus, HISTORY_PAGE, HISTORY_STEP, HistoryAction},
+    live::InputSource,
     platform,
+    speakers::Profile,
 };
 
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 const META: &str = "session.json";
 const CAPTIONS: &str = "captions.jsonl";
 const AUDIO: &str = "audio";
@@ -28,6 +30,8 @@ const MAX_META_BYTES: u64 = 16_384;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct SessionMeta {
+    #[serde(default)]
+    pub target: crate::recognition::Language,
     schema_version: u32,
     pub id: String,
     pub title: String,
@@ -36,6 +40,73 @@ pub(crate) struct SessionMeta {
     pub caption_count: usize,
     #[serde(default)]
     pub audio_bytes: u64,
+    /// Inputs that produced captions, in `InputSource::ALL` order. Records saved
+    /// before this field existed get it from their captions when listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<InputSource>,
+    /// The speakers heard most, at most `FACES`, for the library row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speakers: Vec<Profile>,
+    #[serde(default)]
+    pub speaker_count: usize,
+}
+
+const FACES: usize = 3;
+
+/// Which inputs were heard and who spoke most, from the captions in their order.
+fn summarize<'a>(
+    captions: impl Iterator<Item = (InputSource, Option<&'a Profile>)>,
+) -> (Vec<InputSource>, Vec<Profile>, usize) {
+    let mut heard = [false; 2];
+    // Each speaker keeps its first position, its caption count and its latest profile.
+    let mut speakers = Vec::<(usize, Profile)>::new();
+    for (source, speaker) in captions {
+        heard[source.index()] = true;
+        let Some(speaker) = speaker else { continue };
+        match speakers
+            .iter_mut()
+            .find(|(_, known)| known.id == speaker.id)
+        {
+            Some((count, known)) => {
+                *count += 1;
+                *known = speaker.clone();
+            }
+            None => speakers.push((1, speaker.clone())),
+        }
+    }
+    let sources = InputSource::ALL
+        .into_iter()
+        .filter(|source| heard[source.index()])
+        .collect();
+    let count = speakers.len();
+    // A stable sort keeps first appearance as the tie break.
+    speakers.sort_by(|(a, _), (b, _)| b.cmp(a));
+    let faces = speakers
+        .into_iter()
+        .take(FACES)
+        .map(|(_, profile)| profile)
+        .collect();
+    (sources, faces, count)
+}
+
+fn summarize_file(path: &Path) -> io::Result<(Vec<InputSource>, Vec<Profile>, usize)> {
+    #[derive(Deserialize)]
+    struct Line {
+        source: InputSource,
+        speaker: Option<Profile>,
+    }
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let lines = BufReader::new(File::open(path)?)
+        .lines()
+        .map(|line| Ok(serde_json::from_str::<Line>(&line?)?))
+        .collect::<io::Result<Vec<Line>>>()?;
+    Ok(summarize(
+        lines
+            .iter()
+            .map(|line| (line.source, line.speaker.as_ref())),
+    ))
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -57,6 +128,7 @@ impl Draft {
 }
 
 pub(crate) struct Save {
+    pub target: crate::recognition::Language,
     pub id: String,
     pub title: String,
     pub created_at_ms: u64,
@@ -72,10 +144,12 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
+    #[cfg(any(test, target_os = "macos"))]
     pub fn captions(&self) -> &[ArchivedCaption] {
         &self.captions
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     pub fn seek(&mut self, ms: u64) {
         let index = self
             .captions
@@ -118,6 +192,7 @@ pub(crate) enum Command {
     Open(String),
     Reveal(String),
     Trash(String),
+    #[cfg(target_os = "macos")]
     TrashAudio(String),
 }
 
@@ -127,6 +202,7 @@ pub(crate) enum Change {
     Opened(Result<Opened, String>),
     Revealed(Result<(), String>),
     Trashed(Result<String, String>),
+    #[cfg(target_os = "macos")]
     AudioTrashed(Result<SessionMeta, String>),
 }
 
@@ -162,8 +238,9 @@ pub(crate) fn start(events: Sender<Event>) -> (Sender<Command>, thread::JoinHand
                     locate(&id)
                         .ok_or_else(|| "선택한 번역 기록을 찾을 수 없습니다.".to_string())
                         .and_then(|(meta, path)| {
-                            read_record(meta.clone(), path)
-                                .map_err(|_| "저장된 자막 파일을 읽지 못했습니다.".into())
+                            read_record(meta.clone(), path).map_err(|_| {
+                                format!("저장된 자막 파일 ‘{CAPTIONS}’을 읽지 못했습니다.")
+                            })
                         }),
                 ),
                 Command::Reveal(id) => Change::Revealed(
@@ -172,6 +249,7 @@ pub(crate) fn start(events: Sender<Event>) -> (Sender<Command>, thread::JoinHand
                         .ok_or_else(|| "선택한 기록의 폴더를 찾을 수 없습니다.".to_string())
                         .map(|(_, path)| platform::reveal_record(path)),
                 ),
+                #[cfg(target_os = "macos")]
                 Command::TrashAudio(id) => {
                     Change::AudioTrashed(root.as_ref().map_err(Clone::clone).and_then(|root| {
                         trash_audio(root, &mut records, &id, platform::trash_record)
@@ -200,10 +278,9 @@ fn trash_record(
 ) -> Result<(), String> {
     let (index, resolved) = checked_record(root, records, id)?;
     if !move_to_trash(&resolved) {
-        return Err(
-            "기록을 휴지통으로 옮기지 못했습니다. 폴더 접근 권한을 확인한 뒤 다시 시도하세요."
-                .into(),
-        );
+        return Err(format!(
+            "번역 기록을 휴지통으로 옮기지 못했습니다. {FILE_MANAGER}에서 기록 폴더의 접근 권한을 확인하세요."
+        ));
     }
     records.remove(index);
     Ok(())
@@ -235,6 +312,7 @@ fn checked_record(
     Ok((index, resolved))
 }
 
+#[cfg(any(test, target_os = "macos"))]
 fn trash_audio(
     root: &Path,
     records: &mut [(SessionMeta, PathBuf)],
@@ -261,7 +339,13 @@ fn trash_audio(
     })();
     if result.is_err() {
         let _ = fs::remove_file(pending);
-        return Err("녹음 삭제를 완료하지 못했습니다. 폴더 접근 권한을 확인하세요.".into());
+        return Err(if records[index].0.audio_bytes == 0 {
+            "녹음은 휴지통으로 옮겼지만 기록 정보를 갱신하지 못했습니다.".into()
+        } else {
+            format!(
+                "녹음을 휴지통으로 옮기지 못했습니다. {FILE_MANAGER}에서 기록 폴더의 접근 권한을 확인하세요."
+            )
+        });
     }
     Ok(meta)
 }
@@ -296,6 +380,7 @@ fn draft_path(root: &Path, id: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn draft_dir(id: &str) -> io::Result<PathBuf> {
     let path = draft_path(&archive_root().map_err(io::Error::other)?, id)?;
     private_dir().recursive(true).create(&path)?;
@@ -309,20 +394,17 @@ fn remove_draft(root: &Path, id: &str) -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn discard_draft(id: &str) -> io::Result<()> {
     remove_draft(&archive_root().map_err(io::Error::other)?, id)
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn audio_dir(id: &str) -> Option<PathBuf> {
     let root = archive_root().ok()?;
     let records = read_index(&root).ok()?;
     let (index, folder) = checked_record(&root, &records, id).ok()?;
     (records[index].0.audio_bytes > 0).then(|| folder.join(AUDIO))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn recoverable() -> Vec<Draft> {
-    Vec::new()
 }
 
 #[cfg(target_os = "macos")]
@@ -430,7 +512,19 @@ fn read_index(root: &Path) -> Result<Vec<(SessionMeta, PathBuf)>, String> {
     for year in dirs(root, |name| digits(name, 4)) {
         for month in dirs(&year, |name| digits(name, 2)) {
             for folder in dirs(&month, |name| !name.starts_with('.')) {
-                if let Ok(meta) = read_meta(&folder.join(META)) {
+                if let Ok(mut meta) = read_meta(&folder.join(META)) {
+                    if meta.sources.is_empty() && meta.caption_count > 0 {
+                        // Older records only list; their files stay as they were written.
+                        if let Ok((sources, speakers, count)) =
+                            summarize_file(&folder.join(CAPTIONS))
+                        {
+                            (meta.sources, meta.speakers, meta.speaker_count) =
+                                (sources, speakers, count);
+                        }
+                    }
+                    meta.speakers
+                        .iter_mut()
+                        .for_each(Profile::refresh_generated_name);
                     records.push((meta, folder));
                 }
             }
@@ -449,7 +543,7 @@ fn read_meta(path: &Path) -> io::Result<SessionMeta> {
     if meta.audio_bytes > 0 {
         meta.audio_bytes = recording_size(&path.with_file_name(AUDIO)).unwrap_or_default();
     }
-    if meta.schema_version != SCHEMA
+    if !(1..=SCHEMA).contains(&meta.schema_version)
         || !valid_id(&meta.id)
         || (meta.caption_count == 0 && meta.audio_bytes == 0)
     {
@@ -464,12 +558,51 @@ fn read_record(meta: SessionMeta, folder: &Path) -> io::Result<Opened> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let reader = BufReader::new(File::open(path)?);
-    let captions = reader
+    let mut captions = reader
         .lines()
         .map(|line| Ok(serde_json::from_str(&line?)?))
         .collect::<io::Result<Vec<ArchivedCaption>>>()?;
     if captions.len() != meta.caption_count {
         return Err(io::ErrorKind::InvalidData.into());
+    }
+    for speaker in captions
+        .iter_mut()
+        .filter_map(|caption| caption.speaker.as_mut())
+    {
+        speaker.refresh_generated_name();
+    }
+    // Only the in-memory reader view changes. Keep the original ASR and
+    // diagnostics in captions.jsonl, including on records from older builds.
+    if meta.target == crate::recognition::Language::En {
+        for row in &mut captions {
+            if row.status == CaptionStatus::Final
+                && let Some(amount) = crate::translation::amount::korean(&row.english)
+            {
+                row.english = amount.ko;
+                row.korean = amount.en;
+                continue;
+            }
+            if row.status == CaptionStatus::Untranslated
+                && row.korean.is_empty()
+                && row.reason == crate::translation::INVALID_ENGLISH
+                && let Some(number) = crate::translation::spoken_number(&row.english)
+            {
+                row.korean = number;
+                row.status = CaptionStatus::Final;
+                row.reason.clear();
+            }
+            if let Some(display) = crate::translation::display_source(&row.english) {
+                row.english = display;
+            }
+        }
+    } else {
+        for row in &mut captions {
+            if let Some(amount) = crate::translation::amount::english(&row.english)
+                && row.korean == amount.ko
+            {
+                row.english = amount.en;
+            }
+        }
     }
     let page_end = captions.len();
     Ok(Opened {
@@ -509,7 +642,13 @@ fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
         .include_audio
         .then(|| draft_path(root, &save.id).map(|p| p.join(AUDIO)))
         .transpose()?;
+    let (sources, speakers, speaker_count) = summarize(
+        save.captions
+            .iter()
+            .map(|caption| (caption.source, caption.speaker.as_ref())),
+    );
     let meta = SessionMeta {
+        target: save.target,
         audio_bytes: source
             .as_deref()
             .map(recording_size)
@@ -518,13 +657,16 @@ fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
         schema_version: SCHEMA,
         id: save.id,
         title: if title.trim().is_empty() {
-            format!("{} {} 번역", &stamp[..10], &stamp[11..16].replace('-', ":"))
+            format!("{} {} 번역", &stamp[..10], stamp[11..16].replace('-', ":"))
         } else {
             title
         },
         created_at_ms: save.created_at_ms,
         elapsed_ms: save.elapsed_ms,
         caption_count: save.captions.len(),
+        sources,
+        speakers,
+        speaker_count,
     };
     // Keep interrupted audio copies inside the draft so discarding it removes them all.
     let staging_parent = match &source {
@@ -548,7 +690,14 @@ fn save_record(root: &Path, save: Save) -> io::Result<(SessionMeta, PathBuf)> {
         write_meta(&staging.join(META), &meta)?;
         write_file(&staging.join(CAPTIONS), |out| {
             for caption in &save.captions {
-                serde_json::to_writer(&mut *out, caption)?;
+                let mut row = serde_json::to_value(caption)?;
+                let fields = row.as_object_mut().unwrap();
+                for (legacy, key) in [("english", "source_text"), ("korean", "target_text")] {
+                    if let Some(text) = fields.remove(legacy) {
+                        fields.insert(key.into(), text);
+                    }
+                }
+                serde_json::to_writer(&mut *out, &row)?;
                 writeln!(out)?;
             }
             Ok(())
@@ -613,10 +762,24 @@ fn write_markdown(
             escape(speaker)
         )?;
         if !row.korean.is_empty() {
+            if row.status != CaptionStatus::Final {
+                writeln!(out, "\n**확인 필요**")?;
+            }
             writeln!(out, "\n{}", escape(&row.korean))?;
         }
+        let display = if meta.target == crate::recognition::Language::En {
+            crate::translation::display_source(&row.english)
+        } else {
+            crate::translation::amount::english(&row.english)
+                .filter(|amount| amount.ko == row.korean)
+                .map(|a| a.en)
+        };
+        let original = display.as_deref().unwrap_or(&row.english);
+        if row.korean == original {
+            continue;
+        }
         writeln!(out)?;
-        for line in row.english.lines() {
+        for line in original.lines() {
             writeln!(out, "> {}", escape(line))?;
         }
         writeln!(out)?;

@@ -7,16 +7,30 @@
 
 별도로 내려받는 모델 가중치와 평가 데이터에는 각각의 라이선스가 적용됩니다. 앱 소스 코드 라이선스는 이 자료에 대한 권리를 부여하지 않습니다.
 
-## Windows 및 Ubuntu 음성 인식
+## 앱에 포함된 네이티브 구성 요소
 
-[Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR)의 일본어 정렬용 모듈은 해당 기능을 호출할 때만 불러오도록 수정했습니다. CueThread는 이 기능을 사용하지 않으며 일본어 정렬 사전은 포함하지 않습니다.
+아래 라이선스 원문은 macOS 앱의 `Contents/Resources/RuntimeLicenses`와 Windows·Ubuntu 배포 폴더의 `resources/licenses`에 있습니다. MLX 관련 파일은 macOS에만 들어갑니다. [빌드 도구](../crates/native-build/src/assets.rs)에서 배포 파일의 출처와 SHA-256을 확인할 수 있습니다.
 
-## Windows 실행 환경
+| 용도 | 구성 요소와 라이선스 | 배포 폴더 안의 고지 |
+|---|---|---|
+| Hy-MT3 번역 서버 | [llama.cpp 1579b02](https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/LICENSE) · MIT | `llama.cpp.txt`와 `llama.cpp/` 아래의 JSON for Modern C++, cpp-httplib, SHA-256, xxHash 고지 |
+| Whisper 음성 인식 | [whisper.cpp 1.8.3](https://github.com/ggml-org/whisper.cpp/blob/v1.8.3/LICENSE) · MIT | `whisper.cpp.txt` |
+| Apple Silicon의 Qwen3-ASR 연산 | [MLX 0.31.2](https://github.com/ml-explore/mlx/blob/v0.31.2/LICENSE)와 [MLX-C 0.6.0](https://github.com/ml-explore/mlx-c/blob/v0.6.0/LICENSE) · MIT, metal-cpp · Apache 2.0 | `mlx.txt`, `mlx-c.txt`, `metal-cpp.txt` |
+| 화자 구분과 음성 감지 | [sherpa-onnx 2.0.4](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/LICENSE) · Apache 2.0 | `sherpa-onnx-2.0.4.txt` |
+| ONNX 추론 | [ONNX Runtime 1.28.2](https://github.com/microsoft/onnxruntime/blob/v1.28.2/LICENSE) · MIT | `onnxruntime-1.28.2.txt`, `onnxruntime-1.28.2-ThirdPartyNotices.txt` |
 
-- Windows 빌드에는 [Microsoft Edge WebView2 Evergreen 설치 도구](https://developer.microsoft.com/microsoft-edge/webview2/), [.NET Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0), [Visual C++ 재배포 파일](https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files)이 포함됩니다. 각 구성 요소에는 해당 배포자의 라이선스가 적용됩니다.
-- [pywebview](https://github.com/r0x0r/pywebview)의 Windows 폴더 선택 코드는 .NET Desktop의 공개 API를 사용하도록 수정했습니다. BSD 3-Clause 라이선스 원문은 배포 폴더의 `resources/runtime/Lib/site-packages/pywebview-6.2.1.dist-info/licenses/LICENSE`에 있습니다.
+## Rust 라이브러리와 시스템 구성 요소
 
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp) v1.8.3을 음성 인식에 사용합니다. 라이선스 원문은 macOS 앱의 `Contents/Resources/RuntimeLicenses/whisper.cpp.txt`와 다른 플랫폼의 `resources/licenses/whisper.cpp.txt`에 포함합니다. [Whisper 가중치](https://huggingface.co/ggerganov/whisper.cpp)는 모델을 선택할 때 따로 받습니다.
+- [Qwen3-ASR 공통 처리](../crates/qwen-core/Cargo.toml)에 [RustFFT](https://github.com/ejmahler/RustFFT)와 [safetensors](https://github.com/huggingface/safetensors)를 사용합니다. [Windows·Ubuntu CPU 연산](../crates/qwen-cpu/Cargo.toml)에는 [RTen](https://github.com/robertknight/rten)과 [Rayon](https://github.com/rayon-rs/rayon)을 사용합니다. safetensors에는 Apache 2.0, 나머지 세 프로젝트에는 MIT 또는 Apache 2.0이 적용됩니다.
+- [모델 설치기](../crates/model-store/Cargo.toml)는 [ureq](https://github.com/algesten/ureq), [rustls](https://github.com/rustls/rustls)와 [webpki-roots](https://github.com/rustls/webpki-roots)의 루트 인증서 목록을 사용합니다. 모델 파일의 SHA-256 검사에는 rustls가 쓰는 [ring](https://github.com/briansmith/ring)을 함께 사용합니다. ring에는 Apache 2.0과 ISC가 함께 적용됩니다. 의존성 버전은 [Cargo.lock](../Cargo.lock)에 고정합니다. 패키지별 라이선스는 `cargo metadata --locked --format-version 1`의 `license`와 `license_file`에서 확인할 수 있습니다.
+- Windows 설치형 EXE와 포터블 ZIP에는 [Microsoft Edge WebView2 Evergreen 설치 도구](https://developer.microsoft.com/microsoft-edge/webview2/)와 [Visual C++ 재배포 파일](https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files)이 포함됩니다. 앱은 시스템의 WebView2를 이용합니다. 각 구성 요소에는 Microsoft의 라이선스가 적용됩니다.
+- Ubuntu 앱은 시스템에 설치된 GTK 3, WebKitGTK, PulseAudio 라이브러리를 사용합니다. [DEB 의존성 목록](../support/package-linux.sh)과 [Rust 바인딩](../crates/desktop/Cargo.toml)을 참고하세요.
+
+## 별도로 받는 모델
+
+- 음성 인식에는 [Qwen3-ASR](https://github.com/QwenLM/Qwen3-ASR)의 [0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B)·[1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) 또는 [Whisper 가중치](https://huggingface.co/ggerganov/whisper.cpp)를 사용합니다. macOS용 Qwen3-ASR은 [mlx-community](https://huggingface.co/mlx-community)가 변환한 양자화 가중치를 사용합니다.
+- 한국어 번역에는 Tencent의 [Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF)와 [Hy-MT3 7B](https://huggingface.co/tencent/Hy-MT3-7B-GGUF)를 사용합니다.
+- 화자 구분에는 [WeSpeaker가 VoxCeleb으로 학습한 ResNet34](https://github.com/wenet-e2e/wespeaker/blob/9ce7995648a281ba6ce6f4e7a33941672ef22779/docs/pretrained.md#model-license)의 ONNX 변환본을 사용합니다. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)이 적용됩니다. [배포처와 파일 해시](../support/speaker.README.md#배포-파일과-출처)를 확인하세요.
 
 ## 회의 영상
 

@@ -1,5 +1,6 @@
+use std::collections::VecDeque;
 use std::sync::{
-    Arc,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError},
 };
@@ -18,13 +19,16 @@ const FRAME_MS: i64 = 80;
 const UPDATE_MS: i64 = 500;
 const CATCH_UP_MS: i64 = 3 * UPDATE_MS;
 const PAUSE_MS: i64 = 560;
+// The translator can refresh a complete clause while the speech gate
+// continues to wait for the full endpoint.
+const PREVIEW_PAUSE_MS: i64 = 320;
 #[cfg(test)]
 const PAUSE: Duration = Duration::from_millis(PAUSE_MS as u64);
 const CAPTURE_POLL: Duration = Duration::from_millis(35);
 const MAX_UTTERANCE_MS: i64 = 12_000;
 // Match the native PCM ring. Temporary inference stalls must be allowed to
 // catch up while the exact captured samples are still available.
-const PCM_WINDOW_MS: i64 = 60_000;
+pub(crate) const PCM_WINDOW_MS: i64 = 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -53,9 +57,98 @@ pub struct AudioFeed {
     available_ms: AtomicI64,
     processed_ms: AtomicI64,
     wake_queued: AtomicBool,
+    // A released press must stay readable when a new hardware epoch starts.
+    // Ordinary live inputs and replay keep reading their native ring directly.
+    pressed: Option<Mutex<VecDeque<i16>>>,
+    // A user may switch an ordinary input back on while its last decode
+    // is still running. The new hardware epoch replaces the native ring.
+    tail: OnceLock<(i64, Vec<i16>)>,
 }
 
 impl AudioFeed {
+    pub(crate) fn for_press() -> Self {
+        Self {
+            pressed: Some(Mutex::default()),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn append_press(&self, pcm: Vec<i16>) {
+        let mut ring = self.pressed.as_ref().expect("press feed").lock().unwrap();
+        let samples = pcm.len();
+        ring.extend(pcm);
+        let remove = ring
+            .len()
+            .saturating_sub(PCM_WINDOW_MS as usize * SAMPLES_PER_MS);
+        ring.drain(..remove);
+        self.available_ms
+            .fetch_add((samples / SAMPLES_PER_MS) as i64, Ordering::Release);
+    }
+
+    /// Called on the event loop between freezing and releasing native capture.
+    /// Keep unread audio and the current utterance for a final speaker check.
+    pub(crate) fn retain_tail(&self, read: impl Fn(i64, i64) -> Vec<i16>) {
+        let end = self.end();
+        let processed = self.processed_ms.load(Ordering::Acquire);
+        let mut first = (processed - MAX_UTTERANCE_MS)
+            .max(end - PCM_WINDOW_MS)
+            .max(0);
+        let mut pcm = Vec::with_capacity((end - first) as usize * SAMPLES_PER_MS);
+        let mut at = first;
+        while at < end {
+            // Both desktop capture bridges cap a read at 20 seconds.
+            let until = at.saturating_add(20_000).min(end);
+            let block = read(at, until);
+            // Some capture devices can stop between whole milliseconds.
+            // Retry only a missing boundary that ASR has already consumed.
+            if block.is_empty() && at == first && first == end - PCM_WINDOW_MS && processed > first
+            {
+                first += 1;
+                at = first;
+                continue;
+            }
+            if block.len() != (until - at) as usize * SAMPLES_PER_MS {
+                return;
+            }
+            pcm.extend(block);
+            at = until;
+        }
+        let _ = self.tail.set((first, pcm));
+    }
+
+    pub(crate) fn read(&self, start: i64, end: i64, native: impl FnOnce() -> Vec<i16>) -> Vec<i16> {
+        let Some(pressed) = &self.pressed else {
+            // Capture can detach between checking the cache and reading
+            // the old native ring. Retry an empty read against the snapshot.
+            if self.tail.get().is_none() {
+                let samples = native();
+                if !samples.is_empty() {
+                    return samples;
+                }
+            }
+            let Some((first, pcm)) = self.tail.get() else {
+                return Vec::new();
+            };
+            if start < *first || start >= end || end > self.end() {
+                return Vec::new();
+            }
+            let position = |ms| (ms - first) as usize * SAMPLES_PER_MS;
+            return pcm
+                .get(position(start)..position(end))
+                .unwrap_or_default()
+                .to_vec();
+        };
+        let ring = pressed.lock().unwrap();
+        let first = self.end() - (ring.len() / SAMPLES_PER_MS) as i64;
+        if start < first || end > self.end() || end <= start {
+            return Vec::new();
+        }
+        let position = |ms| (ms - first) as usize * SAMPLES_PER_MS;
+        ring.range(position(start)..position(end))
+            .copied()
+            .collect()
+    }
+
     pub fn advance(&self, end_ms: i64) -> bool {
         self.available_ms.fetch_max(end_ms, Ordering::Release) < end_ms
     }
@@ -85,6 +178,8 @@ pub enum AsrCommand {
     Warm {
         session: u64,
         bilingual: bool,
+        fixed_korean: bool,
+        english_captions: bool,
     },
     Enable {
         session: u64,
@@ -120,6 +215,17 @@ pub enum AsrEvent {
         epoch: u64,
         speaking: bool,
     },
+    PreviewPause {
+        source: InputSource,
+        epoch: u64,
+        id: u64,
+    },
+    /// The recognizer rejected its own draft after decoding without a hint.
+    Withdraw {
+        source: InputSource,
+        epoch: u64,
+        id: u64,
+    },
     Transcript {
         source: InputSource,
         epoch: u64,
@@ -135,6 +241,7 @@ pub enum AsrEvent {
         id: u64,
         end_ms: i64,
         samples: usize,
+        trailing_quiet_ms: Option<i64>,
         finalizing: bool,
         decoded_chunks: u64,
         elapsed: Duration,
@@ -198,13 +305,18 @@ pub fn run(
 }
 
 pub(crate) fn pcm_wakeups_enabled() -> bool {
-    crate::experiments::OPTIONS.audio_wake.as_deref() == Some("event")
+    crate::experiments::OPTIONS.audio_wake.as_deref() != Some("poll")
 }
 
 // A shared model owns separate SDK stream states, addressed only by source.
 // The small interface also lets scheduling tests use PCM without opening a mic.
 trait StreamingModel {
     fn set_bilingual(&mut self, _enabled: bool) {}
+    fn set_korean(&mut self, _enabled: bool) {}
+    fn set_english_captions(&mut self, _enabled: bool) {}
+    fn english_captions(&self) -> bool {
+        false
+    }
     fn configure(&mut self, _v: &crate::recognition::Vocabulary) {}
     fn start_with_history(
         &mut self,
@@ -227,6 +339,15 @@ trait StreamingModel {
 }
 
 impl StreamingModel for Models {
+    fn english_captions(&self) -> bool {
+        self.english_captions
+    }
+    fn set_english_captions(&mut self, enabled: bool) {
+        Models::set_english_captions(self, enabled);
+    }
+    fn set_korean(&mut self, enabled: bool) {
+        self.set_korean_recognition(enabled);
+    }
     fn set_bilingual(&mut self, enabled: bool) {
         self.set_bilingual_recognition(enabled);
     }
@@ -339,8 +460,16 @@ impl<M: StreamingModel> AsrWorker<M> {
         }
         if self.session.is_none() {
             self.session = Some(session);
-            if let AsrCommand::Warm { bilingual, .. } = command {
+            if let AsrCommand::Warm {
+                bilingual,
+                fixed_korean,
+                english_captions,
+                ..
+            } = command
+            {
                 self.models.set_bilingual(bilingual);
+                self.models.set_korean(fixed_korean);
+                self.models.set_english_captions(english_captions);
             }
             self.models.set_session(Arc::clone(active), session);
         }
@@ -427,7 +556,7 @@ impl<M: StreamingModel> AsrWorker<M> {
         message: String,
         emit: &impl Fn(u64, AsrEvent) -> bool,
     ) {
-        // A failed RPC discards the shared Python worker. Neither lane may use
+        // A failed RPC discards the shared recognition worker. Neither lane may use
         // the former SDK state after it is respawned.
         self.models.stop();
         self.warmed = false;
@@ -458,7 +587,11 @@ impl<M: StreamingModel> AsrWorker<M> {
             let Some(mut lane) = self.lanes[index].take() else {
                 continue;
             };
-            let result = lane.step(&mut self.models, session, now, read, &|event| {
+            let feed = Arc::clone(&lane.feed);
+            let read_feed = |session, source, epoch, start, end| {
+                feed.read(start, end, || read(session, source, epoch, start, end))
+            };
+            let result = lane.step(&mut self.models, session, now, &read_feed, &|event| {
                 active.load(Ordering::Acquire) == session && emit(session, event)
             });
             if active.load(Ordering::Acquire) != session {
@@ -508,9 +641,7 @@ impl<M: StreamingModel> AsrWorker<M> {
         }
         lanes
             .filter(|lane| lane.decoder.gate.open || lane.decoder.speaking)
-            .map(|lane| {
-                (lane.audio_arrived + lane.decoder.gate.pause()).saturating_duration_since(now)
-            })
+            .map(|lane| lane.remaining_pause(now, lane.feed.end()))
             .min()
     }
 }
@@ -532,6 +663,32 @@ enum LaneFailure {
 }
 
 impl Lane {
+    fn remaining_pause(&self, now: Instant, end: i64) -> Duration {
+        let gate = &self.decoder.gate;
+        // When capture stalls on a frame boundary, count trailing quiet
+        // once. An unprocessed partial frame could contain new speech.
+        let quiet_ms = if self.cursor != end {
+            0
+        } else if gate.open {
+            gate.quiet_ms
+        } else {
+            self.decoder.quiet_after_split_ms
+        };
+        let wait = gate
+            .pause()
+            .saturating_sub(Duration::from_millis(quiet_ms as u64));
+        // With one frame left, the silence timer races the very next
+        // callback. Allow one old poll interval for delivery jitter only
+        // on stalled input. A complete frame or Finish bypasses this timer.
+        let frame = Duration::from_millis(gate.settings.frame_ms as u64);
+        let wait = if !wait.is_zero() && wait <= frame {
+            wait + CAPTURE_POLL
+        } else {
+            wait
+        };
+        (self.audio_arrived + wait).saturating_duration_since(now)
+    }
+
     fn step(
         &mut self,
         models: &mut impl StreamingModel,
@@ -581,7 +738,7 @@ impl Lane {
                 return Ok(true);
             }
             // A paused Core Audio source can stop sending PCM entirely.
-            if now.saturating_duration_since(self.audio_arrived) < self.decoder.gate.pause() {
+            if !self.remaining_pause(now, end).is_zero() {
                 return Ok(false);
             }
             if !self.decoder.gate.open {
@@ -664,6 +821,7 @@ mod system_noise;
 struct Decoder {
     behind: bool,
     evidence: system_noise::Evidence,
+    late_onset: system_noise::LateOnset,
     response_vad: std::cell::OnceCell<Option<crate::models::MicVad>>,
     source: InputSource,
     epoch: u64,
@@ -671,6 +829,9 @@ struct Decoder {
     next_id: u64,
     first_stream: bool,
     hypothesis: String,
+    preview_through_ms: i64,
+    ending_repeats: u8,
+    technical_drafts: crate::translation::TechnicalDrafts,
     recent: std::collections::VecDeque<(i64, String)>,
     speaking: bool,
     quiet_after_split_ms: i64,
@@ -683,6 +844,7 @@ impl Decoder {
         Self {
             behind: false,
             evidence: Default::default(),
+            late_onset: Default::default(),
             response_vad: Default::default(),
             source,
             epoch,
@@ -697,6 +859,9 @@ impl Decoder {
             next_id: 1,
             first_stream: true,
             hypothesis: String::new(),
+            preview_through_ms: 0,
+            ending_repeats: 0,
+            technical_drafts: Default::default(),
             recent: Default::default(),
             speaking: false,
             quiet_after_split_ms: 0,
@@ -740,18 +905,59 @@ impl Decoder {
                 self.quiet_after_split_ms = self.gate.quiet_ms;
                 return self.finish(models, at_ms + settings.frame_ms, speech_ended, emit);
             }
+            // Punctuation on an old window is not evidence about the
+            // current speaker. Wait for the normal pause when ASR is behind.
             Frame::Continuing
-                if self
-                    .gate
-                    .ends_clause(at_ms + settings.frame_ms, &self.hypothesis) =>
+                if self.preview_through_ms + UPDATE_MS
+                    >= at_ms + settings.frame_ms - self.gate.quiet_ms
+                    && self
+                        .gate
+                        .ends_clause(at_ms + settings.frame_ms, &self.hypothesis) =>
             {
+                self.quiet_after_split_ms = self.gate.quiet_ms;
+                return self.finish(models, at_ms + settings.frame_ms, false, emit);
+            }
+            Frame::Continuing
+                if !self.behind
+                    && (self.gate.soft_gap_ms >= 320 || self.ending_repeats > 0)
+                    && models.english_captions()
+                    && (self.gate.korean_sentence_pause(
+                        at_ms + settings.frame_ms,
+                        self.preview_through_ms,
+                        &self.hypothesis,
+                    ) || (self.ending_repeats > 0
+                        && self.gate.formal_pause(
+                            at_ms + settings.frame_ms,
+                            self.preview_through_ms,
+                            self.ending_repeats,
+                        ))) =>
+            {
+                // Preserve the actual quiet duration for latency measurement.
                 self.quiet_after_split_ms = self.gate.quiet_ms;
                 return self.finish(models, at_ms + settings.frame_ms, false, emit);
             }
             Frame::Continuing => {}
         }
+        let previous = self.preview_through_ms;
+        let end_ms = at_ms + settings.frame_ms;
         if self.gate.open && self.gate.pending.len() >= UPDATE_MS as usize * SAMPLES_PER_MS {
-            self.send_result(models, at_ms + settings.frame_ms, false, emit)?;
+            self.send_result(models, end_ms, false, emit)?;
+        }
+        // A windowed decoder can hold back seconds of unprocessed audio.
+        // Require the decoded prefix to include at least half a frame of
+        // this pause. Send at most once per draft during uninterrupted quiet.
+        let quiet = self.gate.quiet_ms;
+        if !self.behind
+            && quiet >= PREVIEW_PAUSE_MS
+            && (quiet == PREVIEW_PAUSE_MS || self.preview_through_ms != previous)
+            && self.preview_through_ms >= end_ms - quiet + settings.frame_ms / 2
+            && self.hypothesis.trim_end().ends_with(['.', '?', '!'])
+        {
+            emit(AsrEvent::PreviewPause {
+                source: self.source,
+                epoch: self.epoch,
+                id: self.next_id,
+            });
         }
         Ok(())
     }
@@ -768,8 +974,12 @@ impl Decoder {
             self.activity(false, emit);
         }
         self.send_result(models, at_ms, true, emit)?;
+        self.preview_through_ms = 0;
+        self.ending_repeats = 0;
+        self.technical_drafts = Default::default();
         self.next_id += 1;
         self.evidence = Default::default();
+        self.late_onset = Default::default();
         self.gate.reset();
         Ok(())
     }
@@ -805,26 +1015,48 @@ impl Decoder {
             finish,
             self.behind,
         )?;
+        let mut detect = |clip: &[i16]| {
+            self.response_vad
+                .get_or_init(crate::models::MicVad::bundled);
+            let worker = self.response_vad.get_mut()?;
+            let detected = worker.as_mut()?.detect_clip(clip);
+            if detected.is_none() {
+                // A late RPC reply must not be read as the next response.
+                *worker = None;
+            }
+            detected
+        };
+        let pcm = &self.gate.pending[..sample_count];
+        let candidate = if speech.text.is_empty() {
+            &speech.stable_text
+        } else {
+            &speech.text
+        };
         let allow = self.source != InputSource::System
             || self.gate.settings.allow_noise
-            || self.evidence.allows(&self.gate.pending[..sample_count])
+            || self.evidence.allows(pcm)
             || (finish
                 && (!speech.text.trim().is_empty() || !speech.stable_text.trim().is_empty())
-                && self.evidence.short_response().is_some_and(|clip| {
-                    self.response_vad
-                        .get_or_init(crate::models::MicVad::bundled);
-                    let Some(worker) = self.response_vad.get_mut() else {
-                        return false;
-                    };
-                    let detected = worker.as_mut().and_then(|vad| vad.detect_clip(clip));
-                    if detected.is_none() {
-                        // A late RPC reply must not be read as the next response.
-                        *worker = None;
-                    }
-                    detected.unwrap_or(false)
-                }));
+                && self
+                    .evidence
+                    .short_response()
+                    .is_some_and(|clip| detect(clip).unwrap_or(false)));
+        let withheld = self.source == InputSource::System
+            && models.english_captions()
+            && !self.gate.settings.allow_noise
+            && self.hypothesis.is_empty()
+            && !self.behind
+            && !self.late_onset.allows(pcm, candidate.trim(), detect);
+        let mut consumed = sample_count;
+        if withheld && !finish {
+            // A later spoken word must not release the entire hallucinated
+            // prefix. Restart only this lane, keeping 240 ms of onset audio.
+            models.discard(self.source)?;
+            models.start(self.source)?;
+            consumed = sample_count.saturating_sub(240 * SAMPLES_PER_MS);
+        }
         let elapsed = began.map(|started| started.elapsed());
-        self.gate.pending.drain(..sample_count);
+        self.gate.pending.drain(..consumed);
         let end_ms = end_ms - (self.gate.pending.len() / SAMPLES_PER_MS) as i64;
         if let Some(elapsed) = elapsed {
             emit(AsrEvent::DecodeTiming {
@@ -833,22 +1065,56 @@ impl Decoder {
                 id: self.next_id,
                 end_ms,
                 samples: sample_count,
+                trailing_quiet_ms: finish.then_some(self.gate.quiet_ms),
                 finalizing: finish,
                 decoded_chunks: speech.decoded_chunks,
                 elapsed,
             });
         }
-        if !allow || (!finish && speech.decoded_chunks == 0) {
+        if speech.rejected {
+            if !self.hypothesis.is_empty() {
+                self.hypothesis.clear();
+                self.ending_repeats = 0;
+                emit(AsrEvent::Withdraw {
+                    source: self.source,
+                    epoch: self.epoch,
+                    id: self.next_id,
+                });
+            }
+            return Ok(());
+        }
+        if withheld || !allow || (!finish && speech.decoded_chunks == 0) {
             return Ok(());
         }
         let end_ms = end_ms - speech.pending_samples.div_ceil(SAMPLES_PER_MS) as i64;
-        let best = if speech.text.is_empty() {
+        let mut best = if speech.text.is_empty() {
             speech.stable_text
         } else {
             speech.text
         };
         if !best.trim().is_empty() {
+            if models.english_captions() {
+                self.technical_drafts.observe(&mut best);
+                if finish {
+                    crate::translation::amount::restore_won_spacing(&self.hypothesis, &mut best);
+                }
+            }
+            // Repeated punctuation alone is not a boundary. Only a stable
+            // formal Korean ending and a sustained level drop can split early.
+            self.ending_repeats = if !finish
+                && models.english_captions()
+                && self.source == InputSource::System
+                && best.ends_with("니다.")
+                && best == self.hypothesis
+            {
+                self.ending_repeats.saturating_add(1)
+            } else {
+                0
+            };
             self.hypothesis = best;
+            if !finish {
+                self.preview_through_ms = end_ms;
+            }
         }
         if !self.hypothesis.is_empty() {
             if finish {
@@ -966,6 +1232,8 @@ struct SpeechGate {
     start_ms: i64,
     quiet_ms: i64,
     clean_gap_ms: i64,
+    soft_gap_ms: i64,
+    formal_gap_ms: i64,
     room_level: f64,
     recent_voice_level: f64,
     strong_until_ms: i64,
@@ -978,7 +1246,7 @@ struct SpeechGate {
 fn modulated(pcm: &[i16]) -> bool {
     let mut min = i64::MAX;
     let mut max = 0;
-    for block in pcm.chunks_exact(320) {
+    for block in pcm.as_chunks::<320>().0 {
         let energy: i64 = block.iter().map(|&v| i64::from(v) * i64::from(v)).sum();
         min = min.min(energy);
         max = max.max(energy);
@@ -1012,6 +1280,9 @@ impl SpeechGate {
     }
 
     fn append_tail(&mut self, pcm: &[i16]) {
+        // The final partial frame bypasses the detector, so a preceding
+        // quiet run is not evidence that this turn ended in silence.
+        self.quiet_ms = 0;
         let filtered = self.filter(pcm);
         self.pending.extend_from_slice(&filtered);
     }
@@ -1114,6 +1385,23 @@ impl SpeechGate {
         let frame_ms = self.settings.frame_ms;
         self.quiet_ms = if audible { 0 } else { self.quiet_ms + frame_ms };
         let duration = at_ms + frame_ms - self.start_ms;
+        // A distant microphone or music can keep RMS above the ordinary
+        // silence floor. This weaker signal must never end a turn by itself.
+        self.formal_gap_ms = if (self.recent_voice_level >= 1800.0
+            || (duration >= 8_000 && self.recent_voice_level >= 1200.0))
+            && level < self.recent_voice_level * 0.16
+        {
+            self.formal_gap_ms + frame_ms
+        } else {
+            0
+        };
+        self.soft_gap_ms = if self.recent_voice_level >= 1800.0
+            && level < (self.recent_voice_level * 0.08).min(300.0)
+        {
+            self.soft_gap_ms + frame_ms
+        } else {
+            0
+        };
         // A clean gap late in a long system turn is a safer boundary than
         // a forced split in the middle of the next speaker's sentence.
         self.clean_gap_ms = if !audible && level < 8.0 {
@@ -1150,6 +1438,46 @@ impl SpeechGate {
             && crate::sentences::single_complete_sentence(text)
     }
 
+    fn formal_pause(&self, end_ms: i64, through_ms: i64, repeats: u8) -> bool {
+        // Only relax the level-drop window near the forced 12 s boundary,
+        // after the same completed sentence has surfaced three times.
+        let gap = if repeats >= 2 && end_ms - self.start_ms >= 8_000 {
+            240
+        } else {
+            400
+        };
+        !self.microphone
+            && self.formal_gap_ms >= gap
+            && end_ms - self.start_ms >= 5_000
+            && through_ms >= end_ms - self.formal_gap_ms
+            && end_ms - through_ms <= UPDATE_MS
+    }
+
+    fn korean_sentence_pause(&self, end_ms: i64, through_ms: i64, text: &str) -> bool {
+        if self.microphone
+            || self.soft_gap_ms < 320
+            || end_ms - self.start_ms < 4_000
+            || through_ms < end_ms - self.soft_gap_ms
+            || !text.ends_with(['.', '!', '?'])
+        {
+            return false;
+        }
+        // A rising Korean question followed by a dip often marks a speaker
+        // handoff. Declaratives in continuous speech are too ambiguous.
+        let body = text.trim_end_matches(['.', '!', '?']);
+        [
+            "나요",
+            "까요",
+            "습니까",
+            "합니까",
+            "인가요",
+            "는지요",
+            "신가요",
+        ]
+        .iter()
+        .any(|ending| body.ends_with(ending))
+    }
+
     fn append_frame(&mut self, pcm: &[i16], level: f64, confirmed: bool) {
         // Only boost Silero-confirmed speech. Leave lead-in, pauses, the noise
         // floor and already loud or near-clipped frames at unity gain.
@@ -1172,6 +1500,8 @@ impl SpeechGate {
         self.open = false;
         self.quiet_ms = 0;
         self.clean_gap_ms = 0;
+        self.soft_gap_ms = 0;
+        self.formal_gap_ms = 0;
         self.recent_voice_level = 0.0;
         self.pending.clear();
         self.lead_in.clear();

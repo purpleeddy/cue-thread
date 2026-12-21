@@ -21,24 +21,49 @@ private var ctAudioWatermarks: [UInt32: CTAudioIdentity] = [:]
 
 @_cdecl("ct_audio_start")
 public func ctAudioStart(
-  _ session: UInt64, _ source: UInt32, _ epoch: UInt64,
+  _ session: UInt64, _ source: UInt32, _ epoch: UInt64, _ streaming: Bool,
   _ cb: @escaping @convention(c) (UInt64, UInt32, UInt64, UnsafePointer<CChar>?) -> Void
 ) {
-  guard source <= 1 else { return }
+  ctRegisterAudio(session, source, epoch, standby: false, streaming: streaming, callback: cb)?.start()
+}
+
+@_cdecl("ct_audio_standby")
+public func ctAudioStandby(
+  _ session: UInt64, _ epoch: UInt64,
+  _ cb: @escaping @convention(c) (UInt64, UInt32, UInt64, UnsafePointer<CChar>?) -> Void
+) {
+  ctRegisterAudio(session, 1, epoch, standby: true, callback: cb)?.start()
+}
+
+func ctRegisterAudio(
+  _ session: UInt64, _ source: UInt32, _ epoch: UInt64, standby: Bool, streaming: Bool = false,
+  callback: @escaping CTAudioCallback
+) -> CTAudioSession? {
+  guard source <= 1, !standby || source == 1 else { return nil }
   let identity = CTAudioIdentity(session: session, epoch: epoch)
   ctAudioRegistryLock.lock()
+  defer { ctAudioRegistryLock.unlock() }
   if let watermark = ctAudioWatermarks[source], identity <= watermark {
-    ctAudioRegistryLock.unlock()
-    return
+    return nil
   }
-  let next = CTAudioSession(id: session, source: source, epoch: epoch, callback: cb)
+  let next = CTAudioSession(
+    id: session, source: source, epoch: epoch, standby: standby, streaming: streaming, callback: callback)
   let previous = ctAudioCurrent[source]
   ctAudioWatermarks[source] = identity
   ctAudioCurrent[source] = next
   // Queue the previous teardown before the next hardware initialization can be enqueued.
   previous?.stop()
+  return next
+}
+
+@_cdecl("ct_audio_gate")
+public func ctAudioGate(_ session: UInt64, _ epoch: UInt64, _ open: Bool) -> Int64 {
+  ctAudioRegistryLock.lock()
+  let current = ctAudioCurrent[1]
   ctAudioRegistryLock.unlock()
-  next.start()
+  // Never hold the registry while synchronizing with the converter queue.
+  guard let current, current.id == session, current.epoch == epoch else { return -1 }
+  return current.setGate(open: open)
 }
 
 @_cdecl("ct_audio_stop")
@@ -80,12 +105,26 @@ public func ctAudioFreeze(_ session: UInt64, _ source: UInt32, _ epoch: UInt64) 
   return current.finishCapture()
 }
 
+@_cdecl("ct_audio_consent_cutoff")
+public func ctAudioConsentCutoff(
+  _ session: UInt64, _ source: UInt32, _ epoch: UInt64, _ begin: Bool
+) -> Int64 {
+  ctAudioRegistryLock.lock()
+  let current = ctAudioCurrent[source]
+  ctAudioRegistryLock.unlock()
+  guard let current, current.id == session, current.epoch == epoch else { return -1 }
+  let cutoff = current.consentCutoff(begin: begin)
+  // A replacement may have unregistered this input during the queue barrier.
+  return ctAudioRegistryLock.withLock { ctAudioCurrent[source] === current ? cutoff : -1 }
+}
+
 // 60 seconds of *actual* captured, resampled mono PCM. Positions never wrap; storage does.
 // The registry drops completed sessions. A nil out queries the complete size.
 final class CTPcmRing {
   private let lock = NSLock()
   private var samples = [Int16](repeating: 0, count: 16_000 * 60)
   private(set) var total: Int64 = 0
+  private var oldest: Int64 = 0
 
   func append(_ input: UnsafePointer<Float>, count: Int) -> (start: Int64, peak: UInt16) {
     lock.lock()
@@ -108,7 +147,16 @@ final class CTPcmRing {
       position = 0
     }
     total += Int64(count)
+    oldest = max(oldest, total - Int64(samples.count))
     return (start, peak)
+  }
+
+  // Rust reads whole milliseconds. An uncommitted fraction of the previous
+  // press must not become the beginning of the next one, even at ring wrap.
+  func discardPartialMillisecond() {
+    lock.lock()
+    total -= total % 16
+    lock.unlock()
   }
 
   func copy(startMs: Int64, endMs: Int64, out: UnsafeMutablePointer<Int16>?, capacity: Int) -> Int {
@@ -118,7 +166,7 @@ final class CTPcmRing {
     guard !a, !b else { return 0 }
     lock.lock()
     defer { lock.unlock() }
-    guard first >= max(0, total - Int64(samples.count)), last <= total,
+    guard first >= oldest, last <= total,
       last - first <= Int64(samples.count)
     else { return 0 }
     let length = Int(last - first)
@@ -167,7 +215,7 @@ private func ctCheck(_ status: OSStatus, _ operation: String, permissions: Bool 
   throw CTAudioFailure(message: "\(operation) 실패 (\(status)\(fourCC)). 중지 후 다시 시작하세요.", action: "")
 }
 
-private final class CTAudioSession: @unchecked Sendable {
+final class CTAudioSession: @unchecked Sendable {
   let id: UInt64
   let source: UInt32
   let epoch: UInt64
@@ -175,7 +223,14 @@ private final class CTAudioSession: @unchecked Sendable {
   private let callback: CTAudioCallback
   private let stateLock = NSLock()
   private var stopped = false
+  private let standby: Bool
+  private let streaming: Bool
+  private var meterEndMs: Int64 = 0
+  // Protected by stateLock. A nil stamp is closed. The host timestamp also
+  // identifies each press to reject a delayed tap copy after release/repress.
+  private var openedAt: UInt64?
   private let ioQueue = DispatchQueue(label: "app.cuethread.audio-input", qos: .userInitiated)
+  private let ioQueueKey = DispatchSpecificKey<Void>()
   // The following hardware members are owned by ctHardwareQueue, converters by ioQueue.
   private var tap: AudioObjectID = kAudioObjectUnknown
   private var aggregate: AudioObjectID = kAudioObjectUnknown
@@ -199,18 +254,86 @@ private final class CTAudioSession: @unchecked Sendable {
   private var notifiedEndMs: Int64 = 0
   private var meterPeak: UInt16 = 0
   private var eventsEnabled = false
+  // Owned by ioQueue. A nil cutoff keeps all audio local until a complete
+  // post-consent buffer has passed through the resampler.
+  private struct Consent {
+    let markedAt: UInt64
+    var cutoff: Int64?
 
-  init(id: UInt64, source: UInt32, epoch: UInt64, callback: @escaping CTAudioCallback) {
+    func accepts(_ hostTime: UInt64?) -> Bool {
+      guard let hostTime else { return false }
+      return hostTime > markedAt
+    }
+  }
+  private var consent: Consent?
+
+  init(
+    id: UInt64, source: UInt32, epoch: UInt64, standby: Bool, streaming: Bool,
+    callback: @escaping CTAudioCallback
+  ) {
     self.id = id
     self.source = source
     self.epoch = epoch
+    self.standby = standby
+    self.streaming = streaming
+    openedAt = standby ? nil : 0
     self.callback = callback
+    ioQueue.setSpecific(key: ioQueueKey, value: ())
   }
 
   var isStopped: Bool {
     stateLock.lock()
     defer { stateLock.unlock() }
     return stopped
+  }
+
+  var activePress: UInt64? {
+    stateLock.withLock { stopped ? nil : openedAt }
+  }
+
+  // PCM callbacks can query consent synchronously on the converter queue.
+  private func onInputQueue<T>(_ body: () -> T) -> T {
+    if DispatchQueue.getSpecific(key: ioQueueKey) != nil { return body() }
+    return ioQueue.sync(execute: body)
+  }
+
+  func consentCutoff(begin: Bool) -> Int64 {
+    onInputQueue {
+      if begin {
+        guard activePress != nil else { return -1 }
+        consent = Consent(markedAt: mach_absolute_time())
+      }
+      // Rust drains final captions after freeze or gate close, while this
+      // exact input is still registered. Reset only on the next press.
+      return consent?.cutoff ?? -1
+    }
+  }
+
+  func setGate(open: Bool) -> Int64 {
+    guard standby else { return -1 }
+    return onInputQueue {
+      stateLock.lock()
+      guard !stopped else {
+        stateLock.unlock()
+        return -1
+      }
+      guard open != (openedAt != nil) else {
+        stateLock.unlock()
+        return capturedEndMs
+      }
+      openedAt = open ? mach_absolute_time() : nil
+      stateLock.unlock()
+      if open { consent = nil }
+      ringConverter?.reset()
+      conversionBuffer = nil
+      if !open { ring.discardPartialMillisecond() }
+      notifiedEndMs = capturedEndMs
+      meterEndMs = capturedEndMs
+      meterPeak = 0
+      lastInput = Date()
+      waitingMessageSent = false
+      return capturedEndMs
+    }
   }
 
   private func emit(_ object: [String: Any]) {
@@ -295,13 +418,7 @@ private final class CTAudioSession: @unchecked Sendable {
       }
       // Hardware may deliver PCM before start returns. Keep that PCM,
       // then publish ready before the first notification on the same queue.
-      ioQueue.async { [self] in
-        guard !isStopped else { return }
-        emit(["type": "ready"])
-        emit(["type": "progress", "message": source == 0 ? "기기 재생 음성을 기다리는 중…" : "마이크 음성을 기다리는 중…"])
-        eventsEnabled = true
-        notifyPcmIfDue()
-      }
+      publishReady()
     } catch {
       if source == 1, AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
         failMicrophonePermission()
@@ -309,6 +426,17 @@ private final class CTAudioSession: @unchecked Sendable {
         fail(error)
       }
       cleanupHardware()
+    }
+  }
+
+  func publishReady() {
+    ioQueue.async { [self] in
+      guard !isStopped else { return }
+      emit(["type": "ready"])
+      eventsEnabled = true
+      guard activePress != nil else { return }
+      emit(["type": "progress", "message": source == 0 ? "기기 재생 음성을 기다리는 중…" : "마이크 음성을 기다리는 중…"])
+      notifyPcmIfDue()
     }
   }
 
@@ -326,16 +454,28 @@ private final class CTAudioSession: @unchecked Sendable {
   func finishCapture() -> Int64 {
     // Keep the committed ring readable until Rust releases this input.
     stop()
-    return ioQueue.sync { capturedEndMs }
+    return onInputQueue { capturedEndMs }
   }
 
   private func notifyPcmIfDue() {
-    guard eventsEnabled, capturedEndMs - notifiedEndMs >= 80, !isStopped else { return }
+    // Live consumes 20 ms packets. A 16 ms callback that crosses a packet
+    // boundary must not wait another 16 ms. Publish the real end, including
+    // the partial next packet. The local recognizer keeps its 80 ms cadence.
+    let due = streaming
+      ? capturedEndMs / 20 > notifiedEndMs / 20
+      : capturedEndMs - notifiedEndMs >= 80
+    guard eventsEnabled, due, !isStopped else { return }
     // The ring has already committed [0, end_ms). Rust can copy the exact
     // interval after its previous end with ct_audio_pcm, starting at zero.
     notifiedEndMs = capturedEndMs
-    emit(["type": "pcm", "end_ms": capturedEndMs, "peak": meterPeak])
-    meterPeak = 0
+    // The Live sender consumes 20 ms packets. Keep the UI meter at
+    // its original cadence even when PCM notifications are more frequent.
+    let showPeak = capturedEndMs - meterEndMs >= 80
+    emit(["type": "pcm", "end_ms": capturedEndMs, "peak": showPeak ? meterPeak : 0])
+    if showPeak {
+      meterEndMs = capturedEndMs
+      meterPeak = 0
+    }
   }
 
   private func setupHardware() throws {
@@ -359,15 +499,12 @@ private final class CTAudioSession: @unchecked Sendable {
     var address = ctAddress(kAudioTapPropertyFormat)
     size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
     try ctCheck(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format), "오디오 형식 확인")
-    guard let audioFormat = AVAudioFormat(streamDescription: &format), format.mBytesPerFrame > 0,
-      let converter = AVAudioConverter(from: audioFormat, to: ringFormat)
+    guard let audioFormat = AVAudioFormat(streamDescription: &format), format.mBytesPerFrame > 0
     else {
       throw CTAudioFailure(
         message: "재생 장치의 PCM 형식을 변환할 수 없습니다. 다른 출력 장치를 선택한 뒤 다시 시작하세요.", action: "")
     }
-    inputFormat = audioFormat
-    ringConverter = converter
-    converter.primeMethod = .none
+    try configureInput(audioFormat)
     let composition: [String: Any] = [
       kAudioAggregateDeviceNameKey: "CueThread Capture",
       kAudioAggregateDeviceUIDKey: "app.cuethread.capture.\(UUID().uuidString)",
@@ -384,8 +521,8 @@ private final class CTAudioSession: @unchecked Sendable {
     guard !isStopped else { return }
     try ctCheck(
       AudioDeviceCreateIOProcIDWithBlock(&ioProc, aggregate, ioQueue) {
-        [weak self] _, inputData, _, _, _ in
-        self?.consume(inputData)
+        [weak self] _, inputData, inputTime, _, _ in
+        self?.receiveSystem(inputData, at: inputTime.pointee)
       }, "오디오 콜백 생성")
     guard !isStopped else { return }
     try ctCheck(AudioDeviceStart(aggregate, ioProc), "시스템 오디오 시작", permissions: true)
@@ -406,35 +543,64 @@ private final class CTAudioSession: @unchecked Sendable {
     installSilenceTimer()
   }
 
+  func configureInput(_ format: AVAudioFormat) throws {
+    guard format.sampleRate > 0, format.channelCount > 0,
+      let converter = AVAudioConverter(from: format, to: ringFormat)
+    else {
+      throw CTAudioFailure(
+        message: source == 0
+          ? "재생 장치의 PCM 형식을 변환할 수 없습니다. 다른 출력 장치를 선택한 뒤 다시 시작하세요."
+          : "사용할 수 있는 마이크가 없습니다. 입력 장치를 연결한 뒤 마이크를 다시 켜세요.", action: "")
+    }
+    converter.primeMethod = .none
+    onInputQueue {
+      inputFormat = format
+      ringConverter = converter
+    }
+  }
+
+  func receiveMicrophone(_ buffer: AVAudioPCMBuffer, at time: AVAudioTime, format: AVAudioFormat) {
+    guard let press = activePress, buffer.frameLength > 0 else { return }
+    let hostTime =
+      time.isHostTimeValid && time.hostTime <= mach_absolute_time() ? time.hostTime : nil
+    // The first tap after opening can cover sound captured *before* the press.
+    // Drop any untimeable buffer and never copy the closed part into app memory.
+    var skip: AVAudioFrameCount = 0
+    if standby {
+      guard let hostTime else { return }
+      if hostTime < press {
+        let seconds = AVAudioTime.seconds(forHostTime: press - hostTime)
+        let frames = ceil(seconds * format.sampleRate)
+        guard frames < Double(buffer.frameLength) else { return }
+        skip = AVAudioFrameCount(frames)
+      }
+    }
+    do {
+      guard buffer.format == format else {
+        throw CTAudioFailure(message: "마이크 오디오 형식이 바뀌었습니다. 마이크를 다시 켜세요.", action: "")
+      }
+      // The engine owns the tap buffer only until this callback returns.
+      let copied = try copyBuffer(
+        buffer.audioBufferList, format: format, frames: buffer.frameLength - skip, skip: skip)
+      ioQueue.async { [self] in
+        guard activePress == press else { return }
+        consumeCopied(copied, hostTime: hostTime)
+      }
+    } catch {
+      ioQueue.async { [self] in fail(error) }
+    }
+  }
+
   private func setupMicrophone() throws {
     let engine = AVAudioEngine()
     microphoneEngine = engine
     let input = engine.inputNode
     let format = input.outputFormat(forBus: 0)
-    guard format.sampleRate > 0, format.channelCount > 0,
-      let converter = AVAudioConverter(from: format, to: ringFormat)
-    else {
-      throw CTAudioFailure(message: "사용할 수 있는 마이크가 없습니다. 입력 장치를 연결한 뒤 마이크를 다시 켜세요.", action: "")
-    }
-    inputFormat = format
-    ringConverter = converter
-    converter.primeMethod = .none
+    try configureInput(format)
     guard !isStopped else { return }
     // About 21 ms at 48 kHz keeps the first 80 ms VAD frame responsive.
-    input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-      guard let self, !self.isStopped, buffer.frameLength > 0 else { return }
-      // Engine-owned tap buffers may be reused as soon as this block returns.
-      // Copy here; each source's converter and ring stay on its own ioQueue.
-      do {
-        guard buffer.format == format else {
-          throw CTAudioFailure(message: "마이크 오디오 형식이 바뀌었습니다. 마이크를 다시 켜세요.", action: "")
-        }
-        let copied = try self.copyBuffer(
-          buffer.audioBufferList, format: format, frames: buffer.frameLength)
-        self.ioQueue.async { [self] in self.consumeCopied(copied) }
-      } catch {
-        self.ioQueue.async { [self] in self.fail(error) }
-      }
+    input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, time in
+      self?.receiveMicrophone(buffer, at: time, format: format)
     }
     microphoneTapInstalled = true
     guard !isStopped else { return }
@@ -467,7 +633,7 @@ private final class CTAudioSession: @unchecked Sendable {
     let timer = DispatchSource.makeTimerSource(queue: ioQueue)
     timer.schedule(deadline: .now() + 4, repeating: 2)
     timer.setEventHandler { [weak self] in
-      guard let self, !self.isStopped else { return }
+      guard let self, self.activePress != nil else { return }
       if Date().timeIntervalSince(self.lastInput) > 3, !self.waitingMessageSent {
         self.waitingMessageSent = true
         self.emit([
@@ -555,7 +721,14 @@ private final class CTAudioSession: @unchecked Sendable {
     return destination
   }
 
-  private func consume(_ audio: UnsafePointer<AudioBufferList>) {
+  func receiveSystem(_ audio: UnsafePointer<AudioBufferList>, at time: AudioTimeStamp) {
+    let hostTime =
+      time.mFlags.contains(.hostTimeValid) && time.mHostTime <= mach_absolute_time()
+      ? time.mHostTime : nil
+    onInputQueue { consume(audio, hostTime: hostTime) }
+  }
+
+  private func consume(_ audio: UnsafePointer<AudioBufferList>, hostTime: UInt64?) {
     guard !isStopped, let format = inputFormat else { return }
     do {
       let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: audio))
@@ -566,13 +739,14 @@ private final class CTAudioSession: @unchecked Sendable {
       guard frames > 0, frames < 1_000_000 else { return }
       let copied = try copyBuffer(audio, format: format, frames: frames, reusing: systemInputBuffer)
       systemInputBuffer = copied
-      consumeCopied(copied)
+      consumeCopied(copied, hostTime: hostTime)
     } catch { fail(error) }
   }
 
   private func copyBuffer(
     _ audio: UnsafePointer<AudioBufferList>, format: AVAudioFormat,
-    frames: AVAudioFrameCount, reusing reusable: AVAudioPCMBuffer? = nil
+    frames: AVAudioFrameCount, skip: AVAudioFrameCount = 0,
+    reusing reusable: AVAudioPCMBuffer? = nil
   ) throws -> AVAudioPCMBuffer {
     guard frames > 0, frames < 1_000_000,
       let copied =
@@ -588,13 +762,15 @@ private final class CTAudioSession: @unchecked Sendable {
     guard buffers.count == destination.count else {
       throw CTAudioFailure(message: "캡처 채널 구성이 바뀌었습니다. 해당 입력을 다시 켜세요.", action: "")
     }
+    let offset = Int(skip) * Int(format.streamDescription.pointee.mBytesPerFrame)
     for index in 0..<buffers.count {
       guard let target = destination[index].mData else { continue }
       let capacity = Int(destination[index].mDataByteSize)
       var copiedBytes = 0
-      if let source = buffers[index].mData {
-        copiedBytes = min(Int(buffers[index].mDataByteSize), capacity)
-        memcpy(target, source, copiedBytes)
+      let available = Int(buffers[index].mDataByteSize) - offset
+      if let source = buffers[index].mData, available > 0 {
+        copiedBytes = min(available, capacity)
+        memcpy(target, source.advanced(by: offset), copiedBytes)
       }
       // A missing/muted source is silence, never uninitialized memory.
       if copiedBytes < capacity {
@@ -604,12 +780,20 @@ private final class CTAudioSession: @unchecked Sendable {
     return copied
   }
 
-  private func consumeCopied(_ copied: AVAudioPCMBuffer) {
+  private func consumeCopied(_ copied: AVAudioPCMBuffer, hostTime: UInt64?) {
     guard !isStopped, let converter = ringConverter else { return }
+    // Arrival order alone cannot prove when an input was captured. A delayed
+    // or untimed block also invalidates a prior cutoff, even if the converter
+    // buffers all of it and produces no frames yet.
+    let clean = consent?.accepts(hostTime) == true
+    if !clean { consent?.cutoff = nil }
     do {
       let pcm = try convert(copied, with: converter)
       guard pcm.frameLength > 0, let channel = pcm.floatChannelData?[0], !isStopped else { return }
       let (sampleStart, peak) = ring.append(channel, count: Int(pcm.frameLength))
+      // Keep the first clean converted block local too, including fractional
+      // milliseconds, to exclude carry from the previous converter input.
+      if clean, consent?.cutoff == nil { consent?.cutoff = ring.total }
       meterPeak = max(meterPeak, peak)
       lastInput = Date()
       if waitingMessageSent {

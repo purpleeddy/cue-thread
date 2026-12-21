@@ -16,7 +16,11 @@ let page = try source("index.html")
   .replacingOccurrences(of: "/*__CUE_TOKENS__*/", with: source("tokens.css"))
   .replacingOccurrences(of: "/*__CUE_STYLE__*/", with: source("style.css"))
   .replacingOccurrences(of: "<!--__CUE_SPEAKER_AVATARS__-->", with: source("speaker-avatars.svg"))
-  .replacingOccurrences(of: "/*__CUE_SCRIPT__*/", with: source("app.js"))
+  .replacingOccurrences(
+    of: "/*__CUE_SCRIPT__*/",
+    with: source("locale.js") + "\n" + source("shortcuts.js") + "\n" + source("caption-models.js")
+      + "\n"
+      + source("translation-picker.js") + "\n" + source("app.js"))
 
 @MainActor
 final class RenderTest: NSObject, WKNavigationDelegate {
@@ -46,9 +50,14 @@ final class RenderTest: NSObject, WKNavigationDelegate {
         var delays = [Double]()
         for line in text.split(separator: "\n") {
           guard
-            let item = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+            var item = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
             item["event"] as? String == "caption", let id = item["id"] as? String
           else { continue }
+          // Evaluation exports use language-neutral fields. The desktop
+          // snapshot still uses english/korean for original/translation.
+          item["english"] = item["source_text"] ?? item["english"]
+          item["korean"] = item["target_text"] ?? item["korean"]
+          item["at_ms"] = item["start_ms"] ?? item["at_ms"]
           if let index = items.firstIndex(where: { $0["id"] as? String == id }) {
             items[index] = item
           } else {
@@ -95,7 +104,10 @@ MainActor.assumeIsolated {
   let test = RenderTest()
   test.run()
   DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
-    print("No WebKit frames")
+    print("Timed out waiting for WebKit frames")
+    if !test.window.occlusionState.contains(.visible) {
+      print("WebKit window is occluded. Run on an unlocked desktop with the test window visible.")
+    }
     exit(1)
   }
   withExtendedLifetime(test) { app.run() }

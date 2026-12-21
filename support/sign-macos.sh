@@ -5,8 +5,11 @@ app=${1:?Pass the path to the freshly built CueThread.app}
 resources="$app/Contents/Resources"
 test -f "$app/Contents/MacOS/CueThread"
 test -x "$resources/llama-server"
-test -x "$resources/runtime/bin/speaker-python3"
-test -x "$resources/runtime/bin/python3"
+for name in ct_mlx ct_whisper libsherpa-onnx-c-api libonnxruntime libmlx libjaccl; do
+    test -f "$resources/runtime/$name.dylib"
+done
+test -s "$resources/runtime/mlx.metallib"
+test -z "$(find "$app" -type l -print -quit)"
 identity=${CUETHREAD_SIGN_IDENTITY:-}
 candidates=$(security find-identity -v -p codesigning | awk '/"Developer ID Application: / {print $2}')
 if [[ -z "$identity" ]]; then
@@ -19,11 +22,9 @@ fi
 sign() {
     codesign --force --sign "$identity" --options runtime --timestamp "$1"
 }
-while IFS= read -r -d '' binary; do
+for binary in "$resources/runtime/"*.dylib; do
     sign "$binary"
-done < <(find "$resources/runtime" -type f \( -name '*.so' -o -name '*.dylib' -o -name Python \) -print0)
-sign "$resources/runtime/bin/python3"
-sign "$resources/runtime/bin/speaker-python3"
+done
 sign "$resources/llama-server"
 sign "$app"
 codesign --verify --strict --deep "$app"

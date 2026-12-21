@@ -3,6 +3,10 @@ mod asr_probe;
 mod captions;
 mod capture;
 mod catalog;
+mod chooser;
+#[cfg(all(test, feature = "private-cli", target_os = "macos"))]
+#[path = "tests/cli_trial.rs"]
+mod cli_trial;
 mod device;
 mod eval_replay;
 mod experiments;
@@ -21,7 +25,10 @@ mod platform;
 mod platform;
 #[cfg(target_os = "macos")]
 mod playback;
+#[cfg(feature = "private-cli")]
+mod private_providers;
 mod recognition;
+mod recognizer;
 #[cfg(target_os = "macos")]
 mod recording;
 mod runtime_process;
@@ -53,9 +60,23 @@ use translation::{SAMPLE, korean, translate};
 
 const TICK: Duration = Duration::from_millis(40);
 
+// A pending caption has a display deadline measured from the last frame.
+// Starting a fresh timeout after every input event can add a second tick.
+fn frame_wait(pending: bool, since_frame: Duration, direct: bool) -> Duration {
+    // A translation can arrive just after its source. Only shorten the draw
+    // deadline for a dirty Live frame. Idle Live waits retain the audio cadence.
+    match (direct, pending) {
+        (true, true) => Duration::from_millis(16).saturating_sub(since_frame),
+        (true, false) => Duration::from_millis(20),
+        (false, true) => TICK.saturating_sub(since_frame),
+        (false, false) => TICK,
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Request {
+    SetLanguage(recognition::Settings),
     SetBilingual {
         enabled: bool,
     },
@@ -68,6 +89,45 @@ enum Request {
     CancelToHome,
     ToggleSystem,
     ToggleMicrophone,
+    SelectTranslation(chooser::Selection),
+    PinTranslation {
+        id: String,
+    },
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    RefreshTranslationProviders,
+    #[cfg(feature = "private-cli")]
+    ConnectTranslation {
+        provider: String,
+        enabled: bool,
+    },
+    #[cfg(feature = "private-cli")]
+    ReviewTranslation {
+        id: String,
+        caption: String,
+        version: String,
+        confirmed: bool,
+    },
+    SetMicrophoneMode {
+        mode: pipeline::ptt::Mode,
+    },
+    EditPtt {
+        editing: bool,
+    },
+    SetPtt {
+        key: String,
+        fast: bool,
+    },
+    PttHeld {
+        session: u64,
+        held: bool,
+        origin: pipeline::ptt::Origin,
+    },
+    PttShortcut {
+        key: String,
+        scope: pipeline::ptt::Scope,
+        label: String,
+        reason: String,
+    },
     RetrySystem,
     RetryMicrophone,
     LoadOlderCaptions,
@@ -75,6 +135,9 @@ enum Request {
     PauseCaptionFollow,
     ShowLatestCaptions,
     InstallModels {
+        id: String,
+    },
+    TrialModels {
         id: String,
     },
     DownloadModels {
@@ -100,9 +163,11 @@ enum Request {
     },
     RemoveProfile {
         id: String,
+        token: String,
     },
     RemoveCurrentProfile {
         id: String,
+        token: String,
     },
     AnalyzeDevice,
     RevealModels,
@@ -157,9 +222,10 @@ enum Request {
 }
 
 impl Request {
-    fn model_action(&self) -> Option<(&'static str, &str)> {
-        Some(match self {
+    fn model_action(&self) -> Option<(&'static str, &str, Option<&str>)> {
+        let (action, id) = match self {
             Self::InstallModels { id } => ("install", id),
+            Self::TrialModels { id } => ("trial", id),
             Self::DownloadModels { id } => ("download", id),
             Self::ResumeInstall { id } => ("resume", id),
             Self::PauseInstall { id } => ("pause", id),
@@ -167,15 +233,22 @@ impl Request {
             Self::VerifyModels { id } => ("verify", id),
             Self::BenchmarkModels { id } => ("benchmark", id),
             Self::ActivateProfile { id } => ("activate", id),
-            Self::RemoveProfile { id } => ("remove", id),
-            Self::RemoveCurrentProfile { id } => ("remove_current", id),
+            Self::RemoveProfile { id, token } if catalog::is_removal_token(token) => {
+                return Some(("remove", id, Some(token)));
+            }
+            Self::RemoveCurrentProfile { id, token } if catalog::is_removal_token(token) => {
+                return Some(("remove_current", id, Some(token)));
+            }
             Self::ClearModels { token } => ("clear", token),
             _ => return None,
-        })
+        };
+        Some((action, id, None))
     }
 }
 
 enum Event {
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    LiveWake,
     Ui(Request),
     Audio {
         session: u64,
@@ -210,6 +283,14 @@ enum Event {
         through_ms: i64,
         spans: Option<Vec<speakers::SpeechSpan>>,
     },
+    LocalFallback {
+        session: u64,
+        profile: chooser::LocalProfile,
+    },
+    #[cfg(feature = "private-cli")]
+    External(chooser::external::Reply),
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    TranslationProviders(private_providers::Inventory),
     InstallUpdate(serde_json::Value),
     TransferFinished(serde_json::Value),
     SetupFinished(Result<serde_json::Value, String>, (bool, bool)),
@@ -233,9 +314,16 @@ struct ModelView {
     message: String,
 }
 
+// Work is the frequent variant. Keep it inline to avoid allocating on every preview.
+#[allow(clippy::large_enum_variant)]
 enum TranslationCommand {
     Vocabulary(recognition::Vocabulary),
-    Run { session: u64, work: Option<Work> },
+    Run {
+        english_target: bool,
+        session: u64,
+        work: Option<Work>,
+        profile: Option<chooser::LocalProfile>,
+    },
     Release,
 }
 
@@ -311,6 +399,7 @@ impl LibraryState {
                 }
                 self.message = "번역 기록을 휴지통으로 옮겼습니다.".into();
             }
+            #[cfg(target_os = "macos")]
             Change::AudioTrashed(Ok(meta)) => {
                 self.busy = false;
                 if let Some(record) = self.sessions.iter_mut().find(|r| r.id == meta.id) {
@@ -323,8 +412,12 @@ impl LibraryState {
                 }
                 self.message = "녹음만 휴지통으로 옮겼습니다.".into();
             }
-            Change::AudioTrashed(Err(error))
-            | Change::Saved(Err(error))
+            #[cfg(target_os = "macos")]
+            Change::AudioTrashed(Err(error)) => {
+                self.busy = false;
+                self.message = error;
+            }
+            Change::Saved(Err(error))
             | Change::Opened(Err(error))
             | Change::Revealed(Err(error))
             | Change::Trashed(Err(error)) => {
@@ -357,10 +450,35 @@ fn interface() -> String {
             "<!--__CUE_SPEAKER_AVATARS__-->",
             include_str!("../ui/speaker-avatars.svg"),
         )
-        .replace("/*__CUE_SCRIPT__*/", include_str!("../ui/app.js"))
+        .replace(
+            "/*__CUE_SCRIPT__*/",
+            concat!(
+                include_str!("../ui/locale.js"),
+                "\n",
+                include_str!("../ui/shortcuts.js"),
+                "\n",
+                include_str!("../ui/caption-models.js"),
+                "\n",
+                include_str!("../ui/translation-picker.js"),
+                "\n",
+                include_str!("../ui/app.js"),
+            ),
+        )
 }
 
 fn main() {
+    match std::env::args_os()
+        .nth(1)
+        .and_then(|arg| arg.into_string().ok())
+        .as_deref()
+    {
+        Some("--model-store") => runtime_process::run_worker(inventory::store::worker),
+        Some("--microphone-gate" | "--speaker-worker") => {
+            runtime_process::run_worker(speaker_engine::worker)
+        }
+        Some("--recognizer") => runtime_process::run_worker(recognizer::worker),
+        _ => {}
+    }
     std::sync::LazyLock::force(&experiments::OPTIONS);
     let mut arguments = std::env::args().skip(1);
     match arguments.next().as_deref() {
@@ -476,11 +594,28 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
         probe,
         false,
     );
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    {
+        app.pipeline.direct_wake = Some(events.clone());
+    }
+    app.pipeline.ptt.load(storage::data_dir());
+    app.pipeline.chooser.load(storage::data_dir());
+    #[cfg(feature = "private-cli")]
+    app.pipeline.chooser.external.install(events.clone());
     // CLI evaluations use only their explicit environment, never the UI preference.
-    if cfg!(target_os = "macos") {
-        app.language = Some(recognition::LanguagePreference::load(
+    {
+        #[cfg(target_os = "macos")]
+        let system = Some(if platform::prefers_korean() {
+            recognition::Language::Ko
+        } else {
+            recognition::Language::En
+        });
+        #[cfg(not(target_os = "macos"))]
+        let system = None;
+        app.language = Some(recognition::LanguagePreference::load_with_system(
             storage::data_dir(),
             std::env::var("CUETHREAD_BILINGUAL").as_deref() == Ok("1"),
+            system,
         ));
     }
     let (library, wait_library) = session_store::start(events.clone());
@@ -494,13 +629,18 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
     app.setup.launch(
         "scan",
         String::new(),
+        None,
         events.clone(),
         app.model_probe.worker_models(),
     );
     let mut last_ui = Instant::now() - TICK;
     loop {
         let wait = if app.dirty || app.library.playing() || app.pipeline.phase.session_active() {
-            TICK
+            frame_wait(
+                app.window_ready && app.dirty,
+                last_ui.elapsed(),
+                app.pipeline.direct_active(),
+            )
         } else {
             Duration::from_secs(5)
         };
@@ -510,6 +650,9 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
             Err(mpsc::RecvTimeoutError::Timeout) => None,
         };
         let now = Instant::now();
+        // Publish press/release edges immediately, even if a caption update
+        // was just drawn. A short hold must not disappear between UI ticks.
+        let mic_edge = matches!(event, Some(Event::Ui(Request::PttHeld { .. })));
         if let Some(event) = event {
             app.handle(event, &events, now);
         }
@@ -517,18 +660,27 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
         if let Some(id) = app.setup.next_transfer(&app.pipeline, now, &events) {
             app.model_view.installing = true;
             app.setup.launch(
-                "resume",
+                "resume_download",
                 id,
+                None,
                 events.clone(),
                 app.model_probe.worker_models(),
             );
         }
-        if app.window_ready && app.dirty && now.duration_since(last_ui) >= TICK {
+        if app.window_ready
+            && app.dirty
+            && (mic_edge
+                || frame_wait(
+                    true,
+                    now.duration_since(last_ui),
+                    app.pipeline.direct_active(),
+                )
+                .is_zero())
+        {
             app.show(now);
             last_ui = now;
         }
     }
-    app.setup.shutdown();
     app.shutdown(workers);
     let _ = wait_library.join();
 }
@@ -596,8 +748,9 @@ impl App {
 
     fn shutdown(mut self, workers: [Receiver<()>; 3]) {
         #[cfg(target_os = "macos")]
-        self.library.audio.finish(&self.pipeline);
+        self.finish_recording_before_close(Instant::now());
         self.pipeline.end(Phase::Stopped, Instant::now());
+        self.setup.shutdown();
         // Close the command queues before waiting for model calls to unwind.
         drop(self);
         for done in workers {
@@ -677,7 +830,13 @@ impl App {
         }
     }
 
-    fn manage_models(&mut self, action: &'static str, id: &str, events: &Sender<Event>) {
+    fn manage_models(
+        &mut self,
+        action: &'static str,
+        id: &str,
+        removal_token: Option<&str>,
+        events: &Sender<Event>,
+    ) {
         if !catalog::allows(action, id) {
             return;
         }
@@ -699,17 +858,28 @@ impl App {
             });
         } else {
             self.model_view.installing = true;
-            let stage = if matches!(action, "install" | "download" | "resume") {
+            let stage = if matches!(action, "install" | "trial" | "download" | "resume") {
                 "downloading"
             } else {
                 "verifying"
             };
+            let intent =
+                if action == "resume" && self.model_view.details["job"]["action"] == "trial" {
+                    "trial"
+                } else {
+                    action
+                };
             self.model_view.details["job"] = serde_json::json!({
-                "id":profile, "stage":stage, "action":action, "message":"모델 파일 확인 중"
+                "id":profile, "stage":stage, "action":intent, "message":"모델 파일 확인 중"
             });
             self.setup.launch(
-                action,
+                if action == "resume" && intent == "trial" {
+                    "resume_trial"
+                } else {
+                    action
+                },
                 id.into(),
+                removal_token.map(str::to_owned),
                 events.clone(),
                 self.model_probe.worker_models(),
             );
@@ -722,14 +892,34 @@ impl App {
         if self.media_event(&event) {
             return;
         }
-        if let Event::Ui(request) = &event
-            && let Some((action, id)) = request.model_action()
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        if self.pipeline.direct_active()
+            && matches!(
+                &event,
+                Event::Ui(
+                    Request::SelectTranslation(_)
+                        | Request::ToggleSystem
+                        | Request::ToggleMicrophone
+                        | Request::SetMicrophoneMode { .. }
+                        | Request::PttHeld { .. }
+                        | Request::ReviewTranslation { .. }
+                        | Request::RetrySystem
+                        | Request::RetryMicrophone
+                )
+            )
         {
-            self.manage_models(action, id, events);
+            return;
+        }
+        if let Event::Ui(request) = &event
+            && let Some((action, id, removal_token)) = request.model_action()
+        {
+            self.manage_models(action, id, removal_token, events);
             return;
         }
         match event {
             Event::Ui(Request::Ready) => {
+                // WebKit can replace the page while it is capturing a binding.
+                self.pipeline.edit_ptt(false);
                 self.window_ready = true;
                 let loaded = self
                     .applied_vocabulary
@@ -737,6 +927,15 @@ impl App {
                     .map(Ok)
                     .unwrap_or_else(recognition::Vocabulary::load);
                 self.update_vocabulary(loaded, false);
+            }
+            Event::Ui(Request::SetLanguage(settings)) => {
+                if let Some(pref) = &mut self.language {
+                    pref.update(settings, self.pipeline.phase.session_active());
+                    #[cfg(feature = "private-cli")]
+                    if pref.settings.target == recognition::Language::En {
+                        self.pipeline.chooser.external.reset_session();
+                    }
+                }
             }
             Event::Ui(Request::SetBilingual { enabled }) => {
                 if !self.pipeline.phase.session_active()
@@ -766,12 +965,22 @@ impl App {
             Event::Ui(Request::OpenLibrary)
                 if !self.pipeline.phase.session_active() && !self.library.busy =>
             {
+                self.pipeline.chooser.reset_session();
                 self.library.show = true;
                 self.library.selected = None;
                 self.library.message.clear();
             }
             Event::Ui(Request::SaveSession { title }) if self.can_save() && !self.library.busy => {
+                #[cfg(feature = "private-cli")]
+                if self.pipeline.chooser.external.reviewing() {
+                    self.library.message =
+                        "재번역이 끝난 뒤 저장하거나 ‘재번역 끄기’를 눌러 중단하세요.".into();
+                    self.dirty = true;
+                    return;
+                }
+                self.pipeline.chooser.reset_session();
                 self.library_request(session_store::Command::Save(session_store::Save {
+                    target: self.pipeline.target,
                     id: self.library.draft.id.clone(),
                     title,
                     created_at_ms: self.library.draft.created_at_ms,
@@ -786,6 +995,7 @@ impl App {
             Event::Ui(Request::OpenSession { id })
                 if self.library.show && !self.library.busy && !self.can_save() =>
             {
+                self.pipeline.chooser.reset_session();
                 self.library_request(session_store::Command::Open(id));
             }
             Event::Ui(Request::RevealSession) if !self.library.busy => {
@@ -832,12 +1042,128 @@ impl App {
             Event::Ui(Request::RetryMicrophone) => {
                 self.pipeline.retry_input(InputSource::Microphone)
             }
+            Event::Ui(Request::PinTranslation { id }) => self.pipeline.chooser.pin(id),
+            Event::Ui(Request::SelectTranslation(selection)) => {
+                #[cfg(all(feature = "private-cli", target_os = "macos"))]
+                if selection.id == chooser::CODEX_LIVE {
+                    if !self.pipeline.phase.session_active()
+                        && !self.library.busy
+                        && !self.can_save()
+                        && self.library.selected.is_none()
+                        && !self.model_view.installing
+                        && self.model_view.hy
+                        && self.model_view.qwen
+                    {
+                        self.pipeline.chooser.select_live(&selection);
+                        self.dirty = true;
+                    }
+                    return;
+                }
+                // Revocation must work even while a scan or install makes
+                // the local picker temporarily unavailable.
+                #[cfg(feature = "private-cli")]
+                if selection.id.starts_with("local:") {
+                    self.pipeline.chooser.external.return_local();
+                    #[cfg(target_os = "macos")]
+                    if self.pipeline.chooser.live_selected {
+                        self.pipeline.chooser.reset_session();
+                        self.dirty = true;
+                    }
+                } else if self
+                    .language
+                    .as_ref()
+                    .is_some_and(|l| l.settings.target == recognition::Language::En)
+                    || self.pipeline.target == recognition::Language::En
+                        && self.pipeline.phase != Phase::Idle
+                    || selection.automatic
+                        && !matches!(
+                            self.pipeline.phase,
+                            Phase::Idle | Phase::Starting | Phase::Live
+                        )
+                {
+                    return;
+                }
+                if !self.model_view.installing
+                    && self.model_view.hy
+                    && self.model_view.qwen
+                    && self.pipeline.phase != Phase::Finishing
+                    && !self.library.busy
+                    && self.library.selected.is_none()
+                {
+                    self.pipeline.choose_translation(selection, now);
+                    self.pipeline
+                        .chooser
+                        .sync_comparison(&mut self.model_view.details);
+                }
+            }
+            #[cfg(all(feature = "private-cli", target_os = "macos"))]
+            Event::Ui(Request::RefreshTranslationProviders) => {
+                self.pipeline.chooser.live_check = None;
+                self.pipeline.chooser.external.refresh(events);
+            }
+            #[cfg(all(feature = "private-cli", target_os = "macos"))]
+            Event::TranslationProviders(inventory) => {
+                self.pipeline.chooser.external.scanned(inventory);
+            }
+            #[cfg(feature = "private-cli")]
+            Event::Ui(Request::ConnectTranslation { provider, enabled }) => {
+                self.pipeline.chooser.external.connect(&provider, enabled);
+            }
+            #[cfg(feature = "private-cli")]
+            Event::Ui(Request::ReviewTranslation {
+                id,
+                caption,
+                version,
+                confirmed,
+            }) => {
+                if self.pipeline.target == recognition::Language::Ko
+                    && !self.library.busy
+                    && !self.library.show
+                    && self.library.selected.is_none()
+                    && matches!(
+                        self.pipeline.phase,
+                        Phase::Live | Phase::Stopped | Phase::Error
+                    )
+                    && let Ok(caption) = caption.parse()
+                    && let Ok(version) = version.parse()
+                {
+                    self.pipeline.chooser.external.review(
+                        &self.pipeline.captions,
+                        &id,
+                        caption,
+                        version,
+                        confirmed,
+                    );
+                }
+            }
+            #[cfg(feature = "private-cli")]
+            Event::External(reply) => self
+                .pipeline
+                .chooser
+                .external
+                .handle(reply, &mut self.pipeline.captions),
             Event::Ui(Request::ToggleSystem) => {
                 self.pipeline.toggle_input(InputSource::System, now)
             }
             Event::Ui(Request::ToggleMicrophone) => {
                 self.pipeline.toggle_input(InputSource::Microphone, now)
             }
+            Event::Ui(Request::SetMicrophoneMode { mode }) => {
+                self.pipeline.set_microphone_mode(mode, now)
+            }
+            Event::Ui(Request::EditPtt { editing }) => self.pipeline.edit_ptt(editing),
+            Event::Ui(Request::SetPtt { key, fast }) => self.pipeline.configure_ptt(key, fast),
+            Event::Ui(Request::PttHeld {
+                session,
+                held,
+                origin,
+            }) => self.pipeline.hold_mic(session, held, origin, now),
+            Event::Ui(Request::PttShortcut {
+                key,
+                scope,
+                label,
+                reason,
+            }) => self.pipeline.ptt.shortcut(key, scope, label, reason),
             Event::Ui(Request::LoadOlderCaptions) => {
                 self.navigate_captions(captions::HistoryAction::Older)
             }
@@ -855,6 +1181,7 @@ impl App {
                     self.setup.launch(
                         "scan",
                         String::new(),
+                        None,
                         events.clone(),
                         self.model_probe.worker_models(),
                     );
@@ -875,6 +1202,7 @@ impl App {
                     self.setup.launch(
                         "move",
                         parent,
+                        None,
                         events.clone(),
                         self.model_probe.worker_models(),
                     );
@@ -897,6 +1225,7 @@ impl App {
                 self.setup.launch(
                     "scan",
                     String::new(),
+                    None,
                     events.clone(),
                     self.model_probe.worker_models(),
                 );
@@ -909,11 +1238,29 @@ impl App {
             Event::SetupFinished(result, ready) => {
                 self.setup.busy = false;
                 self.model_view.installing = false;
+                // Trial setup can fail before acquiring the operation lock or
+                // probing either engine. No selection was changed in that case.
+                if let Err(message) = &result
+                    && self.model_view.details["job"]["action"] == "trial"
+                    && models::model_root().is_ok()
+                {
+                    let job = &mut self.model_view.details["job"];
+                    *job = serde_json::json!({"id":job["id"],"action":"trial","stage":"error","message":message});
+                    self.model_view.message = message.clone();
+                    self.dirty = true;
+                    return;
+                }
+                #[cfg(feature = "private-cli")]
+                if result.is_err() || ready != (true, true) {
+                    self.pipeline.chooser.external.reset_session();
+                }
                 match result {
-                    Ok(details) => {
+                    Ok(mut details) => {
                         if details["job"]["action"] == "move" {
                             self.model_probe.refresh_root();
                         }
+                        self.pipeline.chooser.inventory(&details);
+                        self.pipeline.chooser.sync_comparison(&mut details);
                         self.model_view.details = details;
                     }
                     Err(message) => {
@@ -954,6 +1301,21 @@ impl App {
             self.pipeline.status = "모델 작업을 마친 뒤 번역을 시작하세요.".into();
             return;
         }
+        #[cfg(all(feature = "private-cli", target_os = "macos"))]
+        if self.pipeline.chooser.live_selected
+            && (self
+                .pipeline
+                .inputs
+                .iter()
+                .filter(|lane| lane.enabled)
+                .count()
+                != 1
+                || self.pipeline.microphone_mode() == pipeline::ptt::Mode::Hold)
+        {
+            self.pipeline.status =
+                "Codex Live에서는 시스템 소리 또는 항상 켜진 마이크 중 하나만 선택하세요.".into();
+            return;
+        }
         if !self.pipeline.inputs.iter().any(|lane| lane.enabled) {
             self.pipeline.status = "시스템 소리나 마이크를 켜세요.".into();
             return;
@@ -968,11 +1330,29 @@ impl App {
         if self.library.commands.is_some() {
             self.library.draft = session_store::Draft::start();
         }
-        let bilingual = self
+        let settings = self
             .language
             .as_ref()
-            .is_some_and(|language| language.bilingual);
-        self.pipeline.start(now, bilingual);
+            .map(|l| l.settings)
+            .unwrap_or_default();
+        // The glossary belongs to the English-to-Korean profile. Reset ASR
+        // hints on entry to other profiles and restore them on return.
+        if let Some(v) = self.applied_vocabulary.as_ref().filter(|v| v.enabled) {
+            let hints = if settings.target == recognition::Language::Ko
+                && settings.recognition != recognition::RecognitionMode::Ko
+            {
+                v.clone()
+            } else {
+                recognition::Vocabulary::default()
+            };
+            let _ = self.pipeline.asr.send(AsrCommand::Vocabulary(hints));
+        }
+        self.pipeline.target = settings.target;
+        self.pipeline.fixed_korean = settings.recognition == recognition::RecognitionMode::Ko;
+        self.pipeline.start(
+            now,
+            settings.recognition == recognition::RecognitionMode::Auto,
+        );
         #[cfg(target_os = "macos")]
         if self.library.commands.is_some() {
             self.library
@@ -984,7 +1364,7 @@ impl App {
     fn cancel_to_home(&mut self, now: Instant) {
         #[cfg(target_os = "macos")]
         {
-            self.library.audio.finish(&self.pipeline);
+            self.finish_recording_before_close(now);
             let id = &self.library.draft.id;
             if self.library.audio.has_draft()
                 && !id.is_empty()
@@ -1050,8 +1430,7 @@ impl App {
             .map(|(action, message)| (*action, message.as_str()))
             .or_else(|| {
                 self.pipeline
-                    .translation_error
-                    .as_deref()
+                    .translation_error()
                     .map(|message| ("retry_translation", message))
             })
             .or_else(|| {
@@ -1097,6 +1476,9 @@ impl App {
             "elapsed_ms": elapsed_ms,
             "models": self.model_view,
             "language": self.language,
+            "caption_target": self.library.selected.as_ref().map_or(self.pipeline.target, |record|record.meta.target),
+            "ptt": self.pipeline.ptt_view(),
+            "translations": self.pipeline.chooser.view(),
             "inputs": { "system": self.pipeline.inputs[0], "microphone": self.pipeline.inputs[1] },
             "speaker_notice": self.pipeline.speaker_notice,
             "library": {

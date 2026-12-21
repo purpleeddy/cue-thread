@@ -1,10 +1,125 @@
 //! Literal number, currency and time comparisons for local translation review.
 
+fn ones(word: &str) -> Option<usize> {
+    [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    ]
+    .iter()
+    .position(|name| word.eq_ignore_ascii_case(name))
+    .map(|i| i + 1)
+}
+
+fn tens_and_ones(tens: &str, digit: &str) -> Option<usize> {
+    let index = [
+        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ]
+    .iter()
+    .position(|name| tens.eq_ignore_ascii_case(name))?;
+    Some((index + 2) * 10 + ones(digit)?)
+}
+
+// A complete hyphenated cardinal can be rendered without inference.
+pub(super) fn standalone_cardinal(source: &str) -> Option<String> {
+    let source = source.trim();
+    let word = source.strip_suffix(['.', '!', '?']).unwrap_or(source);
+    let (tens, digit) = word.split_once('-')?;
+    let value = tens_and_ones(tens, digit)?;
+    Some(format!("{value}{}", &source[word.len()..]))
+}
+
+// Only plain words may surround the amount. In particular, don't convert
+// the tail of a range, signed value, year, fraction or larger price.
+fn price_neighbor(word: &str) -> bool {
+    (word.len() > 1 || matches!(word, "i" | "a"))
+        && word.bytes().all(|b| b.is_ascii_alphabetic())
+        && !super::cardinal(word)
+        && !matches!(
+            word,
+            "trillion"
+                | "point"
+                | "minus"
+                | "negative"
+                | "plus"
+                | "positive"
+                | "from"
+                | "between"
+                | "through"
+                | "to"
+                | "or"
+                | "and"
+                | "half"
+                | "quarter"
+                | "quarters"
+                | "dollar"
+                | "dollars"
+                | "cents"
+        )
+}
+
+// Accept a terminal amount ("forty-seven dollars") or one modifying a
+// single noun ("forty-seven dollar ticket"). Keep the original unit spelling.
+fn spoken_dollars(source: &str) -> Option<String> {
+    let text = source.trim_end();
+    let body = text.strip_suffix(['.', '!', '?']).unwrap_or(text);
+    let (head, last) = body.rsplit_once(' ')?;
+    let (head, attributive) = if last.eq_ignore_ascii_case("dollars") {
+        (head, false)
+    } else {
+        let (head, unit) = head.rsplit_once(' ')?;
+        if !unit.eq_ignore_ascii_case("dollar") || !price_neighbor(&last.to_ascii_lowercase()) {
+            return None;
+        }
+        (head, true)
+    };
+    let lower = head.to_ascii_lowercase();
+    let words: Vec<_> = lower.split(' ').collect();
+    let (prefix, (tens, digit)) = match words.as_slice() {
+        [prefix @ .., pair] if pair.contains('-') => (prefix, pair.split_once('-')?),
+        // "Twenty five dollar tickets" might mean twenty tickets at $5.
+        [prefix @ .., tens, digit] if !attributive => (prefix, (*tens, *digit)),
+        _ => return None,
+    };
+    let mut amount = tens_and_ones(tens, digit)?;
+    let prefix = match prefix {
+        [lead @ .., digit, "hundred"] | [lead @ .., digit, "hundred", "and"] => {
+            amount += 100 * ones(digit)?;
+            lead
+        }
+        _ => prefix,
+    };
+    if !prefix.iter().all(|word| price_neighbor(word)) {
+        return None;
+    }
+    let start = prefix.iter().map(|word| word.len() + 1).sum::<usize>();
+    Some(format!(
+        "{}{amount}{}",
+        &source[..start],
+        &source[head.len()..]
+    ))
+}
+
+// The glossary keys already matched complete terms in the original source.
+// A registered name containing the number must not acquire a numeric obligation.
+pub(super) fn spoken_price_in_term(source: &str, terms: &[(String, String)]) -> bool {
+    if terms.is_empty() {
+        return false;
+    }
+    let Some(price) = super::amount::compound_price(source).or_else(|| spoken_dollars(source))
+    else {
+        return false;
+    };
+    let normalized = price.to_ascii_lowercase();
+    terms
+        .iter()
+        .any(|(term, _)| !normalized.contains(&term.to_ascii_lowercase()))
+}
+
 // Normalize only one unambiguous amount. Preserve the original caption.
 pub(super) fn normalized_price(source: &str) -> Option<String> {
-    if !source.bytes().any(|b| b.is_ascii_digit())
-        || source.contains(['"', '“', '”', '`', '/', '–', '—', '$', '£', '€'])
-    {
+    if !source.bytes().any(|b| b.is_ascii_digit()) {
+        return spoken_dollars(source);
+    }
+    if source.contains(['"', '“', '”', '`', '/', '–', '—', '$', '£', '€']) {
         return None;
     }
     let lower = source.to_ascii_lowercase();
@@ -62,7 +177,10 @@ fn price_scale(scale: &str) -> Option<&str> {
                 | "eur"
                 | "gbp"
                 | "jpy"
+                | "krw"
+                | "won"
         )
+        && (currency != "won" || won_currency(rest) || scaled_won_in_period(rest))
         && (suffix.is_empty() || suffix.starts_with([' ', '.', ',', '!', '?', ';', ':'])))
     .then_some(magnitude)
 }
@@ -100,7 +218,7 @@ fn negative_price(source: &str, lower: &str) -> Option<String> {
         return None;
     }
     let magnitude = price_scale(scale)?;
-    let (amount, unit) = measurement(literal.to_owned(), "", scale);
+    let (amount, unit) = measurement(literal.to_owned(), "", scale, BareScales::Off);
     if unit.is_none() || amount == "0" || amount == literal {
         return None;
     }
@@ -131,12 +249,16 @@ pub(super) enum Unit {
     Millisecond,
     Percent,
     PercentagePoint,
+    BasisPoint,
+    BitsPerSecond,
+    Bps,
     Dollar,
     Pound,
     Euro,
     Won,
     Yen,
     Clock,
+    BareScale,
     Quantity(Quantity),
 }
 
@@ -145,10 +267,69 @@ pub(super) enum Quantity {
     Second,
     Minute,
     Hour,
+    Day,
+    Week,
+    Month,
+    Year,
     Gram,
     Kilogram,
     Meter,
     Kilometer,
+    Person,
+    Event,
+    Token,
+}
+
+impl Quantity {
+    pub(super) fn duration(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Second => "초",
+            Self::Minute => "분",
+            Self::Hour => "시간",
+            Self::Day => "일",
+            Self::Week => "주",
+            Self::Month => "개월",
+            Self::Year => "년",
+            _ => return None,
+        })
+    }
+}
+
+fn amount_boundary(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    rest.is_empty() || rest.starts_with(['.', ',', '?', '!', ':', ';', ')'])
+}
+
+// In "2 won the vote" and "1 million won't fit", won is not a currency.
+// Require an amount boundary or a price qualifier after an unlabelled won.
+fn won_currency(text: &str) -> bool {
+    text.strip_prefix("won").is_some_and(|rest| {
+        amount_boundary(rest)
+            || ["per ", "each", "in ", "for ", "on "]
+                .iter()
+                .any(|s| rest.starts_with(' ') && rest.trim_start().starts_with(s))
+    })
+}
+
+// Require both a scale and a complete reporting or billing period.
+// "2 won last year" and "2 million won a year's subscription" use the verb.
+fn scaled_won_in_period(text: &str) -> bool {
+    let Some((when, period)) = text
+        .strip_prefix("won ")
+        .and_then(|rest| rest.trim_start().split_once(char::is_whitespace))
+    else {
+        return false;
+    };
+    let units: &[&str] = match when {
+        "last" | "this" | "next" => &["week", "month", "quarter", "year"],
+        "a" => &["day", "week", "month", "quarter", "year"],
+        "an" => &["hour"],
+        _ => return false,
+    };
+    let period = period.trim_start();
+    units
+        .iter()
+        .any(|unit| period.strip_prefix(unit).is_some_and(amount_boundary))
 }
 
 fn korean_unit(text: &str, name: &str) -> bool {
@@ -163,6 +344,23 @@ fn korean_unit(text: &str, name: &str) -> bool {
     })
 }
 
+// A duration can take a particle or a time suffix, but must not be
+// inferred from the first syllable of e.g. 주문, 해결 or 달러.
+pub(super) fn korean_duration(text: &str, name: &str) -> bool {
+    let unit = if name == "주" && text.starts_with("주일") {
+        "주일"
+    } else {
+        name
+    };
+    korean_unit(text, unit)
+        || text.strip_prefix(unit).is_some_and(|rest| {
+            rest.starts_with(['도', '째', '쯤', '치'])
+                || ["가량", "밖에", "마다", "짜리", "정도", "전", "후", "뒤"]
+                    .iter()
+                    .any(|suffix| rest.starts_with(suffix))
+        })
+}
+
 // Bind only explicit, adjacent units. A separate check covers shared units in lists.
 fn adjacent_unit(before: &str, after: &str) -> Option<Unit> {
     let tail = after.trim_start();
@@ -172,13 +370,30 @@ fn adjacent_unit(before: &str, after: &str) -> Option<Unit> {
     };
     if starts("%p")
         || tail.starts_with("percentage point")
-        || tail.starts_with("퍼센트 포인트")
-        || tail.starts_with("퍼센트포인트")
-        || tail.starts_with("%포인트")
+        || tail
+            .strip_prefix('%')
+            .or_else(|| tail.strip_prefix("퍼센트"))
+            .is_some_and(|s| s.trim_start().starts_with("포인트"))
     {
         Some(Unit::PercentagePoint)
     } else if tail.starts_with('%') || starts("percent") || tail.starts_with("퍼센트") {
         Some(Unit::Percent)
+    } else if starts("bps") {
+        // Both basis points and bits per second can be abbreviated bps.
+        Some(Unit::Bps)
+    } else if starts("bits per second")
+        || starts("bit per second")
+        || starts("bit/s")
+        || tail.starts_with("비트/초")
+        || (before.trim_end().ends_with("초당") && tail.starts_with("비트"))
+    {
+        Some(Unit::BitsPerSecond)
+    } else if starts("bp")
+        || tail.starts_with("basis point")
+        || tail.starts_with("베이시스")
+        || tail.starts_with("기준점")
+    {
+        Some(Unit::BasisPoint)
     } else if starts("ms")
         || starts("milliseconds")
         || starts("millisecond")
@@ -197,21 +412,45 @@ fn adjacent_unit(before: &str, after: &str) -> Option<Unit> {
         Some(Unit::Pound)
     } else if before.trim_end().ends_with('€')
         || starts("eur")
+        || starts("euro")
         || starts("euros")
         || tail.starts_with("유로")
     {
         Some(Unit::Euro)
-    } else if before.trim_end().ends_with('₩') || starts("krw") || tail.starts_with("원") {
+    } else if before.trim_end().ends_with('₩')
+        || starts("krw")
+        || starts("korean won")
+        || starts("south korean won")
+        || won_currency(tail)
+        || tail.starts_with("원")
+    {
         Some(Unit::Won)
-    } else if starts("yen") || starts("jpy") || (after != tail && korean_unit(tail, "엔")) {
-        // Attached 엔 can contract 에는. The ¥ symbol is also used for yuan.
+    } else if starts("yen")
+        || starts("jpy")
+        || (after != tail && korean_unit(tail, "엔"))
+        // Bare attached 엔 can contract 에는. Require a distinct following
+        // particle and a word boundary to disambiguate it from that contraction.
+        || ["엔에", "엔으로", "엔에서", "엔을", "엔은", "엔이", "엔입니다"]
+            .iter()
+            .any(|suffix| after.strip_prefix(suffix).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric)))
+    {
+        // The ¥ symbol is also used for yuan.
         Some(Unit::Yen)
+    } else if korean_unit(tail, "주일") {
+        Some(Unit::Quantity(Quantity::Week))
+    } else if korean_unit(tail, "달") {
+        // Check 달러 before the shorter word 달.
+        Some(Unit::Quantity(Quantity::Month))
     } else {
         // Only compare explicit units. Short forms such as m can also mean minutes.
         let quantity = [
             ("second", "초", Quantity::Second),
             ("minute", "분", Quantity::Minute),
             ("hour", "시간", Quantity::Hour),
+            ("day", "일", Quantity::Day),
+            ("week", "주", Quantity::Week),
+            ("month", "개월", Quantity::Month),
+            ("year", "년", Quantity::Year),
             ("gram", "그램", Quantity::Gram),
             ("kilogram", "킬로그램", Quantity::Kilogram),
             ("meter", "미터", Quantity::Meter),
@@ -227,16 +466,116 @@ fn adjacent_unit(before: &str, after: &str) -> Option<Unit> {
     }
 }
 
+// A scale needs a classifier. Without one, 만 can be the Korean particle
+// for "only". Keep plain values untyped so abbreviated counts still work.
+fn scaled_unit(before: &str, rest: &str) -> Option<Unit> {
+    let tail = rest.trim_start();
+    if let Some(unit) = adjacent_unit(before, rest) {
+        return (!matches!(
+            unit,
+            Unit::Percent | Unit::PercentagePoint | Unit::BasisPoint
+        ))
+        .then_some(unit);
+    }
+    // Permit a short modifier only before an explicit count noun, e.g.
+    // "two million monthly active users". Never skip an arbitrary word.
+    let mut words = tail.split_whitespace();
+    let mut word = words.next()?;
+    for _ in 0..2 {
+        if !matches!(
+            word,
+            "active"
+                | "daily"
+                | "monthly"
+                | "weekly"
+                | "registered"
+                | "paying"
+                | "new"
+                | "unique"
+                | "활성"
+                | "일간"
+                | "월간"
+                | "주간"
+                | "신규"
+                | "유료"
+        ) {
+            break;
+        }
+        word = words.next()?;
+    }
+    if ["사용자", "이용자", "구독자"]
+        .iter()
+        .any(|noun| korean_unit(word, noun))
+    {
+        return Some(Unit::Quantity(Quantity::Person));
+    }
+    let word = word.split(|c: char| !c.is_ascii_alphabetic()).next()?;
+    let quantity = match word {
+        "pound" | "pounds" | "lb" | "lbs" => return Some(Unit::Pound),
+        "won" if scaled_won_in_period(tail) => return Some(Unit::Won),
+        "users" | "customers" | "people" | "employees" | "subscribers" => Quantity::Person,
+        "views" | "downloads" | "requests" | "orders" | "transactions" => Quantity::Event,
+        "tokens" => Quantity::Token,
+        _ if korean_unit(tail, "명") || korean_unit(tail, "사람") => Quantity::Person,
+        _ if korean_unit(tail, "회") || korean_unit(tail, "건") => Quantity::Event,
+        _ if korean_unit(tail, "토큰") => Quantity::Token,
+        _ => return None,
+    };
+    Some(Unit::Quantity(quantity))
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BareScales<'a> {
+    Off,
+    English,
+    Korean(&'a [(String, Option<Unit>)]),
+}
+
+impl BareScales<'_> {
+    fn accepts(self, scale: &str, rest: &str, value: &str) -> bool {
+        match self {
+            Self::Off => false,
+            Self::English => !scale.is_empty() && scale.is_ascii() && amount_boundary(rest),
+            Self::Korean(original) => {
+                // 만 can mean "only". Require the exact expanded source value,
+                // even if another amount in the same caption uses a scale.
+                let complete = amount_boundary(rest)
+                    || ["입니다", "이에요", "이었습니다", "이다"]
+                        .iter()
+                        .any(|ending| rest.strip_prefix(ending).is_some_and(amount_boundary));
+                complete
+                    && original
+                        .iter()
+                        .any(|(n, u)| n == value && *u == Some(Unit::BareScale))
+            }
+        }
+    }
+}
+
 // Compare powers of ten exactly. Floating point rounding can turn a changed
 // amount into an apparent match. Never scale a bare Korean particle such as 만.
-fn measurement(mut literal: String, before: &str, after: &str) -> (String, Option<Unit>) {
+fn measurement(
+    mut literal: String,
+    before: &str,
+    after: &str,
+    bare: BareScales<'_>,
+) -> (String, Option<Unit>) {
     let tail = after.trim_start();
     if !literal.starts_with(['+', '-'])
         && let Some(prefix) = before.trim_end().strip_suffix(['$', '£', '€', '₩'])
-        && let Some(sign @ ('-' | '−' | '+')) = prefix.chars().next_back()
-        && !prefix[..prefix.len() - sign.len_utf8()].ends_with(|c: char| c.is_ascii_digit())
     {
-        literal.insert(0, if sign == '+' { '+' } else { '-' });
+        if let Some(sign @ ('-' | '−' | '+')) = prefix.chars().next_back()
+            && !prefix[..prefix.len() - sign.len_utf8()].ends_with(|c: char| c.is_ascii_digit())
+        {
+            literal.insert(0, if sign == '+' { '+' } else { '-' });
+        } else if prefix.ends_with(char::is_whitespace)
+            && prefix
+                .split_whitespace()
+                .next_back()
+                .is_some_and(|word| word.eq_ignore_ascii_case("positive"))
+        {
+            literal.insert(0, '+');
+        }
     }
     for (scale, exponent) in [
         ("thousand", 3usize),
@@ -256,19 +595,8 @@ fn measurement(mut literal: String, before: &str, after: &str) -> (String, Optio
         if rest.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
             continue;
         }
-        // Scaled pounds map to 파운드 for both money and weight. Leave bare
-        // counts alone so that "5 pounds" can still be rendered as "5 lb".
-        let unit = adjacent_unit(before, rest).or_else(|| {
-            let word = rest
-                .trim_start()
-                .split(|c: char| !c.is_ascii_alphabetic())
-                .next()?;
-            matches!(word, "pound" | "pounds" | "lb" | "lbs").then_some(Unit::Pound)
-        });
-        if !matches!(
-            unit,
-            Some(Unit::Dollar | Unit::Pound | Unit::Euro | Unit::Won | Unit::Yen)
-        ) {
+        let unit = scaled_unit(before, rest);
+        if unit.is_none() && matches!(bare, BareScales::Off) {
             continue;
         }
         let fraction = literal.split_once('.').map_or(0, |(_, part)| part.len());
@@ -280,14 +608,52 @@ fn measurement(mut literal: String, before: &str, after: &str) -> (String, Optio
             && let Some(amount) = digits.checked_mul(10_u128.pow(zeros as u32))
         {
             let sign = &literal[..usize::from(literal.starts_with(['+', '-']))];
-            return (format!("{sign}{amount}"), unit);
+            let value = format!("{sign}{amount}");
+            if unit.is_some() {
+                return (value, unit);
+            }
+            if bare.accepts(scale, rest, &value) {
+                return (value, Some(Unit::BareScale));
+            }
         }
     }
-    (literal, adjacent_unit(before, after))
+    // A full digit rendering also needs an explicit boundary. An unknown
+    // suffix (including ambiguous attached 엔) is not evidence of a bare value.
+    let unit = adjacent_unit(before, after)
+        .or_else(|| bare.accepts("", after, &literal).then_some(Unit::BareScale));
+    (literal, unit)
 }
 
-// Canonicalize explicit clock times only. A bare number, ratio or version
-// cannot supply the missing meridiem of a twelve-hour time.
+// Both ".5" and "09:30" also occur in codes and version strings. Only
+// infer an omitted zero or a meridiem at a value boundary.
+pub(super) fn standalone_value(before: &str, rest: &str, extra_labels: &[&str]) -> bool {
+    if before.ends_with(|c: char| !c.is_whitespace() && !"([{\"'“‘=<>".contains(c))
+        || rest.starts_with([':', '/', '_'])
+        || rest
+            .strip_prefix('.')
+            .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    let split = |c: char| !c.is_alphanumeric();
+    let label = |word: &str| {
+        ["id", "code", "pin", "version", "코드", "버전", "식별자"]
+            .iter()
+            .chain(extra_labels)
+            .any(|name| {
+                word.eq_ignore_ascii_case(name) || (!name.is_ascii() && word.starts_with(name))
+            })
+    };
+    !before
+        .rsplit(split)
+        .filter(|s| !s.is_empty())
+        .take(2)
+        .any(label)
+        && !rest.trim_start().split(split).next().is_some_and(label)
+}
+
+// A zero-padded HH:MM can specify a morning time without an AM marker.
+// An explicit meridiem takes precedence, including in "09:30 PM".
 fn clock(before: &str, digits: &str, after: &str) -> Option<(String, usize)> {
     if digits.len() > 2 || !digits.bytes().all(|c| c.is_ascii_digit()) {
         return None;
@@ -334,10 +700,10 @@ fn clock(before: &str, digits: &str, after: &str) -> Option<(String, usize)> {
     ]
     .into_iter()
     .find_map(|(suffix, pm)| {
-        rest.trim_start()
-            .strip_prefix(suffix)
-            .filter(|s| !s.starts_with(|c: char| c.is_ascii_alphabetic()))
-            .map(|_| pm)
+        let (marker, following) = rest.trim_start().split_at_checked(suffix.len())?;
+        (marker.eq_ignore_ascii_case(suffix)
+            && !following.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .then_some(pm)
     });
     let prefix = before.trim_end();
     let pm = match marker {
@@ -356,7 +722,13 @@ fn clock(before: &str, digits: &str, after: &str) -> Option<(String, usize)> {
             return None;
         }
         hour % 12 + 12 * u8::from(pm)
-    } else if rest != after && (hour == 0 || (13..=23).contains(&hour)) {
+    } else if (rest != after && (hour == 0 || (13..=23).contains(&hour)))
+        || (digits.len() == 2
+            && digits.starts_with('0')
+            && after.starts_with(':')
+            && !rest.starts_with(|c: char| c.is_ascii_alphabetic())
+            && standalone_value(before, rest, &["ratio", "비율"]))
+    {
         hour
     } else {
         return None;
@@ -364,9 +736,8 @@ fn clock(before: &str, digits: &str, after: &str) -> Option<(String, usize)> {
     Some((format!("{hour:02}:{minute:02}"), after.len() - rest.len()))
 }
 
-// Resolve a shared scale only inside a complete currency range. In particular,
-// "between 2 and 5 million users" must not change the meaning of a bare 2.
-fn shared_price_scale(before: &str, after: &str) -> Option<String> {
+// Limit shared scales to explicitly bounded ranges with a classifier.
+fn shared_scale(before: &str, after: &str) -> Option<String> {
     if before
         .strip_suffix("between ")
         .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with(char::is_whitespace))
@@ -374,14 +745,18 @@ fn shared_price_scale(before: &str, after: &str) -> Option<String> {
         let end = after.strip_prefix(" and ")?;
         let (upper, scale) = end.split_once(' ')?;
         if !upper.is_empty() && upper.bytes().all(|b| b.is_ascii_digit()) {
-            price_scale(scale)?;
+            let (magnitude, unit) = scale.split_once(' ')?;
+            if !matches!(magnitude, "thousand" | "million" | "billion" | "trillion") {
+                return None;
+            }
+            scaled_unit("", unit)?;
             return Some(scale.to_owned());
         }
     }
     let (scale, rest) = ["천만", "만", "억"]
         .into_iter()
         .find_map(|scale| after.strip_prefix(scale).map(|rest| (scale, rest)))?;
-    Some(format!("{scale}{}", range_currency(rest)?))
+    Some(format!("{scale}{}", range_unit(rest)?))
 }
 
 fn grouped_integer(text: &str) -> Option<u128> {
@@ -397,9 +772,9 @@ fn grouped_integer(text: &str) -> Option<u128> {
     text.replace(',', "").parse().ok()
 }
 
-// Require an explicitly scaled upper bound with an adjacent currency.
+// Require an explicitly scaled upper bound with an adjacent unit.
 // A bare 만 elsewhere can mean "only".
-fn range_currency(rest: &str) -> Option<&str> {
+fn range_unit(rest: &str) -> Option<&str> {
     let rest = rest.trim_start();
     let end = rest
         .strip_prefix('~')
@@ -420,30 +795,19 @@ fn range_currency(rest: &str) -> Option<&str> {
             .strip_prefix("천만")
             .or_else(|| currency.strip_prefix('만'))?;
     }
-    currency_unit(currency).then_some(currency)
-}
-
-fn currency_unit(text: &str) -> bool {
-    matches!(
-        adjacent_unit("", text),
-        Some(Unit::Dollar | Unit::Euro | Unit::Pound | Unit::Won | Unit::Yen)
-    )
+    scaled_unit("", currency).map(|_| currency)
 }
 
 // Combine adjacent Korean place values only when the lower group is smaller
-// than one 억 and the expression ends in a currency.
-fn compound_price(value: &str, after: &str) -> Option<((String, Option<Unit>), usize)> {
+// than one 억 and the expression ends in an explicit unit.
+fn compound_value(value: &str, after: &str) -> Option<((String, Option<Unit>), usize)> {
     let rest = after.strip_prefix('억')?.trim_start();
     let (lower, currency) = rest.split_once('만')?;
     let lower = grouped_integer(lower)?;
     if lower >= 10_000 {
         return None;
     }
-    let unit = if currency_unit(currency) {
-        currency
-    } else {
-        range_currency(currency)?
-    };
+    let unit = scaled_unit("", currency).or_else(|| scaled_unit("", range_unit(currency)?))?;
     let whole = value.trim_start_matches(['-', '+']).parse::<u128>().ok()?;
     let amount = whole
         .checked_mul(10000)?
@@ -451,12 +815,109 @@ fn compound_price(value: &str, after: &str) -> Option<((String, Option<Unit>), u
         .checked_mul(10000)?;
     let sign = &value[..usize::from(value.starts_with(['-', '+']))];
     Some((
-        (format!("{sign}{amount}"), adjacent_unit("", unit)),
+        (format!("{sign}{amount}"), Some(unit)),
         after.len() - currency.len(),
     ))
 }
 
+// Treat a spoken sign as part of the number only in a value position.
+// "20 minus 5", "profit minus 5" and "tested negative 5 days ago" are not -5.
+fn spoken_negative(before: &str, amount: &str) -> bool {
+    // The symbol can sit between a spoken sign and its amount. Keep it
+    // in the original slice for unit detection and arithmetic expressions.
+    let before = before
+        .trim_end()
+        .strip_suffix(['$', '£', '€', '₩'])
+        .unwrap_or(before);
+    let prefix = before.trim_end();
+    if prefix.ends_with("영하")
+        || prefix
+            .strip_suffix("음수")
+            .is_some_and(|left| left.is_empty() || !left.ends_with(char::is_alphanumeric))
+    {
+        return true;
+    }
+    if let Some(left) = prefix.strip_suffix("마이너스") {
+        let left = left.trim_end();
+        // 20달러 마이너스 5달러 is subtraction. 에서 introduces a change.
+        return left.ends_with("에서")
+            || !left
+                .rsplit_once(|c: char| c.is_ascii_digit())
+                .is_some_and(|(_, tail)| {
+                    let unit = tail.trim_start();
+                    unit.is_empty()
+                        || (!unit.contains(char::is_whitespace)
+                            && adjacent_unit("", unit).is_some())
+                });
+    }
+    if prefix.len() == before.len() {
+        return false;
+    }
+    let mut words = prefix.split_whitespace().rev();
+    let Some(sign) = words.next() else {
+        return false;
+    };
+    if !sign.eq_ignore_ascii_case("minus") && !sign.eq_ignore_ascii_case("negative") {
+        return false;
+    }
+    if sign.eq_ignore_ascii_case("negative")
+        && amount.split_whitespace().nth(2).is_some_and(|word| {
+            word.trim_end_matches(['.', ',', '?', '!'])
+                .eq_ignore_ascii_case("ago")
+        })
+    {
+        return false;
+    }
+    words.next().is_none_or(|prior| {
+        [
+            "at", "from", "to", "of", "is", "was", "were", "are", "reached", "hit", "below",
+            "above", "under", "over", "than", "around", "near",
+        ]
+        .iter()
+        .any(|word| prior.eq_ignore_ascii_case(word))
+    })
+}
+
+// A compact list such as "1,2,3" must never become one number. At each
+// separator check the previous group and the next three ASCII digits.
+fn thousands_separator(head: &str, tail: &str) -> bool {
+    let integer = head.trim_start_matches(['+', '-', '−']);
+    let group = integer.rsplit(',').next().unwrap_or_default();
+    (1..=3).contains(&group.len())
+        && group.bytes().all(|b| b.is_ascii_digit())
+        && tail
+            .as_bytes()
+            .get(..3)
+            .is_some_and(|bytes| bytes.iter().all(u8::is_ascii_digit))
+        && !tail.as_bytes().get(3).is_some_and(u8::is_ascii_digit)
+}
+
+// The sign may be immediately before the point ($-.50), or outside the
+// currency symbol (-$.50). Leave the latter for measurement's unit parser.
+fn leading_fraction(before: &str, amount: &str) -> Option<(usize, &'static str)> {
+    let signs = ['-', '−', '+'];
+    let prefix = before.strip_suffix(signs).unwrap_or(before);
+    let left = prefix
+        .strip_suffix(['$', '£', '€', '₩'])
+        .map_or(prefix, |s| s.strip_suffix(signs).unwrap_or(s));
+    let rest = amount[1..].trim_start_matches(|c: char| c.is_ascii_digit());
+    if !standalone_value(left, rest, &[]) {
+        return None;
+    }
+    let start = match &before[prefix.len()..] {
+        "+" => "+0.",
+        "-" | "−" => "-0.",
+        _ if spoken_negative(prefix, amount) => "-0.",
+        _ => "0.",
+    };
+    Some((prefix.len(), start))
+}
+
 pub(super) fn measurements(text: &str) -> Vec<(String, Option<Unit>)> {
+    review_measurements(text, BareScales::Off)
+}
+
+pub(super) fn review_measurements(text: &str, bare: BareScales<'_>) -> Vec<(String, Option<Unit>)> {
     // Attach signs and decimal points to the literal. Ignore thousands separators.
     let mut numbers = Vec::new();
     let mut literal = String::new();
@@ -468,6 +929,9 @@ pub(super) fn measurements(text: &str) -> Vec<(String, Option<Unit>)> {
         }
         if literal.is_empty() {
             start = index;
+            if ch.is_ascii_digit() && spoken_negative(&text[..index], &text[index..]) {
+                literal.push('-');
+            }
         }
         let after = text[index + ch.len_utf8()..].chars().next();
         match ch {
@@ -475,28 +939,35 @@ pub(super) fn measurements(text: &str) -> Vec<(String, Option<Unit>)> {
             '-' | '−' | '+' if literal.is_empty() && after.is_some_and(|c| c.is_ascii_digit()) => {
                 literal.push(if ch == '−' { '-' } else { ch });
             }
+            '.' if literal.is_empty() && after.is_some_and(|c| c.is_ascii_digit()) => {
+                if let Some((offset, prefix)) = leading_fraction(&text[..index], &text[index..]) {
+                    start = offset;
+                    literal.push_str(prefix);
+                }
+            }
             '.' if literal.chars().last().is_some_and(|c| c.is_ascii_digit())
                 && after.is_some_and(|c| c.is_ascii_digit()) =>
             {
                 literal.push(ch)
             }
-            ',' if literal.chars().last().is_some_and(|c| c.is_ascii_digit())
-                && after.is_some_and(|c| c.is_ascii_digit()) => {}
+            ',' if !literal.is_empty()
+                && thousands_separator(&text[start..index], &text[index + 1..]) => {}
             _ if !literal.is_empty() => {
                 let value = std::mem::take(&mut literal);
                 let (before, after) = (&text[..start], &text[index..]);
                 if let Some((time, consumed)) = clock(before, &value, after) {
                     numbers.push((time, Some(Unit::Clock)));
                     skip_until = index + consumed;
-                } else if let Some((amount, consumed)) = compound_price(&value, after) {
+                } else if let Some((amount, consumed)) = compound_value(&value, after) {
                     numbers.push(amount);
                     skip_until = index + consumed;
                 } else {
-                    let scale = shared_price_scale(before, after);
+                    let scale = shared_scale(before, after);
                     numbers.push(measurement(
                         value,
                         before,
                         scale.as_deref().unwrap_or(after),
+                        bare,
                     ));
                 }
             }
@@ -504,7 +975,284 @@ pub(super) fn measurements(text: &str) -> Vec<(String, Option<Unit>)> {
         }
     }
     if !literal.is_empty() {
-        numbers.push(measurement(literal, &text[..start], ""));
+        numbers.push(measurement(literal, &text[..start], "", bare));
     }
     numbers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Unit, important_numbers, measurements};
+    use crate::translation::validation::{Review, translation_review};
+
+    #[test]
+    fn attached_yen_requires_a_distinct_particle_or_copula() {
+        for (source, target) in [
+            (
+                "The new total reached two million three hundred fifty thousand yen.",
+                "새 총액은 2,350,000엔에 달했습니다.",
+            ),
+            (
+                "The new total reached 2,350,000 yen.",
+                "새 총액은 2,350,000엔에 달했습니다.",
+            ),
+            (
+                "The balance fell to 2,350,000 yen.",
+                "잔액은 2,350,000엔으로 떨어졌습니다.",
+            ),
+            (
+                "The fund grew to 2,350,000 yen.",
+                "기금은 2,350,000엔으로 증가했습니다.",
+            ),
+            ("2.35 million yen", "235만엔입니다."),
+        ] {
+            assert_eq!(translation_review(source, target), None, "{source}");
+        }
+        for target in [
+            "58엔 부족합니다.",
+            "58엔진",
+            "58엔에프티",
+            "58원에 달했습니다.",
+        ] {
+            assert_eq!(
+                translation_review("58 yen", target),
+                Some(Review::UnitMismatch),
+                "{target}"
+            );
+        }
+        assert_eq!(
+            translation_review("58 yen", "59엔으로 증가했습니다."),
+            Some(Review::NumberMismatch)
+        );
+    }
+
+    #[test]
+    fn spoken_signed_balances_preserve_both_endpoints() {
+        let source = "The account went from negative $25 to positive $40.";
+        let target = "계정은 -25달러에서 +40달러로 전환되었습니다.";
+        assert_eq!(important_numbers(source), ["-25", "+40"]);
+        assert_eq!(translation_review(source, "-25달러에서 40달러로"), None);
+        assert_eq!(
+            translation_review("The balance is +$40.", "잔액은 40달러입니다."),
+            Some(Review::NumberMismatch)
+        );
+        assert_eq!(
+            important_numbers("The test was positive 3 days ago."),
+            ["3"]
+        );
+        assert_eq!(translation_review(source, target), None);
+        for wrong in [
+            "+25달러에서 +40달러로",
+            "-25달러에서 -40달러로",
+            "-25달러에서 +41달러로",
+            "+40달러에서 -25달러로",
+        ] {
+            assert_eq!(
+                translation_review(source, wrong),
+                Some(Review::NumberMismatch),
+                "{wrong}"
+            );
+        }
+        assert_eq!(
+            translation_review(source, "-25달러에서 +40유로로"),
+            Some(Review::UnitMismatch)
+        );
+    }
+
+    #[test]
+    fn scaled_won_before_a_reporting_period_keeps_its_currency() {
+        let source = "We cut costs by 3 million won last year.";
+        let target = "우리는 지난해 비용을 300만 원 절감했습니다.";
+        assert_eq!(important_numbers(source), ["3000000"]);
+        assert_eq!(translation_review(source, target), None);
+        assert_eq!(
+            translation_review(source, "지난해 30만 원 절감했습니다."),
+            Some(Review::NumberMismatch)
+        );
+        assert_eq!(
+            translation_review(source, "지난해 300만 달러 절감했습니다."),
+            Some(Review::UnitMismatch)
+        );
+        assert_eq!(
+            translation_review("1.2 billion won this quarter", "이번 분기 12억 원"),
+            None
+        );
+        for verb in [
+            "2 won last year.",
+            "2 million won last year's vote.",
+            "2 million won't fit.",
+        ] {
+            assert!(
+                matches!(measurements(verb).as_slice(), [(_, None)]),
+                "{verb}"
+            );
+        }
+    }
+
+    #[test]
+    fn scaled_won_rates_require_a_complete_billing_period() {
+        for period in [
+            "an hour",
+            "a day",
+            "a week",
+            "a month",
+            "a quarter",
+            "a year",
+        ] {
+            let source = format!("The fee is 3 million won {period}.");
+            assert_eq!(important_numbers(&source), ["3000000"], "{period}");
+            assert_eq!(translation_review(&source, "요금은 300만 원입니다."), None);
+            assert_eq!(
+                translation_review(&source, "요금은 3원입니다."),
+                Some(Review::NumberMismatch)
+            );
+            assert_eq!(
+                translation_review(&source, "요금은 300만 달러입니다."),
+                Some(Review::UnitMismatch)
+            );
+        }
+        for verb in [
+            "2 million won a prize.",
+            "2 million won a month of free service.",
+            "2 million won a year's subscription.",
+            "2 million won a quarter-final.",
+            "2 won a week.",
+        ] {
+            assert!(
+                matches!(measurements(verb).as_slice(), [(n, None)] if n == "2"),
+                "{verb}"
+            );
+        }
+    }
+
+    #[test]
+    fn leading_decimal_points_keep_their_sign_scale_and_precision() {
+        for (text, number) in [
+            ("-.5%", "-0.5"),
+            ("−.05%", "-0.05"),
+            ("(+.50)", "+0.50"),
+            ("0.00", "0.00"),
+            ("-.0", "-0.0"),
+            ("The margin is .05.", "0.05"),
+            ("마이너스 .25퍼센트", "-0.25"),
+            ("영하 .5도", "-0.5"),
+            ("minus $.50", "-0.50"),
+            ("-$.50", "-0.50"),
+            ("$-.50", "-0.50"),
+            ("-.5 million dollars", "-500000"),
+            ("수익률은 −.05%입니다.", "-0.05"),
+            ("비율은 -.5%입니다.", "-0.5"),
+            ("The ratio was .45.", "0.45"),
+        ] {
+            assert_eq!(important_numbers(text), [number], "{text}");
+        }
+        for (source, right, wrong) in [
+            (
+                "The return was -.5%.",
+                "수익률은 -0.5%였습니다.",
+                "수익률은 5%였습니다.",
+            ),
+            (
+                "The change is -0.5%.",
+                "변동은 −.5%입니다.",
+                "변동은 .5%입니다.",
+            ),
+            (
+                "The loss was -.5 million USD.",
+                "-50만 달러입니다.",
+                "50만 달러입니다.",
+            ),
+            (
+                "Growth was .05%.",
+                "성장률은 0.05%였습니다.",
+                "성장률은 0.5%였습니다.",
+            ),
+        ] {
+            assert_eq!(translation_review(source, right), None, "{source}");
+            assert_eq!(
+                translation_review(source, wrong),
+                Some(Review::NumberMismatch),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn leading_zero_clocks_preserve_morning_and_explicit_meridiem() {
+        assert_eq!(important_numbers("09:30 PM"), ["21:30"]);
+        assert_eq!(important_numbers("09:30 A.M."), ["09:30"]);
+        assert_eq!(important_numbers("오후 09:30"), ["21:30"]);
+        for (source, right, wrong) in [
+            (
+                "Let's meet at 9:30 AM.",
+                "09:30에 만나요.",
+                "21:30에 만나요.",
+            ),
+            (
+                "Meet at 09:30.",
+                "오전 9시 반에 만나요.",
+                "오후 9시 반에 만나요.",
+            ),
+            ("09:30", "오전 9시 30분", "오전 9시 3분"),
+            ("09:30 pm", "21:30", "09:30"),
+            ("At 00:05.", "오전 12시 5분.", "오후 12시 5분."),
+            ("1:05 a.m.", "01:05", "01:50"),
+            (
+                "On May 3 at 08:15.",
+                "5월 3일 오전 8시 15분.",
+                "5월 3일 오후 8시 15분.",
+            ),
+        ] {
+            assert_eq!(translation_review(source, right), None, "{source}");
+            assert_eq!(
+                translation_review(source, wrong),
+                Some(Review::NumberMismatch),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn punctuation_versions_dates_ratios_and_codes_stay_literal() {
+        for (input, expected) in [
+            ("v1.2.3", &["1.2.3"][..]),
+            ("2025.04.05", &["2025.04.05"]),
+            ("2025-04-05", &["2025", "04", "05"]),
+            ("Part A.5", &["5"]),
+            ("Version .5", &["5"]),
+            ("인증 코드는 .05", &["05"]),
+            ("Build v-.7", &["7"]),
+            ("Wait...5", &["5"]),
+            ("5. 8", &["5", "8"]),
+            ("Release .5.2", &["5.2"]),
+        ] {
+            assert_eq!(important_numbers(input), expected, "{input}");
+        }
+        for input in [
+            "9:30",
+            "09시",
+            "09:65",
+            "09:300",
+            "09:30:45",
+            "09:30.5",
+            "Ratio 09:30",
+            "09:30 비율",
+            "The ratio is 09:30.",
+            "09:30 ratio",
+            "비율은 09:30입니다.",
+            "ID 09:30",
+            "코드 09:30",
+            "A09:30",
+            "09:30B",
+            "v09:30",
+            "2025/09:30",
+        ] {
+            assert!(
+                !measurements(input)
+                    .iter()
+                    .any(|(_, unit)| *unit == Some(Unit::Clock)),
+                "{input}"
+            );
+        }
+    }
 }

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.vite/
+public/meeting.mp4
+public/playback.png
+public/models.png
+public/mark.svg
+public/licenses.txt
+concepts/
+public/speaker-*.svg
+src/fonts.generated.css
+previews/

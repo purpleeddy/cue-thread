@@ -1,8 +1,11 @@
 use super::{
     CONTEXT_ECHO_REVIEW, SCRIPT_REVIEW, TranslationPass,
     context::{ContextTurn, Experiment, translation_context},
-    korean, translation_punctuation,
-    validation::{Review, echoes_previous_translation, missing_duration, translation_review},
+    korean, measurements, translation_punctuation,
+    validation::{
+        Review, echoes_previous_translation, leaked_prompt_heading, missing_duration,
+        review_with_glossary,
+    },
 };
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -13,6 +16,12 @@ pub struct TranslationDiagnostics {
     pub initial_context: Vec<ContextTurn>,
     #[serde(skip)]
     pub withheld_context: Vec<ContextTurn>,
+    #[serde(skip)]
+    pub(crate) english_target: bool,
+    #[serde(skip)]
+    pub(crate) glossary_price: bool,
+    #[serde(skip)]
+    pub(crate) glossary_time: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_reason: Option<Review>,
     pub echo_detected: bool,
@@ -24,14 +33,22 @@ pub struct TranslationDiagnostics {
 }
 
 impl TranslationDiagnostics {
+    fn mismatch(&self, source: &str, translated: &str) -> Option<Review> {
+        review_with_glossary(source, translated, self.glossary_price, self.glossary_time)
+    }
+
     pub fn review(&self, source: &str, translated: &str) -> Option<&'static str> {
-        translation_review(source, translated)
+        if self.english_target {
+            return super::english::review(source, translated).map(Review::message);
+        }
+        self.mismatch(source, translated)
             .or_else(|| self.unresolved_duration.then_some(Review::MissingDuration))
             .map(Review::message)
     }
 
     pub(crate) fn context_omits_duration(&self, source: &str, translated: &str) -> bool {
-        (!self.initial_context.is_empty() || !self.withheld_context.is_empty())
+        !self.english_target
+            && (!self.initial_context.is_empty() || !self.withheld_context.is_empty())
             && missing_duration(source, translated).is_some()
     }
 }
@@ -70,15 +87,36 @@ fn unexpected_kana(source: &str, text: &str, terms: &[(String, String)]) -> bool
         .any(|run| !run.is_empty() && !source.split(runs).any(|original| original == run))
 }
 
-fn literal_kana_term(source: &str, text: &str, terms: &[(String, String)]) -> bool {
-    // A multiword product name may have a kana-only registered spelling.
-    // It cannot excuse dropping the rest of a sentence.
+fn literal_term(source: &str, text: &str, terms: &[(String, String)], context: &[String]) -> bool {
+    // A complete registered spelling can use any script. It cannot excuse
+    // dropping the rest of a sentence or ignoring an explicit glossary.
     let punctuation = ['.', '?', '!', '。', '？', '！'];
-    terms.iter().any(|(key, value)| {
-        value.chars().any(kana)
-            && key.eq_ignore_ascii_case(source.trim_end_matches(punctuation))
-            && value == text.trim_end_matches(punctuation)
-    })
+    let source = source.trim().trim_end_matches(punctuation);
+    let text = text.trim().trim_end_matches(punctuation);
+    if terms.is_empty() {
+        return crate::models::literal_product(source, text, context);
+    }
+    terms
+        .iter()
+        .any(|(key, value)| key.eq_ignore_ascii_case(source) && value == text)
+}
+
+// A subtitle containing only "The API." can correctly translate to "API.".
+// Require the model to return the exact initials, without the article. Full
+// English sentences and unchanged two-word passthroughs still need Hangul.
+fn literal_initialism(source: &str, translated: &str) -> bool {
+    fn without_period(s: &str) -> &str {
+        let s = s.trim();
+        s.strip_suffix('.').unwrap_or(s)
+    }
+    let mut words = without_period(source).split_whitespace();
+    let (Some(article), Some(initials), None) = (words.next(), words.next(), words.next()) else {
+        return false;
+    };
+    article.eq_ignore_ascii_case("the")
+        && (2..=8).contains(&initials.len())
+        && initials.bytes().all(|letter| letter.is_ascii_uppercase())
+        && without_period(translated) == initials
 }
 
 // Only a complete spelling can be rendered without guessing a separator or
@@ -162,9 +200,15 @@ pub(super) fn translate_excluding(
     }
     // An unchanged preview may become the final caption without another pass.
     if terms.is_empty()
-        && let Some(code) = spoken_identifier(source)
+        && let Some(code) =
+            spoken_identifier(source).or_else(|| measurements::standalone_cardinal(source))
     {
         return (Ok(code), TranslationDiagnostics::default());
+    }
+    if terms.is_empty()
+        && let Some(amount) = super::amount::english(source)
+    {
+        return (Ok(amount.ko), TranslationDiagnostics::default());
     }
     let context = translation_context(source, recent, verify_final, experiment);
     // Keep echo detection independent of the context sent to the model.
@@ -178,6 +222,8 @@ pub(super) fn translate_excluding(
     let mut diagnostics = TranslationDiagnostics {
         initial_context: context,
         withheld_context,
+        glossary_price: measurements::spoken_price_in_term(source, terms),
+        glossary_time: super::time::in_term(source, terms),
         ..Default::default()
     };
     let result = (|| {
@@ -192,11 +238,9 @@ pub(super) fn translate_excluding(
             .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic()))
             .count()
             >= 2;
-        let original = if expects_korean && !script && !literal_kana_term(source, &original, terms)
-        {
-            korean(Ok(original))?
-        } else {
-            original
+        let literal = |text: &str| {
+            literal_term(source, text, terms, &english_context)
+                || (terms.is_empty() && literal_initialism(source, text))
         };
         let context = if suppress {
             &diagnostics.withheld_context
@@ -205,8 +249,14 @@ pub(super) fn translate_excluding(
         };
         let echoed = echoes_previous_translation(source, &original, context);
         diagnostics.echo_detected = echoed;
+        // A copied English heading can be the entire response.
+        let original = if expects_korean && !script && !echoed && !literal(&original) {
+            korean(Ok(original))?
+        } else {
+            original
+        };
         let review = if verify_final {
-            translation_review(source, &original)
+            diagnostics.mismatch(source, &original)
         } else {
             None
         };
@@ -216,13 +266,16 @@ pub(super) fn translate_excluding(
         }
         // A changing draft must not double every preview's inference cost. Its final
         // source gets one normal attempt and at most one corrective request.
-        if !script && echoed && (!verify_final || suppress) {
+        if !script
+            && echoed
+            && (!verify_final || (suppress && !leaked_prompt_heading(source, &original)))
+        {
             diagnostics.unresolved_echo = true;
             return Err(CONTEXT_ECHO_REVIEW.into());
         }
         // The first pass already ran without context. Repeating the same
         // request cannot restore a missing duration.
-        if !script && suppress && omitted && review.is_none() {
+        if !script && !echoed && suppress && omitted && review.is_none() {
             diagnostics.unresolved_duration = true;
             return Ok(translation_punctuation(source, original, verify_final));
         }
@@ -245,7 +298,8 @@ pub(super) fn translate_excluding(
             },
             if script {
                 TranslationPass::Script
-            } else if review.is_some() {
+            } else if review.is_some() || (echoed && english_context.is_empty()) {
+                // Without history to remove, change the prompt on a heading leak.
                 TranslationPass::Review
             } else {
                 TranslationPass::Standard
@@ -256,8 +310,8 @@ pub(super) fn translate_excluding(
             && !unexpected_kana(source, &candidate, terms)
             && ((!expects_korean && !script)
                 || candidate.chars().any(|c| ('가'..='힣').contains(&c))
-                || literal_kana_term(source, &candidate, terms))
-            && translation_review(source, &candidate).is_none()
+                || literal(&candidate))
+            && diagnostics.mismatch(source, &candidate).is_none()
             && missing_duration(source, &candidate).is_none()
             && !echoes_previous_translation(source, &candidate, context)
         {
@@ -275,4 +329,54 @@ pub(super) fn translate_excluding(
         }
     })();
     (result, diagnostics)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_whole_matched_name_can_skip_the_hangul_check() {
+        let terms = [("Blue Vale".into(), "BlueVale".into())];
+        for final_input in [false, true] {
+            let translate = |source, text: &str, glossary: &[(String, String)]| {
+                translate_excluding(
+                    source,
+                    &[],
+                    final_input,
+                    Experiment::Default,
+                    &[],
+                    glossary,
+                    |_, _, _| Ok(text.to_owned()),
+                )
+                .0
+            };
+            assert_eq!(
+                translate("Blue Vale.", "BlueVale.", &terms).unwrap(),
+                "BlueVale."
+            );
+            assert_eq!(
+                translate("AWS bedrock.", "AWS Bedrock.", &[]).unwrap(),
+                "AWS Bedrock."
+            );
+            assert!(translate("Blue Vale.", "BlueVale.", &[]).is_err());
+            assert!(translate("Use Blue Vale.", "BlueVale.", &terms).is_err());
+            assert!(translate("Blue Vale.", "Blue.", &terms).is_err());
+            assert!(translate("AWS bedrock.", "Amazon Bedrock.", &[]).is_err());
+            let override_name = [("AWS bedrock".into(), "베드록".into())];
+            assert!(translate("AWS bedrock.", "AWS Bedrock.", &override_name).is_err());
+        }
+        assert!(literal_term(
+            "Open Router.",
+            "OpenRouter.",
+            &[],
+            &["We compared LLMs.".into()]
+        ));
+        assert!(!literal_term(
+            "Open Router.",
+            "OpenRouter.",
+            &[],
+            &["We fixed Wi-Fi.".into()]
+        ));
+    }
 }
