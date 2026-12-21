@@ -38,6 +38,7 @@ function setupVersion() {
       el.textContent = available ? ui.released : ui.preview
     })
     find('[data-support]').textContent = tag && !available ? ui.before : ui.support
+    find('[data-direction]').textContent = available ? ui.bilingual : ui.direction
     labels.forEach((label) => {
       label.textContent = label.classList.contains('version') && tag ? ui.stable + tag : tag
       label.hidden = !tag

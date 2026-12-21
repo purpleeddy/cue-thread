@@ -1167,16 +1167,20 @@ small {
   gap: 22px;
 }
 .systems article {
-  padding: 36px 15px;
+  padding: 32px clamp(16px, 2vw, 32px) 26px;
   position: relative;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
 }
 .systems .detected {
   border-color: var(--color);
 }
 .detected:before {
-  content: '현재 OS';
+  content: '사용 중인 OS';
   position: absolute;
   top: -12px;
+  white-space: nowrap;
   left: 50%;
   transform: translateX(-50%);
   padding: 5px 12px;
@@ -1194,12 +1198,46 @@ small {
     sans-serif;
   letter-spacing: -0.05em;
 }
+.systems dl {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px 8px;
+  padding-block: 20px;
+  margin: 22px 0;
+  border-block: 1px solid var(--line);
+  font-size: 15px;
+  line-height: 1.4;
+  text-align: left;
+}
+.systems dt,
+.systems small {
+  color: var(--muted);
+}
+.systems dd {
+  margin: 0;
+  text-align: right;
+  font-weight: 550;
+}
+.systems small {
+  font-size: 14px;
+  line-height: 1.5;
+  margin-top: 14px;
+  max-width: 32ch;
+  text-wrap: balance;
+}
 .systems article div {
-  margin: 28px auto 0;
+  margin: 0 auto;
   display: flex;
   gap: 8px;
   justify-content: center;
 }
+.systems [data-os="win"] { container-type: inline-size }
+@container (max-width: 310px) {
+  .systems [data-os="win"] a { padding: 0 10px; font-size: 14px }
+  .systems [data-os="win"] a svg { display: none }
+}
+.systems article a:only-child { min-width: 112px }
 .systems article a {
   border-radius: var(--pill);
   padding: 0 18px;
@@ -1214,7 +1252,9 @@ small {
   color: var(--fg);
   border: 1px solid var(--line);
 }
+.download-note { text-wrap: balance }
 .refs {
+  flex-wrap: wrap;
   margin-top: 30px;
   gap: 26px;
   font-size: 14px;
@@ -1479,9 +1519,8 @@ html:has(dialog[open]) {
   .systems {
     gap: 12px;
   }
-  .systems article {
-    padding: 30px 9px;
-  }
+  .systems article { padding: 28px 12px 22px }
+  .systems dl { font-size: 14px }
   .systems article a {
     gap: 4px;
     padding: 0 8px;
@@ -1616,6 +1655,7 @@ html:has(dialog[open]) {
     gap: 22px;
   }
   .systems article {
+    padding: 26px 18px 22px;
     max-width: 550px;
     width: 100%;
     margin: auto;
@@ -1624,9 +1664,6 @@ html:has(dialog[open]) {
     padding: 0 16px;
     font-size: 15px;
     gap: 8px;
-  }
-  .systems article div {
-    margin-top: 18px;
   }
   .systems article p {
     margin-top: 6px;
@@ -1844,7 +1881,9 @@ html:has(dialog[open]) {
     gap: 15px;
     font-size: 13px;
   }
+  .refs a:first-child { flex-basis: 100% }
   .refs a {
+    min-height: 32px;
     gap: 3px;
   }
   #faq a {
@@ -2237,4 +2276,13 @@ html[lang=en] .signal h1 { font-size: min(7.2vw, 10cqh, 90px) }
     overflow: hidden;
     clip-path: inset(50%);
   }
+}
+
+@media (min-width: 841px) and (max-width: 1100px) {
+  .systems article p { font-size: 14px }
+  .systems article a { font-size: 13px; padding: 0 9px; gap: 5px }
+  .systems dl { font-size: 14px; grid-template-columns: 1fr auto }
+}
+@media (max-width: 400px) {
+  .systems article a { padding: 0 12px; font-size: 14px; gap: 5px }
 }

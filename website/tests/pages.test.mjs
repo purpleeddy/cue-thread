@@ -177,3 +177,20 @@ test('English site localizes interface labels and explains Codex Live limits', (
   assert.doesNotMatch(en, /location.replace/)
   assert.match(html, /location.replace/)
 })
+
+test('Download cards compare translation, saved content and separate Light model downloads', () => {
+  for (const file of ['index.html', 'en.html']) {
+    const page = readFileSync('dist/' + file, 'utf8')
+    const cards = [...page.matchAll(/<article data-os="(\w+)">([\s\S]*?)<\/article>/g)]
+    assert.deepEqual(cards.map(([, os]) => os), ['mac', 'win', 'ubuntu'])
+    for (const [, os, card] of cards) {
+      const mac = os === 'mac'
+      assert.equal(card.includes('data-direction'), mac)
+      assert.equal(card.match(/<dt>/g).length, 3)
+      assert.match(card, /영어 → 한국어|English → Korean/)
+      assert.match(card, mac ? /자막 \+ 녹음|Captions \+ audio/ : /자막만|Captions only/)
+      assert.ok(card.includes(mac ? '2.36 GB' : '3.23 GB'))
+      assert.match(card, /<small>[^<]+<\/small>/)
+    }
+  }
+})
