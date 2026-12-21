@@ -164,35 +164,18 @@ export function render(page, release = false) {
       'mac',
       'macOS',
       t('macOS 26 이상 · Apple Silicon', 'macOS 26+ · Apple silicon'),
-      t(
-        'DMG를 열고 CueThread를 응용 프로그램 폴더로 옮기세요.',
-        'Open the DMG and drag CueThread to Applications.',
-      ),
       [['DMG', 'macos-arm64.dmg']],
     ],
     [
       'win',
       'Windows',
       'Windows 11 · x64',
-      t(
-        '설치하려면 EXE를, 압축을 풀고 바로 쓰려면 ZIP을 받으세요.',
-        'Run the EXE to install, or extract the ZIP for portable use.',
-      ),
       [
         [t('설치형 EXE', 'EXE installer'), 'windows-x64-Setup.exe'],
         [t('포터블 ZIP', 'Portable ZIP'), 'windows-x64-Portable.zip'],
       ],
     ],
-    [
-      'ubuntu',
-      'Ubuntu',
-      'Ubuntu 24.04 · x64',
-      t(
-        'DEB 파일을 받은 폴더에서 터미널을 열고 apt로 설치하세요.',
-        'Open a terminal in the download folder and install the DEB with apt.',
-      ),
-      [['DEB', 'linux-x64.deb']],
-    ],
+    ['ubuntu', 'Ubuntu', 'Ubuntu 24.04 · x64', [['DEB', 'linux-x64.deb']]],
   ]
   const download = `<section id="download"><div class="wrap block">
 <img class="download-logo" src="./mark.svg" width="56" height="56" alt=""><h2>${t('CueThread 다운로드', 'Download CueThread')}</h2>
@@ -200,14 +183,9 @@ export function render(page, release = false) {
 <p class="download-note"><span data-support>${ui.support}</span><br>${c.modelsNote}</p>
 <div class="systems">${platforms
     .map(
-      ([key, label, sys, hint, links]) => `<article data-os="${key}">
+      ([key, label, sys, links]) => `<article data-os="${key}">
 <h3>${i(key, 26)}${label}</h3><p>${sys}</p>
-<dl>
- <dt>${t('번역', 'Translation')}</dt><dd${key === 'mac' ? ' data-direction' : ''}>${ui.direction}</dd>
- <dt>${t('저장', 'Saves')}</dt><dd>${key === 'mac' ? t('자막 + 녹음', 'Captions + audio') : t('자막만', 'Captions only')}</dd>
- <dt>${t('모델 다운로드', 'Model size')}</dt><dd>${key === 'mac' ? '2.36' : '3.23'} GB</dd>
-</dl>
-<div>${links.map(([text, file]) => `<a href="${files}CueThread-${file}" aria-label="${en ? 'Download ' + label + ' ' + text : label + ' ' + text + ' 다운로드'}">${i('down', 16)}${text}</a>`).join('')}</div><small>${hint}</small></article>`,
+<div>${links.map(([text, file]) => `<a href="${files}CueThread-${file}" aria-label="${en ? 'Download ' + label + ' ' + text : label + ' ' + text + ' 다운로드'}">${i('down', 16)}${text}</a>`).join('')}</div></article>`,
     )
     .join('')}</div>
 <div class="refs"><a href="${docs}platform.md">${t('설치 및 지원 환경', 'Installation and requirements (in Korean)')} ${i('up', 15)}</a><a href="${releases}">${t('릴리스 노트', 'Release notes')} ${i('up', 15)}</a><a href="${files}SHA256SUMS.txt">SHA-256 ${i('down', 15)}</a></div>

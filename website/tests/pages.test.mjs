@@ -178,19 +178,16 @@ test('English site localizes interface labels and explains Codex Live limits', (
   assert.match(html, /location.replace/)
 })
 
-test('Download cards compare translation, saved content and separate Light model downloads', () => {
+test('Download cards keep installer links and requirements separate from model setup', () => {
   for (const file of ['index.html', 'en.html']) {
     const page = readFileSync('dist/' + file, 'utf8')
     const cards = [...page.matchAll(/<article data-os="(\w+)">([\s\S]*?)<\/article>/g)]
     assert.deepEqual(cards.map(([, os]) => os), ['mac', 'win', 'ubuntu'])
     for (const [, os, card] of cards) {
-      const mac = os === 'mac'
-      assert.equal(card.includes('data-direction'), mac)
-      assert.equal(card.match(/<dt>/g).length, 3)
-      assert.match(card, /영어 → 한국어|English → Korean/)
-      assert.match(card, mac ? /자막 \+ 녹음|Captions \+ audio/ : /자막만|Captions only/)
-      assert.ok(card.includes(mac ? '2.36 GB' : '3.23 GB'))
-      assert.match(card, /<small>[^<]+<\/small>/)
+      assert.equal(card.match(/<a href=/g).length, os === 'win' ? 2 : 1)
+      assert.match(card, /Apple [Ss]ilicon|x64/)
+      assert.doesNotMatch(card, /<dl>|<small>| GB/)
     }
+    assert.match(page, /class="download-note".*(음성 인식 모델|speech recognition and translation models)/)
   }
 })

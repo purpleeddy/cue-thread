@@ -51,7 +51,7 @@ export const copy = {
       '등록한 용어는 보내지 않습니다. 화자 구분과 ‘누르는 동안만’ 모드는 지원하지 않습니다. 원문과 번역문이 서로 다른 곳에서 끊기거나 말끝이 빠질 수 있습니다.',
     platformNote:
       'Windows와 Ubuntu에서는 Codex Live를 사용할 수 없습니다. 컴퓨터에 설치한 모델로 영어 음성을 한국어로 번역할 수 있습니다.',
-    modelsNote: '모델은 처음 실행할 때 따로 받습니다. 아래 용량은 ‘가볍게’ 구성 기준입니다.',
+    modelsNote: '처음 실행할 때 앱에서 음성 인식 모델과 번역 모델을 내려받으세요.',
     modelsAlt: '추천 모델의 다운로드 용량과 필요한 여유 공간',
     playbackAlt: '재생 중인 문장이 강조된 번역 기록과 재생 버튼',
     questions: [
@@ -139,7 +139,8 @@ export const copy = {
       'Your glossary stays on your Mac. Codex Live doesn’t support speaker labels or push to talk. The original and translation may break at different points, and the last few words of a sentence may be missing.',
     platformNote:
       'Codex Live isn’t available on Windows or Ubuntu. CueThread uses models installed on your computer to translate spoken English into Korean.',
-    modelsNote: 'Models download separately when you first use CueThread. Sizes below are for the Light preset.',
+    modelsNote:
+      'The first time you open CueThread, download the speech recognition and translation models in the app.',
     modelsAlt: 'Recommended models, download size, and required disk space in the Korean interface',
     playbackAlt: 'Playback controls and the current caption in a saved session on Mac',
     questions: [
