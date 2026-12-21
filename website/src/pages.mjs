@@ -117,11 +117,11 @@ function benefits(v) {
 }
 const labs = `<section id="labs" class="wrap block" aria-labelledby="labs-title">
  <div class="labs-intro">
-  <div class="over">실험실 · Mac 개인용 빌드 전용</div>
+  <div class="over">실험실 · 내 ChatGPT 구독으로 사용</div>
   <h2 id="labs-title">Codex Live</h2>
-  <p>회의나 영상의 음성을 한국어 또는 영어로 실시간 번역합니다. ‘번역문 + 원문’을 켜면 번역문 아래에 원문이 표시됩니다.</p>
-  <p class="labs-notice">공개 설치 파일에는 포함되지 않습니다.</p>
-  <a href="${repo}/blob/develop/docs/build.md#개인용-cli-번역-실험">개인용 빌드 설치 방법 ${i('up', 16)}</a>
+  <p>Codex CLI에 로그인한 유료 ChatGPT 계정으로 회의와 영상을 실시간 번역하세요. 한국어 또는 영어 번역문과 원문을 함께 볼 수 있습니다.</p>
+  <p class="labs-notice">API 키 없이 구독 한도 내에서 이용합니다.</p>
+  <a href="${repo}/blob/develop/docs/build.md#개인용-cli-번역-실험">개인용 빌드에서 시작하기 ${i('up', 16)}</a>
  </div>
  <div class="labs-example">
   <div class="labs-flow">
@@ -140,7 +140,8 @@ const labs = `<section id="labs" class="wrap block" aria-labelledby="labs-title"
   <p><strong>음성 전송</strong> 동의 후 번역을 시작하면 선택한 음성이 OpenAI로 전송됩니다. 녹음을 꺼도 음성은 전송됩니다. 등록한 용어는 보내지 않습니다.</p>
   <details><summary>Codex Live 사용 방법 ${i('plus', 19)}</summary>
    <ol>
-    <li>Mac에서 개인용 빌드와 Live 실행 환경을 준비하고, 공식 Codex CLI에 유료 ChatGPT 계정으로 로그인하세요. 구독 사용 한도가 적용됩니다.</li>
+    <li>현재 CueThread의 Codex Live 연동은 Mac 개인용 빌드에서 지원합니다. 공개 설치 파일에는 포함되지 않습니다.</li>
+    <li>Live 실행 환경을 설치하고 공식 Codex CLI에 구독 중인 ChatGPT 계정으로 로그인하세요.</li>
     <li>번역 언어를 고른 뒤 모델 메뉴에서 <b>실험실 → Codex Live</b>를 선택하고 이번 번역에 한해 음성 전송을 허용하세요.</li>
     <li>시스템 소리와 항상 켜진 마이크 중 하나만 켜고 <b>번역 시작</b>을 누르세요. 중지하면 기기 번역으로 돌아갑니다.</li>
    </ol>
