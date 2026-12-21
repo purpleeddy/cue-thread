@@ -1135,6 +1135,71 @@ mod tests {
     }
 
     #[test]
+    fn a_later_hesitation_starts_a_row_after_the_answer() {
+        let mut rows = DirectRows::default();
+        let mut c = Captions::default();
+        for (ms, assistant, part) in [
+            (1633, false, "Well, okay."),
+            (2758, false, " Can you see"),
+            (2758, true, "음, 알겠어요."),
+            (3397, true, " 제 화면"),
+            (3557, false, " my screen"),
+            (4359, true, " 보이세요?"),
+            (6357, false, " Okay"),
+            (7638, false, ". Um"),
+            (7638, true, "네."),
+            (7798, true, " 음"),
+        ] {
+            rows.push(&mut c, System, ms, assistant, false, part);
+        }
+        assert_eq!(c.entries.len(), 2);
+        assert!(c.entries[0].english.ends_with("Okay."));
+        assert!(c.entries[0].korean.ends_with("네."));
+        assert_eq!(c.entries[1].english, "Um");
+        assert_eq!(c.entries[1].korean, "음");
+    }
+
+    #[test]
+    fn a_trailing_hesitation_cannot_take_a_whole_clause() {
+        let mut rows = DirectRows::default();
+        let mut c = Captions::default();
+        // At end of capture, several late translation deltas share the last
+        // media timestamp. The earlier comma is not a translation boundary.
+        for (ms, assistant, part) in [
+            (7045, false, "Okay, um. So, a running agenda item"),
+            (9385, true, "음, 네. 그러면,"),
+            (11846, false, " that we have had for the past few meetings"),
+            (12907, true, " 지난 몇 차례 회의에서 계속"),
+            (14027, false, " is um"),
+            (14287, true, " 다루고 있는 안건 중 하나는"),
+            (14807, false, ", trying to get some more folks into the"),
+            (16727, false, " German and the Vietnamese"),
+            (17367, true, " 독일어와"),
+            (18027, false, " localization. Um"),
+            (
+                18027,
+                true,
+                " 베트남어 현지화 팀에 더 많은 분들을 모시려는 것입니다.",
+            ),
+            (18027, true, " 음"),
+            (18027, true, "."),
+        ] {
+            rows.push(&mut c, System, ms, assistant, false, part);
+            assert!(
+                c.entries
+                    .iter()
+                    .any(|r| r.english.contains("German") && r.korean.contains("독일어"))
+                    || ms < 17367
+            );
+        }
+        rows.finish(&mut c);
+        let saved = c.archive();
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].english.ends_with("localization. Um"));
+        assert!(saved[0].korean.ends_with("것입니다. 음."));
+    }
+
+    #[test]
     fn late_echo_replaces_preview_without_duplication() {
         let mut rows = DirectRows::default();
         let mut c = Captions {

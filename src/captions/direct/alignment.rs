@@ -374,6 +374,24 @@ fn response_boundary(source: &str, remainder: &str, times: &[i64]) -> Option<Cut
     })
 }
 
+// After capture stops, late words can share one media timestamp. A lone
+// hesitation echoed after a complete sentence cannot translate a preceding
+// clause. Keep it on that sentence until either stream continues.
+fn echoed_hesitation(source: &str, remainder: &str) -> bool {
+    fn token(text: &str) -> &str {
+        text.trim().trim_end_matches(['.', '。', '…']).trim_end()
+    }
+    let Some((sentence, tail)) = token(source).rsplit_once(['.', '!', '?', '。', '！', '？'])
+    else {
+        return false;
+    };
+    !sentence.trim().is_empty()
+        && matches!(
+            (tail.trim(), token(remainder)),
+            ("Um" | "um" | "Uh" | "uh", "음" | "어") | ("음" | "어", "Um" | "um" | "Uh" | "uh")
+        )
+}
+
 // Match a sentence in the interpreter stream to a nearby source pause or
 // sentence end. The streams do not share turn IDs. Never pair by event index.
 pub(super) fn paired_cut(
@@ -420,7 +438,10 @@ pub(super) fn paired_cut(
             continue;
         }
         let remainder = target[b.byte..].trim_start();
-        if remainder.is_empty() || remainder.starts_with([',', '.', '!', '?']) {
+        if remainder.is_empty()
+            || remainder.starts_with([',', '.', '!', '?'])
+            || (b.end == *tt.last()? && echoed_hesitation(source, remainder))
+        {
             continue;
         }
         if !target[..b.byte].ends_with(['.', '!', '?', '。', '！', '？'])
@@ -959,6 +980,66 @@ pub(super) fn verbatim_cut(text: &str, times: &[i64]) -> Option<(usize, i64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_isolated_hesitations_match_in_either_direction() {
+        for (source, tail) in [
+            ("Finished. Um", "음."),
+            ("Finished. uh.", "어"),
+            ("완료했습니다. 음", "Um…"),
+        ] {
+            assert!(echoed_hesitation(source, tail));
+        }
+        for (source, tail) in [
+            ("Finished. Umbrellas", "음"),
+            ("Finished. Um", "음악"),
+            ("Finished. Um", "음, 다음은"),
+            ("Finished. UM", "음"),
+            ("Finished um", "음"),
+            ("Finished. Um, next", "음"),
+            ("완료했습니다. 어", "Uh, next"),
+        ] {
+            assert!(!echoed_hesitation(source, tail));
+        }
+    }
+
+    #[test]
+    fn delayed_interpretation_keeps_the_last_clause_at_stop() {
+        let prefix = "Okay, uh. The next item that we have on the project schedule is um,";
+        let clause = "replacing the old emergency lights in both stairwells.";
+        let translated = "네. 다음으로 프로젝트 일정에서 처리할 일은 양쪽 계단실의 오래된 비상등을 교체하는 것입니다.";
+        for (en, ko) in [("Um", "음."), ("Uh", "어.")] {
+            let source = format!("{prefix} {clause} {en}");
+            let target = format!("{translated} {ko}");
+            for delay in [2400, 2600, 2800, 3000, 3500] {
+                for stop in [11000, 16000] {
+                    let times = |text: &str, start: i64, end: i64| {
+                        let n = text.split_whitespace().count() as i64;
+                        text.split_whitespace()
+                            .enumerate()
+                            .flat_map(|(i, word)| {
+                                let at = start + (end - start) * i as i64 / (n - 1).max(1);
+                                std::iter::repeat_n(at.min(stop), width(word))
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let mut st = times(prefix, 0, 6600);
+                    st.extend(times(clause, 7150, 11200));
+                    st.extend(times(en, 11600, 11600));
+                    let mut tt = times(translated, delay, 14600);
+                    tt.extend(times(ko, 15000, 15000));
+                    if let Some((a, b)) =
+                        paired_cut(&source, &st, &target, &tt, &Default::default())
+                    {
+                        assert_eq!(
+                            source[..a.byte].contains("stairwells"),
+                            target[..b.byte].contains("계단실")
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn delayed_unpunctuated_speech_can_restart_after_a_short_pause() {
