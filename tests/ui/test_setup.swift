@@ -648,7 +648,12 @@ func inspectLayout(
               for (const option of options) {
                 const rect=option.getBoundingClientRect();
                 const profile=model.profiles.find(p=>p.id===option.dataset.id);
-                if (option.querySelector('strong').innerText.replace('\\n',' · ')!==profile.name) return 'wrong name '+profile.id;
+                // WebKit versions serialize pre-line breaks differently in innerText.
+                // Check the exact label here and its rendered bounds separately below.
+                const expectedName = profile.preset === false ? profile.name.replace(' · ', '\\n') : profile.name;
+                const actualName = option.querySelector('strong').textContent;
+                if (actualName !== expectedName)
+                  return 'wrong name '+profile.id+' '+JSON.stringify({expectedName,actualName});
                 if(rect.left<edge-1 || rect.right>track.right+1 || rect.width<80 || option.scrollWidth>option.clientWidth ||
                    option.scrollHeight>option.clientHeight) return 'model control clipped '+option.dataset.id;
                 edge=rect.right;
