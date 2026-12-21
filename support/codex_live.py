@@ -66,11 +66,17 @@ class PCMSource:
 
 class AppServer:
     def __init__(self, process):
+        self.startup = {}
+        self.origin = asyncio.get_running_loop().time() if os.getenv("CUETHREAD_PROFILE_STARTUP") == "1" else None
         self.process = process
         self.serial = 0
         self.answer = None
         self.last_event = 0
         self.translating = False
+
+    def mark(self, stage):
+        if self.origin is not None and stage not in self.startup:
+            self.startup[stage] = int(1000 * (asyncio.get_running_loop().time() - self.origin))
 
     def write(self, **message):
         self.process.stdin.write((json.dumps(message) + "\n").encode())
@@ -89,6 +95,7 @@ class AppServer:
             raise ConnectionError
         elif method == "thread/realtime/sdp":
             self.answer = params["sdp"]
+            self.mark("answer")
         elif method in ("thread/realtime/transcript/delta", "thread/realtime/transcript/done"):
             event = method.rsplit("/", 1)[1]
             role = params["role"]
@@ -154,8 +161,10 @@ class AppServer:
                                  modelProvider="openai", allowProviderModelFallback=False,
                                  environments=[], dynamicTools=[], useSearchMcp=False)
         tid = thread["thread"]["id"]
+        self.mark("thread")
         pc.createDataChannel("oai-events")
         await pc.setLocalDescription(await pc.createOffer())
+        self.mark("offer")
         await self.call(
             "thread/realtime/start", threadId=tid, version="v3", outputModality="audio",
             includeStartupContext=False, clientManagedHandoffs=True, delegationAckFiller=False,
@@ -164,9 +173,11 @@ class AppServer:
             initialItems=[dict(role="developer", text=prompt), dict(role="user", text=request),
                           dict(role="assistant", text=reply)],
         )
+        self.mark("accepted")
         while not self.answer:
             await self.receive()
         await pc.setRemoteDescription(RTCSessionDescription(sdp=self.answer, type="answer"))
+        self.mark("remote")
         await wait_connected(pc)
         return tid
 
@@ -200,10 +211,13 @@ async def stream(server, cwd, target):
     loop = asyncio.get_running_loop()
     deadline = loop.time() + 30
     login = await asyncio.wait_for(server.begin_login(), 30)
+    server.mark("initialized")
     from aiortc import AudioStreamTrack, RTCConfiguration, RTCPeerConnection
     from aiortc.contrib.media import MediaBlackhole
     from av import AudioFrame
+    server.mark("imports")
     await asyncio.wait_for(server.check_login(login), deadline - loop.time())
+    server.mark("account")
 
     class PCMTrack(AudioStreamTrack):
         async def recv(self):
@@ -219,7 +233,8 @@ async def stream(server, cwd, target):
         tid = await asyncio.wait_for(server.connect(cwd, target, pc),
                                      deadline - loop.time())
         await sink.start()
-        emit("ready")
+        server.mark("connected")
+        emit("ready", **({"startup_ms": server.startup} if server.startup else {}))
         stopped = None
         while pc.connectionState == "connected" and track.readyState == "live":
             if source.eof.is_set() and len(source.pending) < 2:

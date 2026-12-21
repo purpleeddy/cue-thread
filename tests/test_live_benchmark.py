@@ -10,6 +10,22 @@ import live_benchmark as bench
 
 
 class LiveBenchmark(unittest.TestCase):
+    def test_startup_partitions_connect_time_with_either_rpc_order(self):
+        self.assertEqual(bench.startup_phases({"connect_ms": 80}), {})
+        marks = dict(initialized=3, imports=8, account=10, thread=12, offer=13,
+                     accepted=14, answer=40, remote=42, connected=70)
+        for ack, answer in [(14, 40), (40, 14), (40, 40)]:
+            phases = bench.startup_phases(dict(connect_ms=80, startup_ms=dict(
+                marks, accepted=ack, answer=answer)))
+            self.assertEqual(sum(phases.values()), 80)
+            self.assertEqual(phases["wait_for_answer"], max(0, answer - ack))
+            self.assertEqual(phases["wait_for_ack"], max(0, ack - answer))
+            self.assertEqual(phases["account_wait"], 2)
+        for change in [dict(account=7), dict(answer=43), dict(connected=81),
+                       dict(thread=True), dict(extra="private"), dict(offer=None)]:
+            with self.assertRaises(ValueError):
+                bench.startup_phases(dict(connect_ms=80, startup_ms={**marks, **change}))
+
     def test_korean_cloudflare_check_accepts_brand_spelling_but_not_player(self):
         pattern = next(c["checks"]["Cloudflare"][0] for c in bench.CASES
                        if "Cloudflare" in c["checks"])

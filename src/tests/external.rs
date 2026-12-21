@@ -1409,19 +1409,23 @@ fn speech_consent_is_separate_from_text_and_expires_on_reset() {
     };
     chooser.select_live(&request);
     assert!(!chooser.live_selected);
+    assert!(chooser.live_check.is_none());
     request.confirmed = true;
     request.automatic = false;
     chooser.select_live(&request);
     assert!(!chooser.live_selected);
+    assert!(chooser.live_check.is_none());
     request.automatic = true;
     chooser.select_live(&request);
     assert!(chooser.live_selected);
+    assert!(chooser.live_check.is_some());
     assert!(chooser.external.selected.is_none());
     assert_eq!(chooser.view()["selected"], crate::chooser::CODEX_LIVE);
     chooser.start();
     chooser.reset_session();
     chooser.select_live(&request);
     assert!(!chooser.live_selected);
+    assert!(chooser.live_check.is_none());
     assert_eq!(chooser.view()["selected"], before["local"]);
     assert_eq!(chooser.view()["recent"], before["recent"]);
 }

@@ -187,6 +187,20 @@ class LiveAudio(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(waiting, 1)
                 self.assertFalse(listeners)
 
+    async def test_startup_measurement_is_opt_in_and_keeps_first_notification(self):
+        with patch.dict("os.environ", {"CUETHREAD_PROFILE_STARTUP": ""}):
+            server = live.AppServer(None)
+            server.mark("answer")
+            self.assertEqual(server.startup, {})
+        with patch.dict("os.environ", {"CUETHREAD_PROFILE_STARTUP": "1"}):
+            server = live.AppServer(None)
+            server.mark("answer")
+            first = server.startup["answer"]
+            server.origin -= 1
+            server.mark("answer")
+            self.assertEqual(server.startup, {"answer": first})
+
+    @patch.dict("os.environ", {"CUETHREAD_PROFILE_STARTUP": "1"})
     async def test_reject_non_subscription_before_creating_peer(self):
         from unittest.mock import AsyncMock, Mock
         peer = Mock()

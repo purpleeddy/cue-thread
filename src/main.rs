@@ -1098,6 +1098,7 @@ impl App {
             }
             #[cfg(all(feature = "private-cli", target_os = "macos"))]
             Event::Ui(Request::RefreshTranslationProviders) => {
+                self.pipeline.chooser.live_check = None;
                 self.pipeline.chooser.external.refresh(events);
             }
             #[cfg(all(feature = "private-cli", target_os = "macos"))]

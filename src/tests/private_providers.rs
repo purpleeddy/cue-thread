@@ -1041,3 +1041,130 @@ fn cancelled_discovery_stops_before_resolving_the_cli() {
     let result = discover("mock", &|| true);
     assert_eq!(result.unwrap_err(), CANCELLED);
 }
+
+#[test]
+fn live_preflight_requires_the_exact_current_executable_before_expiry() {
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let dirs = [base.join("first"), base.join("second")];
+    for dir in &dirs {
+        fs::create_dir(dir).unwrap();
+    }
+    let install = |path: &Path| {
+        fs::write(path, "synthetic").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let link = dirs[1].join("codex");
+    let original = base.join("original");
+    let other = base.join("other");
+    install(&original);
+    install(&other);
+    symlink(&original, &link).unwrap();
+    let prior = resolve_live(&dirs, None, &|_, _| Ok(true)).unwrap();
+    let ready = || Some((prior.clone(), Instant::now() + CHECK_TIMEOUT));
+    let reject = |_: Provider, _: &Path| Ok(false);
+    assert_eq!(
+        resolve_live(&dirs, ready(), &|_, _| panic!("duplicate verification")).unwrap(),
+        prior
+    );
+    assert!(resolve_live(&dirs, Some((prior.clone(), Instant::now())), &reject).is_err());
+    assert!(resolve_live(&dirs, None, &reject).is_err());
+
+    let first = dirs[0].join("codex");
+    install(&first);
+    assert_eq!(
+        resolve_live(&dirs, ready(), &|_, path| Ok(path == first))
+            .unwrap()
+            .path,
+        first
+    );
+    fs::remove_file(first).unwrap();
+    fs::remove_file(&link).unwrap();
+    symlink(&other, &link).unwrap();
+    assert!(resolve_live(&dirs, ready(), &reject).is_err());
+    fs::remove_file(&link).unwrap();
+    symlink(&original, &link).unwrap();
+    fs::rename(&other, &original).unwrap();
+    assert!(resolve_live(&dirs, ready(), &reject).is_err());
+    let updated = resolve_live(&dirs, ready(), &|_, _| Ok(true)).unwrap();
+    assert_ne!(updated, prior);
+    fs::write(&original, "modified in place").unwrap();
+    assert!(
+        resolve_live(
+            &dirs,
+            Some((updated, Instant::now() + CHECK_TIMEOUT)),
+            &reject
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn live_preflight_discarded_on_expiry_or_worker_failure() {
+    for expired in [true, false] {
+        let (tx, result) = mpsc::channel();
+        let expires = if expired {
+            Instant::now()
+        } else {
+            Instant::now() + CHECK_TIMEOUT
+        };
+        let check = LiveCheck {
+            result,
+            expires,
+            _lifetime: Arc::new(()),
+        };
+        if expired {
+            tx.send(mock(Provider::Codex).binary.clone()).unwrap();
+        }
+        drop(tx);
+        assert!(check.finish().is_none());
+    }
+}
+
+#[test]
+#[ignore = "times local codesign only, requires a signed standalone Codex installation"]
+fn time_live_preflight_offline() {
+    for delay in [None, Some(0), Some(250), Some(850), Some(10500)] {
+        let check = delay.map(|ms| {
+            let check = LiveCheck::begin().unwrap();
+            thread::sleep(Duration::from_millis(ms));
+            check
+        });
+        let start = Instant::now();
+        let home = home_dir().unwrap();
+        let prepared = check.and_then(LiveCheck::finish);
+        let fresh = std::cell::Cell::new(false);
+        resolve_live(&bin_dirs(&home), prepared, &|provider, path| {
+            fresh.set(true);
+            verify(provider, path, Instant::now() + CHECK_TIMEOUT, &|| false)
+        })
+        .unwrap();
+        eprintln!(
+            "selection_ms={delay:?} remaining_ms={} fresh={}",
+            start.elapsed().as_millis(),
+            fresh.get()
+        );
+        assert_eq!(fresh.get(), delay.is_none() || delay == Some(10500));
+    }
+}
+
+#[test]
+fn stopped_live_start_cannot_use_a_completed_preflight() {
+    let root = tempfile::tempdir().unwrap();
+    let (tx, result) = mpsc::channel();
+    tx.send(mock(Provider::Codex).binary.clone()).unwrap();
+    let check = LiveCheck {
+        result,
+        expires: Instant::now() + CHECK_TIMEOUT,
+        _lifetime: Arc::new(()),
+    };
+    let entered = std::cell::Cell::new(false);
+    let result = live_command(
+        crate::recognition::Language::En,
+        root.path(),
+        Some(check),
+        &|| entered.replace(true),
+    );
+    assert_eq!(result.unwrap_err(), CANCELLED);
+    assert!(!root.path().join(".codex").exists());
+}

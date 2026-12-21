@@ -68,6 +68,8 @@ pub(crate) struct LocalProfile {
 pub(crate) struct Chooser {
     #[cfg(all(feature = "private-cli", target_os = "macos"))]
     pub(crate) live_selected: bool,
+    #[cfg(all(feature = "private-cli", target_os = "macos"))]
+    pub(crate) live_check: Option<crate::private_providers::LiveCheck>,
     directory: Option<PathBuf>,
     prefs: Preferences,
     local: Vec<Choice>,
@@ -256,6 +258,7 @@ impl Chooser {
         #[cfg(all(feature = "private-cli", target_os = "macos"))]
         {
             self.live_selected = false;
+            self.live_check = None;
         }
         #[cfg(feature = "private-cli")]
         self.external.reset_session();
@@ -333,6 +336,7 @@ impl Chooser {
         #[cfg(all(feature = "private-cli", target_os = "macos"))]
         {
             self.live_selected = false;
+            self.live_check = None;
         }
         self.notice.clear();
         self.prefs.recent.retain(|id| *id != request.id);
@@ -346,6 +350,7 @@ impl Chooser {
     pub(crate) fn select_live(&mut self, request: &Selection) {
         if !self.default_id.is_empty() && self.external.approve_live(request) {
             self.live_selected = true;
+            self.live_check = crate::private_providers::LiveCheck::begin();
             self.notice.clear();
         }
     }

@@ -19,13 +19,39 @@ const CONNECT: &str = "Codex Live에 연결할 수 없습니다. 네트워크와
 const LOST: &str = "Codex Live 연결이 끊겼습니다. 받은 자막까지 남겼습니다.";
 const LOGIN: &str = "Codex CLI에서 유료 ChatGPT 계정으로 로그인하세요.";
 
+// Public benchmark only. Never forward arbitrary bridge metadata into a trace.
+#[cfg(test)]
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Startup {
+    initialized: u32,
+    imports: u32,
+    account: u32,
+    thread: u32,
+    offer: u32,
+    accepted: u32,
+    answer: u32,
+    remote: u32,
+    connected: u32,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 enum Message {
-    Ready,
-    Delta { role: Role, text: String },
-    Done { role: Role, text: String },
-    Error { code: String },
+    Ready {
+        #[cfg(test)]
+        startup_ms: Option<Startup>,
+    },
+    Delta {
+        role: Role,
+        text: String,
+    },
+    Done {
+        role: Role,
+        text: String,
+    },
+    Error {
+        code: String,
+    },
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,13 +85,18 @@ impl Bridge {
     fn connect(
         target: Language,
         wake: Option<mpsc::Sender<crate::Event>>,
+        check: Option<private_providers::LiveCheck>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, &'static str> {
         let root = tempfile::Builder::new()
             .prefix("cuethread-")
             .tempdir()
             .map_err(|_| SETUP)?;
-        let mut command =
-            private_providers::live_command(target, root.path()).map_err(|_| SETUP)?;
+        let mut command = private_providers::live_command(target, root.path(), check, cancelled)
+            .map_err(|_| SETUP)?;
+        if cancelled() {
+            return Err(SETUP);
+        }
         let mut process = Process::spawn(&mut command).map_err(|_| SETUP)?;
         let lines = transcript_lines(process.child.stdout.take().ok_or(SETUP)?, wake);
         let mut pipe = process.child.stdin.take().ok_or(SETUP)?;
@@ -100,6 +131,8 @@ pub(super) struct Session {
     audible_at: Option<Instant>,
     activity: Activity,
     rows: DirectRows,
+    #[cfg(test)]
+    startup: Option<Startup>,
     #[cfg(test)]
     trace: Option<(Instant, std::fs::File)>,
 }
@@ -151,10 +184,12 @@ impl Session {
         target: Language,
         now: Instant,
         wake: Option<mpsc::Sender<crate::Event>>,
+        check: Option<private_providers::LiveCheck>,
+        cancelled: impl Fn() -> bool + Send + 'static,
     ) -> Self {
         let (tx, opening) = mpsc::channel();
         let _ = thread::Builder::new().spawn(move || {
-            let _ = tx.send(Bridge::connect(target, wake));
+            let _ = tx.send(Bridge::connect(target, wake, check, &cancelled));
         });
         Self {
             source,
@@ -165,6 +200,8 @@ impl Session {
             audible_at: None,
             activity: Activity::default(),
             rows: DirectRows::default(),
+            #[cfg(test)]
+            startup: None,
             #[cfg(test)]
             trace: None,
         }
@@ -252,7 +289,14 @@ impl Session {
             let message: Message = serde_json::from_slice(&line).map_err(|_| failure)?;
             let done = matches!(message, Message::Done { .. });
             match message {
-                Message::Ready if pipeline.phase == Phase::Starting => {
+                Message::Ready {
+                    #[cfg(test)]
+                    startup_ms,
+                } if pipeline.phase == Phase::Starting => {
+                    #[cfg(test)]
+                    {
+                        self.startup = startup_ms;
+                    }
                     pipeline.phase = Phase::Live;
                     pipeline.started_at = Some(pipeline.capture.media_time(now));
                     pipeline.enable_input(self.source);
@@ -440,6 +484,14 @@ mod tests {
         p.chooser.live_selected = true;
         let korean = std::env::var("CUETHREAD_LIVE_TARGET").as_deref() == Ok("ko");
         p.target = if korean { Language::Ko } else { Language::En };
+        let selection_ms = std::env::var("CUETHREAD_LIVE_SELECTION_MS").ok().map(|ms| {
+            let delay = ms.parse::<u64>().unwrap();
+            assert!(delay <= 15000);
+            let selected = Instant::now();
+            p.chooser.live_check = Some(private_providers::LiveCheck::begin().unwrap());
+            thread::sleep(Duration::from_millis(delay));
+            selected.elapsed().as_millis()
+        });
         let start = Instant::now();
         p.start(start, true);
         while p.phase == Phase::Starting {
@@ -457,7 +509,10 @@ mod tests {
         if let Some(path) = std::env::var_os("CUETHREAD_PUBLIC_TRACE") {
             let mut trace = std::fs::File::create_new(path).unwrap();
             let ready = serde_json::json!({
-                "event": "ready", "connect_ms": origin.duration_since(start).as_millis()
+                "event": "ready",
+                "selection_ms": selection_ms,
+                "startup_ms": p.direct.as_ref().unwrap().startup,
+                "connect_ms": origin.duration_since(start).as_millis()
             });
             writeln!(trace, "0 {ready}").unwrap();
             p.direct.as_mut().unwrap().trace = Some((origin, trace));

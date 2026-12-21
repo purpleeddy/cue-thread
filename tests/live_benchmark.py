@@ -55,6 +55,31 @@ def capture(cases, audio, logs):
             tmp_log.rename(tmp_log.with_suffix(".log"))
 
 
+def startup_phases(event):
+    """Non-overlapping wall times. Codec import overlaps the account request."""
+    m = event.get("startup_ms")
+    if m is None:
+        return {}
+    total = event.get("connect_ms")
+    names = ("initialized", "imports", "account", "thread", "offer", "accepted",
+             "answer", "remote", "connected")
+    if (not isinstance(m, dict) or set(m) != set(names)
+            or any(type(t) is not int or t < 0 for t in [total, *m.values()])):
+        raise ValueError("Invalid startup timing")
+    # The SDP notification and the start acknowledgment can arrive in either order.
+    first, last = sorted((m["answer"], m["accepted"]))
+    if not (m["initialized"] <= m["imports"] <= m["account"] <= m["thread"]
+            <= m["offer"] <= first <= last <= m["remote"] <= m["connected"] <= total):
+        raise ValueError("Invalid startup order")
+    return dict(host=total - m["connected"], initialize=m["initialized"],
+                imports=m["imports"] - m["initialized"],
+                account_wait=m["account"] - m["imports"],
+                thread=m["thread"] - m["account"], offer=m["offer"] - m["thread"],
+                first_response=first - m["offer"], wait_for_answer=m["answer"] - first,
+                wait_for_ack=m["accepted"] - first, apply_answer=m["remote"] - last,
+                connect=m["connected"] - m["remote"])
+
+
 def replay(cases, logs):
     traces = {}
     for target in ("en", "ko"):
@@ -75,6 +100,14 @@ def replay(cases, logs):
         item = score(case, traces[name])
         with (logs / name).open(encoding="utf-8") as events:
             lines = events.readlines()
+        if lines:
+            ready = json.loads(lines[0].split(" ", 1)[1])
+            item["startup_phases_ms"] = startup_phases(ready)
+            lead = ready.get("selection_ms")
+            if lead is not None:
+                if type(lead) is not int or lead < 0:
+                    raise ValueError("Invalid selection time")
+                item["selection_ms"] = lead
         source = retained_cues(case, item["checks"], lines, role="user")
         target = retained_cues(case, item["checks"], lines)
         item.update(source_cues_ms=source, target_cues_ms=target,
@@ -199,6 +232,10 @@ def summarize(items):
                    number_checks=len(numbers), number_pairs=sum(v in ("same", "split") for v in numbers),
                    script_review=[x["id"] for x in items if x["script_review"]],
                    **{key: sum(x[key] for x in items) for key in ("events", "rows", "unpaired", "moved")})
+    timings = [x.get("startup_phases_ms", {}) for x in items]
+    if any(timings):
+        summary["startup_phases_ms"] = {
+            k: distribution([m.get(k) for m in timings]) for k in sorted(set().union(*timings))}
     if all("cue_lag_ms" in x for x in items):
         summary["cue_lag"] = cue_summary(items)
     return summary

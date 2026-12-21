@@ -561,11 +561,15 @@ impl Pipeline {
             } else {
                 InputSource::Microphone
             };
+            let active = self.active.clone();
+            let session = self.session;
             self.direct = Some(direct::Session::new(
                 source,
                 self.target,
                 now,
                 self.direct_wake.clone(),
+                self.chooser.live_check.take(),
+                move || active.load(Ordering::Acquire) != session,
             ));
             return;
         }

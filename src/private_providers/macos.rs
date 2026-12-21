@@ -16,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -193,6 +193,14 @@ fn resolve(
     dirs: &[PathBuf],
     signed: &impl Fn(Provider, &Path) -> Result<bool, &'static str>,
 ) -> Result<Resolution, &'static str> {
+    resolve_snapshot(provider, dirs, &|p, binary| signed(p, &binary.path))
+}
+
+fn resolve_snapshot(
+    provider: Provider,
+    dirs: &[PathBuf],
+    signed: &impl Fn(Provider, &Executable) -> Result<bool, &'static str>,
+) -> Result<Resolution, &'static str> {
     let mut result = Resolution::Missing;
     for dir in dirs {
         if !dir.is_absolute() {
@@ -221,12 +229,12 @@ fn resolve(
             continue;
         }
         let metadata = binary.symlink_metadata().map_err(|_| FAILED)?;
+        let verified = Executable::new(binary, &metadata);
         if metadata.is_file()
             && metadata.permissions().mode() & 0o111 != 0
-            && binary.to_str().is_some()
-            && signed(provider, &binary)?
+            && verified.path.to_str().is_some()
+            && signed(provider, &verified)?
         {
-            let verified = Executable::new(binary, &metadata);
             verified.checked_path()?;
             return Ok(Resolution::Verified(verified));
         }
@@ -242,19 +250,85 @@ pub(crate) fn live_python() -> Option<PathBuf> {
     python.is_file().then_some(python)
 }
 
-pub(crate) fn live_command(
-    target: crate::recognition::Language,
-    root: &Path,
-) -> Result<Command, &'static str> {
-    let home = home_dir()?;
-    let deadline = Instant::now() + CHECK_TIMEOUT;
+// One offline signature check per approved selection. The receiver is consumed
+// by the next start or dropped on deselection. No CLI or credentials here.
+pub(crate) struct LiveCheck {
+    result: mpsc::Receiver<Executable>,
+    expires: Instant,
+    _lifetime: Arc<()>,
+}
+
+impl LiveCheck {
+    pub(crate) fn begin() -> Option<Self> {
+        let (tx, result) = mpsc::channel();
+        let lifetime = Arc::new(());
+        let owner = Arc::downgrade(&lifetime);
+        let expires = Instant::now() + CHECK_TIMEOUT;
+        thread::Builder::new()
+            .spawn(move || {
+                if let Ok(home) = home_dir()
+                    && let Ok(Resolution::Verified(binary)) =
+                        resolve(Provider::Codex, &bin_dirs(&home), &|provider, path| {
+                            verify(provider, path, expires, &|| owner.strong_count() == 0)
+                        })
+                {
+                    let _ = tx.send(binary);
+                }
+            })
+            .ok()?;
+        Some(Self {
+            result,
+            expires,
+            _lifetime: lifetime,
+        })
+    }
+
+    fn finish(self) -> Option<(Executable, Instant)> {
+        let remaining = self.expires.checked_duration_since(Instant::now())?;
+        let binary = self.result.recv_timeout(remaining).ok()?;
+        Some((binary, self.expires))
+    }
+}
+
+fn resolve_live(
+    dirs: &[PathBuf],
+    prepared: Option<(Executable, Instant)>,
+    signed: &impl Fn(Provider, &Path) -> Result<bool, &'static str>,
+) -> Result<Executable, &'static str> {
+    // Search again so a changed symlink or a newly installed higher priority
+    // executable cannot inherit another binary's verification.
     let Resolution::Verified(binary) =
-        resolve(Provider::Codex, &bin_dirs(&home), &|provider, path| {
-            verify(provider, path, deadline, &|| false)
+        resolve_snapshot(Provider::Codex, dirs, &|provider, binary| {
+            if let Some((prior, expires)) = &prepared
+                && prior == binary
+                && Instant::now() < *expires
+            {
+                return Ok(true);
+            }
+            signed(provider, &binary.path)
         })?
     else {
         return Err(FAILED);
     };
+    Ok(binary)
+}
+
+pub(crate) fn live_command(
+    target: crate::recognition::Language,
+    root: &Path,
+    check: Option<LiveCheck>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Command, &'static str> {
+    check_cancelled(cancelled)?;
+    let home = home_dir()?;
+    // Pending work and any retry share the original post-Start budget.
+    let deadline = Instant::now() + CHECK_TIMEOUT;
+    let prepared = check.and_then(LiveCheck::finish);
+    check_cancelled(cancelled)?;
+    let binary = resolve_live(&bin_dirs(&home), prepared, &|provider, path| {
+        verify(provider, path, deadline, cancelled)
+    })?;
+    check_cancelled(cancelled)?;
     let isolated = root.join(".codex");
     fs::create_dir(&isolated).map_err(|_| FAILED)?;
     symlink(home.join(".codex/auth.json"), isolated.join("auth.json")).map_err(|_| FAILED)?;
@@ -281,6 +355,8 @@ pub(crate) fn live_command(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    #[cfg(test)]
+    cmd.env("CUETHREAD_PROFILE_STARTUP", "1");
     Ok(cmd)
 }
 
