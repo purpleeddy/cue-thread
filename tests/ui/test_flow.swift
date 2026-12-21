@@ -4,6 +4,7 @@ import Cocoa
 import WebKit
 
 let application = NSApplication.shared
+var currentCase = "loading"
 let output = CommandLine.arguments.dropFirst().first.map { URL(fileURLWithPath: $0) }
 if let output {
   try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -127,6 +128,8 @@ final class FlowTest: NSObject, WKNavigationDelegate {
   let view: WKWebView = {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
+    // The layout matrix runs offscreen. Keep JavaScript and layout active between evaluations.
+    if #available(macOS 14.0, *) { config.preferences.inactiveSchedulingPolicy = .none }
     return WKWebView(frame: NSRect(x: 0, y: 0, width: 520, height: 560), configuration: config)
   }()
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -425,6 +428,7 @@ final class FlowTest: NSObject, WKNavigationDelegate {
           }
         }
         for (screen, update, selectors) in screens {
+          currentCase = "\(screen)-\(theme)-\(width)"
           let name = "\(screen)-\(theme)-\(width)"
           let result =
             try await view.evaluateJavaScript(
@@ -1118,7 +1122,7 @@ final class FlowTest: NSObject, WKNavigationDelegate {
 let timeout: TimeInterval =
   ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" ? 180 : 60
 DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
-  print("WebKit timeout")
+  print("WebKit timeout in flow at", currentCase)
   exit(1)
 }
 MainActor.assumeIsolated {

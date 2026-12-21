@@ -6,6 +6,7 @@ import IOKit.hidsystem
 import WebKit
 
 let application = NSApplication.shared
+var currentCase = "loading"
 let arguments = CommandLine.arguments.dropFirst()
 let destination = arguments.first { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0) }
 if let destination {
@@ -42,6 +43,8 @@ final class ControlsTest: NSObject, WKNavigationDelegate {
   let view: WKWebView = {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
+    // The layout matrix runs offscreen. Keep JavaScript and layout active between evaluations.
+    if #available(macOS 14.0, *) { config.preferences.inactiveSchedulingPolicy = .none }
     return WKWebView(frame: NSRect(x: 0, y: 0, width: 520, height: 560), configuration: config)
   }()
   var platforms = ["macos", "windows", "linux"]
@@ -175,6 +178,7 @@ final class ControlsTest: NSObject, WKNavigationDelegate {
             "accurate", "accurateMenu",
             "inlineAsr", "inlineMt", "inlineLive", "inlineInstall",
           ] {
+            currentCase = "\(platform)-\(screen)-\(theme)-\(width)"
             let result =
               try await view.evaluateJavaScript(
                 "controlScreen('\(screen)','\(theme)',\(width))") as? String
@@ -209,7 +213,7 @@ final class ControlsTest: NSObject, WKNavigationDelegate {
   }
 }
 DispatchQueue.main.asyncAfter(deadline: .now() + 90) {
-  print("WebKit timeout")
+  print("WebKit timeout in controls at", currentCase)
   exit(1)
 }
 MainActor.assumeIsolated {
