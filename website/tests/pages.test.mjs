@@ -1,0 +1,128 @@
+import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { render } from '../src/pages.mjs'
+import { examples, speeches } from '../src/examples.mjs'
+
+const html = readFileSync('dist/index.html', 'utf8')
+
+test('Pages contains only Signal with project-relative resources', () => {
+  assert.match(html, /class="signal"/)
+  assert.deepEqual(
+    readdirSync('dist').filter((n) => n.endsWith('.html')),
+    ['index.html'],
+  )
+  assert.ok(existsSync('dist/.nojekyll'))
+  assert.doesNotMatch(html, /시안 비교|localhost|127\.0\.0\.1|studio\.webp|listening\.webp|undefined/)
+  for (const [, url] of html.matchAll(/(?:href|src|srcset|poster)="([^"]+)"/g)) {
+    if (url.startsWith('#')) assert.ok(html.includes('id="' + url.slice(1) + '"'), url)
+    else if (!url.startsWith('https://')) {
+      assert.ok(url.startsWith('./'), url)
+      assert.ok(existsSync('dist/' + url), url)
+    }
+  }
+  assert.match(html, /https:\/\/purpleeddy\.github\.io\/cue-thread\/share.jpg/)
+  assert.ok(existsSync('dist/share.jpg'))
+})
+
+test('Download links match README and packaged assets', () => {
+  const readme = readFileSync('../README.md', 'utf8')
+  const links = [...readme.matchAll(/^\[(?:mac|setup|zip|deb|sha)\]: (https:\/\/[^\s]+)/gm)]
+  assert.equal(links.length, 5)
+  for (const [, url] of links) assert.ok(html.includes('href="' + url + '"'), url)
+  assert.equal(html.match(/releases\/latest\/download\//g).length, 5)
+  assert.deepEqual(readFileSync('dist/meeting.mp4'), readFileSync('../docs/readme/meeting.mp4'))
+})
+
+test('All scenarios include bilingual cues and the initial example is static HTML', () => {
+  assert.equal(examples.length, 3)
+  assert.ok(html.includes(speeches(0)))
+  for (const [index, lines] of examples.entries()) {
+    assert.equal(lines.length, 3)
+    for (const [en, ko] of lines) {
+      assert.ok(speeches(index, 'en').includes(en))
+      assert.ok(speeches(index).includes(ko))
+    }
+  }
+})
+
+test('Drafts remain available in local preview', () => {
+  for (const name of ['paper', 'signal', 'studio']) {
+    const page = render(name)
+    assert.ok(page.includes('href="./compare.html"'))
+    assert.equal(page.match(/data-scene=/g).length, 3)
+  }
+})
+
+import { bilingualAvailable, latestTag } from '../src/release.mjs'
+
+test('Version follows the latest GitHub release without pinning downloads', async () => {
+  assert.equal(html.match(/data-version/g).length, 2)
+  for (const tag_name of ['v0.1.1', 'v12.10.3']) {
+    const tag = await latestTag(async (url) => {
+      assert.equal(url, 'https://api.github.com/repos/purpleeddy/cue-thread/releases/latest')
+      return Response.json({ tag_name, draft: false, prerelease: false })
+    })
+    assert.equal(tag, tag_name)
+    assert.ok(!html.includes(tag))
+  }
+})
+
+test('No stale number on rate limit, network failure, drafts or unexpected tags', async () => {
+  for (const response of [
+    new Response(null, { status: 403 }),
+    Response.json({ tag_name: 'v2.0.0', draft: true }),
+    Response.json({ tag_name: 'v1.0.0', prerelease: true }),
+    Response.json({ tag_name: '<b>bad</b>' }),
+    new Response('invalid'),
+  ])
+    assert.equal(await latestTag(async () => response), '')
+  assert.equal(
+    await latestTag(async () => {
+      throw new Error('offline')
+    }),
+    '',
+  )
+})
+
+test('Only translated lines can show a second language', () => {
+  for (const [index, counts] of [[0, [2, 1]], [1, [0, 3]], [2, [3, 0]]]) {
+    for (const [i, target] of ['ko', 'en'].entries()) {
+      const single = speeches(index, target)
+      assert.doesNotMatch(single, /<p /)
+      assert.equal(single.split('<strong lang="' + target + '">').length - 1, 3)
+      const dual = speeches(index, target, true)
+      assert.equal(dual.split('<p lang=').length - 1, counts[i])
+      assert.ok(!dual.includes('<p lang="' + target + '">'))
+    }
+  }
+})
+
+test('Preview is gated by the stable release, including numeric patch versions', () => {
+  for (const tag of ['', 'v0.1.1', 'v0.1.2-beta', 'v0.0.99']) assert.equal(bilingualAvailable(tag), false)
+  for (const tag of ['v0.1.2','v0.1.10','v0.2.0','v1.0.0']) assert.equal(bilingualAvailable(tag), true)
+  assert.match(html, /Mac용 0.1.2 미리보기/)
+  assert.doesNotMatch(html, /영어·한국어 자동/)
+})
+
+test('Standalone brand artwork includes its colors', () => {
+  const svg = readFileSync('dist/mark.svg', 'utf8')
+  assert.doesNotMatch(svg, /var\(--mark/)
+  assert.match(svg, /stop-color="#[a-f0-9]{6}"/i)
+})
+
+test('Labs identifies the private Mac build and explains audio consent separately from recording', () => {
+  const labs = html.match(/<section id="labs"[^>]*>([\s\S]*?)<\/section>/)?.[1]
+  assert.ok(labs)
+  assert.match(html, /href="#labs"/)
+  assert.match(labs, /Mac 개인용 빌드 전용/)
+  assert.match(labs, /공개 설치 파일에는 포함되지 않습니다/)
+  assert.match(labs, /실험실 → Codex Live/)
+  assert.match(labs, /유료 ChatGPT 계정/)
+  assert.match(labs, /시스템 소리와 항상 켜진 마이크 중 하나만/)
+  assert.match(labs, /OpenAI로 전송/)
+  assert.match(labs, /녹음을 꺼도 음성은 전송/)
+  assert.match(labs, /중지하면 기기 번역으로 돌아갑니다/)
+  assert.doesNotMatch(labs, /releases\/latest\/download/)
+  assert.doesNotMatch(html, /대화는 내 기기에만/)
+})

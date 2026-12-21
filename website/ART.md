@@ -1,0 +1,17 @@
+## PAPER — listening.webp
+
+Built-in image_gen, original prompt
+
+Use case: illustration-story. Single premium editorial spot illustration to be placed on warm ivory paper web page. Landscape 1.3:1, pure white flat background with breathing room. An expressive young adult Korean woman in side profile facing LEFT with chin lightly resting on one hand, immersed in listening to her open laptop on a very minimal desk. Wavy, slightly tousled dense black ink bob haircut, confident joyful calm smile, eyes looking down, rosy cheeks, oversized bright tomato red over-ear headphones and a cozy ivory sweater with nautical horizontal black stripes. Her sleeves are oversized and beautifully drawn. Laptop at left in soft pastel periwinkle blue with a quirky simple red asterisk sticker. A small black cat sleeping curled up on the desk at bottom right. A SINGLE loose vermilion cable from headphones curls through scene in a graceful loop. Three little sketchy ink sound marks and two tiny red hand drawn sparkles. Stylish sophisticated contemporary Japanese magazine illustration, handmade slightly wobbly black pen outlines with bold brushy black filled areas and crunchy crayon texture, risograph print, simple shapes, limited palette vermilion black and periwinkle, charming and iconic. No letters, no words, no typography anywhere. No setting or scenery or border. Isolated composition on white with all sides fading to completely pure white, nothing cropped.
+
+## STUDIO — studio.webp
+
+Built-in image_gen, original prompt
+
+Use case: stylized-concept. A gorgeous minimal abstract desktop wallpaper as if for the latest desktop OS, background image ONLY, landscape 3:2. Luminous pale almost white icy blue clear sky fills upper third, with close-up monumental overlapping sculptural satin waves in vivid rich ultramarine, periwinkle, azure and luminous white frosted glass. Flowing curved folds crossing from bottom left to broad sweeping high crest at upper right, like large soft sheets of translucent blue glass bending in the wind, bright sun along their edges casting exquisite smooth gradients into the folds. Intense dark cobalt shadows in the bottom right corner. Dreamlike macro, elegant controlled specular lighting, minimal clean premium art direction, peaceful and airy. Composition extends off all edges. No frame or text, no UI or objects or people, no horizon, no water or mountains, no noise, no particles.
+
+## PAPER — cat.webp
+
+Built-in image_gen, listening illustration as reference
+
+Use case: illustration-story. Image 1 is a style and recurring character reference from the same magazine. Create a NEW matching editorial spot illustration, square, on PURE WHITE, with only the little black cat from the reference. The cute black ink cat sits upright, facing slightly left wearing the same tomato-red oversized headphones over its ears, its tail curled sideways, with a pleased relaxed expression and happy closed eyes, tiny white whiskers and an amusingly serious pose. The cat sits on top of a small stack of two chunky unevenly stacked cream and pastel periwinkle blue books with simple details on the spines. A red cord snakes down from the headphones, curling in a single loose loop to the left, and two small red sketchy musical notes and tiny black hand-drawn marks float by its head. Simple iconic human-drawn ink strokes, crayon scuffs in the solid black, risograph. No person, no table, no laptop, nothing else. Centered with a small white margin around the entire drawing, no crop. No letters or text or watermark anywhere.
