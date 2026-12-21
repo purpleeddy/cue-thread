@@ -451,3 +451,21 @@ fn unselected_download_keeps_shared_translator_or_asr() {
     assert_eq!(scan["paths"].as_object().unwrap().len(), 1);
     assert!(scan["paths"]["balanced"].is_object());
 }
+
+#[test]
+fn trial_publishes_verified_components_without_selecting_or_reviving_profiles() {
+    let f = Fixture::new();
+    let scan = f.run("trial", "light").unwrap();
+    assert!(scan["paths"]["light"].is_object());
+    assert!(!f.root.join("selection.json").exists());
+    let selected = json!({"active":{"id":"light"},"previous":{"id":"balanced"}});
+    f.select(selected.clone());
+    f.run("trial", "balanced").unwrap();
+    assert_eq!(f.state(), selected);
+    let stale = json!({"active":{"id":"accurate"},"previous":{"id":"light"}});
+    f.select(stale.clone());
+    f.calls.take();
+    assert!(f.run("trial", "accurate").is_err());
+    assert!(f.calls.borrow().is_empty());
+    assert_eq!(f.state(), stale);
+}

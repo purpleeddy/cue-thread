@@ -399,3 +399,19 @@ fn packaged_worker_switches_installed_translators_without_activating_a_new_base(
     worker.join().unwrap();
     assert_eq!(std::fs::read(selection).unwrap(), before);
 }
+
+#[test]
+fn trial_stays_visible_when_a_quick_pick_changes_the_comparison() {
+    let mut chooser = Chooser::default();
+    let mut data = installed_catalog("efficient", "accurate");
+    data["tiers"] = json!(["light", "efficient", "accurate", "turbo_hy18q4"]);
+    data["trial"] = json!("turbo_hy18q4");
+    chooser.inventory(&data);
+    select(&mut chooser, "local:hy7q8", 0);
+    chooser.sync_comparison(&mut data);
+    assert_eq!(
+        data["tiers"],
+        json!(["light", "accurate", "maximum", "turbo_hy18q4"])
+    );
+    assert_eq!(data["active"], "efficient");
+}

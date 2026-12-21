@@ -136,7 +136,7 @@ pub(crate) fn is_removal_token(token: &str) -> bool {
 pub(crate) fn allows(action: &str, id: &str) -> bool {
     match action {
         "clear" => is_removal_token(id),
-        "activate" | "benchmark" | "download" | "remove_current" => is_profile(id),
+        "activate" | "benchmark" | "trial" | "download" | "remove_current" => is_profile(id),
         "install" | "resume" | "pause" | "cancel" | "remove" | "verify" => {
             id == "speaker" || is_profile(id)
         }

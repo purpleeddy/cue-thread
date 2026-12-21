@@ -124,6 +124,9 @@ enum Request {
     InstallModels {
         id: String,
     },
+    TrialModels {
+        id: String,
+    },
     DownloadModels {
         id: String,
     },
@@ -209,6 +212,7 @@ impl Request {
     fn model_action(&self) -> Option<(&'static str, &str, Option<&str>)> {
         let (action, id) = match self {
             Self::InstallModels { id } => ("install", id),
+            Self::TrialModels { id } => ("trial", id),
             Self::DownloadModels { id } => ("download", id),
             Self::ResumeInstall { id } => ("resume", id),
             Self::PauseInstall { id } => ("pause", id),
@@ -633,7 +637,7 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
         if let Some(id) = app.setup.next_transfer(&app.pipeline, now, &events) {
             app.model_view.installing = true;
             app.setup.launch(
-                "resume",
+                "resume_download",
                 id,
                 None,
                 events.clone(),
@@ -822,16 +826,26 @@ impl App {
             });
         } else {
             self.model_view.installing = true;
-            let stage = if matches!(action, "install" | "download" | "resume") {
+            let stage = if matches!(action, "install" | "trial" | "download" | "resume") {
                 "downloading"
             } else {
                 "verifying"
             };
+            let intent =
+                if action == "resume" && self.model_view.details["job"]["action"] == "trial" {
+                    "trial"
+                } else {
+                    action
+                };
             self.model_view.details["job"] = serde_json::json!({
-                "id":profile, "stage":stage, "action":action, "message":"모델 파일 확인 중"
+                "id":profile, "stage":stage, "action":intent, "message":"모델 파일 확인 중"
             });
             self.setup.launch(
-                action,
+                if action == "resume" && intent == "trial" {
+                    "resume_trial"
+                } else {
+                    action
+                },
                 id.into(),
                 removal_token.map(str::to_owned),
                 events.clone(),
@@ -1153,6 +1167,18 @@ impl App {
             Event::SetupFinished(result, ready) => {
                 self.setup.busy = false;
                 self.model_view.installing = false;
+                // Trial setup can fail before acquiring the operation lock or
+                // probing either engine. No selection was changed in that case.
+                if let Err(message) = &result
+                    && self.model_view.details["job"]["action"] == "trial"
+                    && models::model_root().is_ok()
+                {
+                    let job = &mut self.model_view.details["job"];
+                    *job = serde_json::json!({"id":job["id"],"action":"trial","stage":"error","message":message});
+                    self.model_view.message = message.clone();
+                    self.dirty = true;
+                    return;
+                }
                 #[cfg(feature = "private-cli")]
                 if result.is_err() || ready != (true, true) {
                     self.pipeline.chooser.external.reset_session();

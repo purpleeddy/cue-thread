@@ -634,7 +634,9 @@
       if (id === 'speaker') {
         browsing ||= selectionId(state.models) || '';
       } else {
-        if (clear || (modelMode === 'presets' && !switching)) browsing = '';
+        const testing = type === 'trial_models' || type === 'benchmark_models' ||
+          (type === 'resume_install' && state.models.job?.action === 'trial');
+        if (clear || (modelMode === 'presets' && !switching && !testing)) browsing = '';
         else if (id) browsing = id;
         pairNote = '';
       }
@@ -646,7 +648,7 @@
   }
 
   const fitLabels = {
-    get measured_good() { return [uiText('원활한 실행 확인'), uiText('실행 확인')]; },
+    get measured_good() { return [uiText('샘플 속도 검사 통과'), uiText('실행 확인')]; },
     get estimated_good() { return [uiText('원활한 실행 예상'), uiText('원활 예상')]; },
     get possible_lag() { return [uiText('자막 지연 가능'), uiText('지연 주의')]; },
     get unsupported() { return [uiText('실행 불가'), uiText('실행 불가')]; },
@@ -663,14 +665,14 @@
       profiles.push(modelCopy(profile));
     }
     const order = Array.isArray(models.tiers) ? models.tiers : [];
-    let tiers = [...new Set([...order, ...ids])].filter(id => ids.has(id)).slice(0, tierCount);
+    let tiers = [...new Set(order.length ? order : ids)].filter(id => ids.has(id)).slice(0, tierCount);
     const candidate = profiles.find(p => p.id === models.recommended);
     const base = profiles.find(p => p.id === models.active);
     const local = base && profiles.find(p => p.id === translations?.local_profile && p.installed && p.qwen === base.qwen);
     const current = models.hy === true && models.qwen === true ? (local || base)?.id : '';
     // Also handle older snapshots that compared only the installed default.
     if (current && current !== models.active && !tiers.includes(current)) {
-      const replaceable = id => id !== tiers[0] && id !== candidate?.id;
+      const replaceable = id => id !== tiers[0] && id !== candidate?.id && id !== models.trial;
       const displaced = tiers.find(id => id === models.active && replaceable(id)) ||
         tiers.slice().reverse().find(replaceable);
       tiers = [...ids].filter(id => id === current || (id !== displaced && tiers.includes(id)));
@@ -679,6 +681,7 @@
       ...models,
       profiles, tiers,
       current,
+      trial: tiers.includes(models.trial) && models.trial !== candidate?.id ? models.trial : '',
       recommended: tiers.includes(candidate?.id) && ['estimated_good', 'measured_good'].includes(candidate.suitability) ? candidate.id : '',
       speaker_profile: models.speaker_profile?.id === 'speaker' ? modelCopy(models.speaker_profile) : null,
       hy: models.hy === true, qwen: models.qwen === true,
@@ -690,7 +693,7 @@
   let modelMode = 'presets', pairNote = '', expandedProfile = '', removalNotice = '';
   function selectionId(m) {
     const ids = modelMode === 'presets' ? m.tiers : m.profiles.map(p => p.id);
-    return [browsing, m.recommended, m.current, m.active, m.tiers[0]].find(id => ids.includes(id));
+    return [browsing, m.recommended, m.trial, m.current, m.active, m.tiers[0]].find(id => ids.includes(id));
   }
   function selectModel(id, pairing = '') {
     if (!profileById(id) || jobBusy() || pendingModel) return;
@@ -823,6 +826,16 @@
   window.addEventListener('blur', stopWelcome);
   reducedMotion.addEventListener('change', stopWelcome);
 
+  function trialReason(reason) {
+    switch (reason) {
+      case 'memory': return uiText('메모리를 적게 쓰는 구성으로 속도를 확인합니다.');
+      case 'recognition': return uiText('음성 인식 지연이 줄어드는지 확인합니다.');
+      case 'translation': return uiText('번역 지연이 줄어드는지 확인합니다.');
+      case 'upgrade': return uiText('더 큰 모델도 빠르게 실행되는지 확인합니다.');
+      default: return uiText('내장 음성으로 속도를 확인합니다.');
+    }
+  }
+
   function setupPicker(card) {
     const picker = card.querySelector('.model-picker');
     const track = picker.querySelector('.model-track');
@@ -901,7 +914,7 @@
     return selected => {
       const m = state.models;
       const key = selected && JSON.stringify([document.documentElement.lang, state.language?.target, selected.id, m.tiers.map(profileById), m.active, m.current, m.recommended,
-        m.reason, m.free_bytes, m.hy, m.qwen]);
+        m.trial, m.trial_reason, m.reason, m.free_bytes, m.hy, m.qwen]);
       if (lastRender === key) return;
       lastRender = key;
       picker.hidden = !selected;
@@ -922,7 +935,7 @@
         slide.hidden = option.hidden = !id;
         if (!id) {
           slide.classList.remove('selected');
-          option.classList.remove('recommended');
+          option.classList.remove('recommended', 'trial');
           option.setAttribute('aria-pressed', 'false');
           continue;
         }
@@ -937,6 +950,9 @@
         slide.dataset.offset = Math.max(-2, Math.min(offset, 2));
         option.dataset.fit = load ? 'possible_lag' : p.suitability || 'unknown';
         option.classList.toggle('recommended', id === m.recommended);
+        const trial = id === m.trial;
+        option.classList.toggle('trial', trial);
+        slide.classList.toggle('trial', trial);
         const direct = p.preset === false;
         option.classList.toggle('direct', direct);
         slide.classList.toggle('direct', direct);
@@ -947,14 +963,14 @@
         setText(slide.querySelector('.model-tag'), tag);
         setText(slide.querySelector('strong'), p.name);
         const caution = ['possible_lag', 'unknown', 'unsupported'].includes(p.suitability);
-        const copy = caution ? p.suitability_reason : id === m.recommended ? text(m.reason).replace(/^예상 추천 · /, '') : '';
+        const copy = trial ? trialReason(m.trial_reason) : caution ? p.suitability_reason : id === m.recommended ? text(m.reason).replace(/^예상 추천 · /, '') : '';
         const reason = load && measuredTime(p.final_ms) ? uiText('샘플 번역 지연 ') + measuredTime(p.final_ms)
           : copy || text(p.description) || text(p.reason);
         const reasonLabel = slide.querySelector('.model-reason');
         setText(reasonLabel, reason);
         reasonLabel.title = load && measuredTime(p.final_ms) ? delayHelp() : '';
         setText(slide.querySelector('.model-load-warning'), load);
-        setText(option.querySelector('.model-fit'), load ? uiText('여유 적음') : fit[1]);
+        setText(option.querySelector('.model-fit'), load ? uiText('여유 적음') : trial ? uiText('검사 후보') : fit[1]);
         if (isSelected) {
           const names = parts.map(part => part.label + ' ' + part.name);
           setText(announcement, [label, ...names, reason].join('. '));
@@ -997,6 +1013,11 @@
     if (!profile) return ['analyze_device', uiText('기기 다시 분석')];
     if (job.stage === 'paused') return ['resume_install', uiText('이어서 받기')];
     if (job.stage === 'downloading') return ['pause_install', uiText('일시 정지')];
+    if (job.action === 'trial' ||
+        (profile.id === state.models.trial && (!job.action || ['install', 'activate'].includes(job.action) ||
+          (job.action === 'verify' && !profile.installed)))) {
+      return profile.installed ? ['benchmark_models', uiText('성능 측정')] : ['trial_models', uiText('다운로드 후 검사')];
+    }
     // A failed execution needs a successful test before it can be selected.
     // A file check alone cannot restore a failed benchmark.
     if (profile.installed && profile.failed && (!job.action || ['install', 'activate', 'benchmark'].includes(job.action))) {
@@ -1035,6 +1056,11 @@
     const m = state.models, job = m.job || {};
     const busy = jobBusy();
     const failed = job.stage === 'error' && dismissedError !== JSON.stringify(job);
+    // A completed test can change the comparison list. Keep its result in view.
+    if (modelMode === 'presets' && job.stage === 'ready' && ['trial', 'benchmark'].includes(job.action) &&
+        browsing === job.id && profileById(browsing)?.installed && !m.tiers.includes(browsing)) {
+      modelMode = 'custom';
+    }
     const profile = busy || failed ? profileById(job.id) : profileById(selectionId(m));
     const name = job.action === 'clear' ? uiText('모델 삭제') : job.action === 'move' ? uiText('모델 저장 위치') :
       profile?.name || (job.id === 'speaker' ? uiText('화자 구분') : uiText('음성 인식과 번역'));
@@ -1049,7 +1075,7 @@
     ui.card.classList.toggle('choosing', choosing);
     renderCustom(choosing ? profile : null);
     const live = state.phase === 'live';
-    ui.download.hidden = !(customMode || live) || !choosing || profile.installed || current;
+    ui.download.hidden = (!live && profile?.id === m.trial) || !(customMode || live) || !choosing || profile.installed || current;
     ui.download.dataset.id = profile?.id || '';
     ui.download.disabled = modelLocked('download_models', profile?.id) ||
       !profile?.available || !enoughSpace(profile) || profile.suitability === 'unsupported';
@@ -1057,7 +1083,8 @@
     const transfer = ['downloading', 'paused'].includes(job.stage);
     const total = finiteMs(job.total);
     const received = finiteMs(job.received);
-    const showSpace = profile && !profile.installed && !current && !transfer;
+    const pausedTrial = job.stage === 'paused' && job.action === 'trial';
+    const showSpace = profile && !profile.installed && !current && (!transfer || pausedTrial);
     const checking = !m.device && !m.reason && !m.profiles?.length && !failed;
     const device = text(m.device_overview) || text(m.device);
     setText(ui.device, [device, Number.isFinite(m.free_bytes) && uiText('디스크 여유 ') + size(m.free_bytes)].filter(Boolean).join('  ·  '));
@@ -1081,22 +1108,26 @@
     const warning = choosing && profile.id === warningId;
     const note = completionMessage(job);
     const completion = note && [profileById(job.id)?.name, note].filter(Boolean).join(' · ');
+    const trial = choosing && profile.id === m.trial;
+    const manual = choosing && modelMode === 'presets' && !browsing && !m.recommended && !m.trial && !m.current && !m.active;
     const guidance = live ? uiText('번역을 중지한 뒤 모델을 변경하세요.') :
+      trial ? uiText('영어 샘플로 속도를 검사합니다. 기본 구성은 바뀌지 않습니다.') :
+      manual ? [m.reason !== profile.suitability_reason && text(m.reason), uiText('위에서 구성을 직접 선택하세요.')].filter(Boolean).join(' ') :
       !m.recommended && m.reason !== profile?.suitability_reason ? text(m.reason) : '';
     setText(ui.message, warning ? uiText('자막이 늦게 표시될 수 있습니다. 계속할까요?') :
       choosing ? (completion || guidance) : message);
     ui.message.classList.toggle('warning', warning);
-    ui.cancel.hidden = !transfer && !(failed && ['install', 'download'].includes(job.action) && !profile?.installed);
+    ui.cancel.hidden = !transfer && !(failed && ['install', 'download', 'trial'].includes(job.action) && !profile?.installed);
     ui.cancel.disabled = modelLocked('cancel_install', job.id);
     setText(ui.cancel, job.action === 'download' ? uiText('다운로드 취소') : uiText('설치 취소'));
     const [command, label] = setupAction(profile, failed || busy ? job : {});
-    ui.primary.hidden = library || !command || checking || (current && !profile.failed) || (live && choosing) ||
+    ui.primary.hidden = manual || library || !command || checking || (current && !profile.failed) || (live && choosing) ||
       (busy && !transfer) || command === 'analyze_device';
     ui.primary.dataset.command = command;
     ui.primary.dataset.id = (busy || failed) && job.id ? job.id : profile?.id || '';
-    ui.primary.disabled = modelLocked(command, ui.primary.dataset.id) ||
+    ui.primary.disabled = manual || modelLocked(command, ui.primary.dataset.id) ||
       (choosing && (!profile.available || profile.suitability === 'unsupported')) ||
-      (['install_models', 'download_models', 'resume_install'].includes(command) && (!profile?.available || !enoughSpace(profile)));
+      (['install_models', 'trial_models', 'download_models', 'resume_install'].includes(command) && (!profile?.available || !enoughSpace(profile)));
     const installLabel = customMode && choosing && command === 'install_models' ? uiText('설치 후 사용') : label;
     setText(ui.primary, warning ? (profile.installed ? uiText('계속 사용하기') : uiText('계속 설치하기')) : installLabel);
   }
@@ -1139,7 +1170,7 @@
     setText($('custom-fit'), recommendationTag(profile) || fit[0]);
     $('custom-reason').classList.toggle('warning', !!profile.load_warning);
     setText($('custom-reason'), text(profile.load_warning) ||
-      (good ? '' : text(profile.suitability_reason) || text(profile.reason) || text(profile.description)));
+      (profile.id === models.trial ? trialReason(models.trial_reason) : good ? '' : text(profile.suitability_reason) || text(profile.reason) || text(profile.description)));
   }
   function setModelMode(mode) {
     if (jobBusy() || pendingModel) return;
@@ -1212,6 +1243,7 @@
     return '';
   }
   function recommendationTag(p) {
+    if (p.id === state.models.trial) return uiText('검사 후보');
     return p.id === state.models.recommended &&
       (p.suitability === 'measured_good' ? uiText('측정 결과 추천') : uiText('예상 추천'));
   }
@@ -1547,7 +1579,9 @@
       active() ? uiText('번역을 중지한 뒤 변경하세요.') : jobBusy() ? uiText('모델 작업이 끝난 뒤 변경하세요.') : '');
     $('folder-status').classList.toggle('error', moving && m.job.stage === 'error');
     setText($('analyze-device'), m.scanning ? uiText('기기 확인 중') : uiText('기기 다시 분석'));
-    $('analyze-device').disabled = managing || (!m.device && !m.reason && !m.profiles?.length && !m.job?.message);
+    // A paused trial has no worker. Rescanning refreshes free space and preserves its pending transfer.
+    const canRescan = !m.installing && m.job?.stage === 'paused' && m.job.action === 'trial';
+    $('analyze-device').disabled = locked || (jobBusy() && !canRescan) || (!m.device && !m.reason && !m.profiles?.length && !m.job?.message);
     setText($('device-info'), text(m.device));
     setText($('manage-help'), active() ? uiText('번역을 중지한 뒤 모델을 관리할 수 있습니다.') : '');
   }
@@ -2377,7 +2411,7 @@
     const measured = !state.models.job?.reused_measurement && !recording && !state.translations?.automatic && state.models.job?.stage === 'ready'
       && state.models.job.id === state.models.current && state.models.job.measurement;
     const slower = measured && (measured.slow || measured.limited);
-    const suggested = profileById(state.models.recommended);
+    const suggested = profileById(state.models.recommended || state.models.trial);
     const preset = measured && uiText(state.translations?.items.find(item => item.id === state.translations.local)?.preset);
     const readyTitle = preset ? '‘' + preset + uiText('’ 구성 준비 완료') : uiText('번역 준비 완료');
     setText($('empty-title'), slower ? uiText('자막이 늦게 표시될 수 있습니다') : noInputs() ? uiText('번역할 소리를 선택하세요') : measured ? readyTitle : uiText('실시간 번역'));
@@ -2733,11 +2767,11 @@
     const current = models.current || models.active;
     const installed = [models.job?.id, models.previous, models.recommended, ...(models.profiles || []).map(p => p.id)]
       .find(id => id !== 'speaker' && profileById(id)?.installed);
-    browsing = preferred || (modelsMissing() && !current && installed) || (!modelsMissing() && profileById(current) ? current : '');
+    browsing = preferred || (modelsMissing() && !current && !models.recommended && !models.trial && installed) || (!modelsMissing() && profileById(current) ? current : '');
     // Use selectionId's normal fallback to the current pair when the device
     // cannot recommend a preset (for example, under memory pressure).
     if (mode === 'presets') browsing = '';
-    const direct = browsing && (profileById(browsing)?.preset === false || !models.tiers.includes(browsing));
+    const direct = browsing && !models.tiers.includes(browsing);
     modelMode = mode || (direct ? 'custom' : 'presets');
     warningId = pairNote = expandedProfile = removalNotice = '';
     $('model-details').open = false;
@@ -2757,7 +2791,7 @@
       if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
     });
   }
-  $('suggest-model').addEventListener('click', () => openModelSettings(state.models.recommended));
+  $('suggest-model').addEventListener('click', () => openModelSettings(state.models.recommended || state.models.trial));
   dom.models.addEventListener('close', () => {
     if (dom.models.open) return;
     if (switching) switching.dialog = false;
@@ -2806,7 +2840,7 @@
   dom.recovery.addEventListener('click', () => {
     const action = recoveryAction();
     if (action === 'models' || action === 'lag') {
-      openModelSettings(action === 'lag' ? 'light' : undefined);
+      openModelSettings(action === 'lag' ? state.models.recommended || state.models.trial : undefined);
       return;
     }
     if (action === 'permissions' || action === 'microphone_permissions') {

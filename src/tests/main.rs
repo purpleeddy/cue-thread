@@ -1295,3 +1295,35 @@ fn desktop_clears_hidden_input_overrides_for_both_targets_only() {
     assert_eq!(saved["other"]["recognition"], "auto");
     assert!(load().bilingual);
 }
+
+#[test]
+fn an_early_trial_failure_preserves_the_working_pair_and_retry_intent() {
+    let (events, _) = mpsc::channel();
+    let mut app = App::new(
+        Arc::new(AtomicU64::new(0)),
+        mpsc::channel().0,
+        mpsc::channel().0,
+        mpsc::sync_channel(1).0,
+        Arc::new(capture::Silent),
+        Models::new(),
+    );
+    app.model_view.hy = true;
+    app.model_view.qwen = true;
+    app.model_view.installing = true;
+    app.model_view.details = serde_json::json!({
+        "active":"light", "job":{"action":"trial","id":"turbo_hy18q4","stage":"downloading"}
+    });
+    app.handle(
+        Event::SetupFinished(Err("busy".into()), (false, false)),
+        &events,
+        Instant::now(),
+    );
+    assert!(app.model_view.hy && app.model_view.qwen && !app.model_view.installing);
+    assert_eq!(app.model_view.details["active"], "light");
+    assert_eq!(
+        app.model_view.details["job"],
+        serde_json::json!({
+            "action":"trial","id":"turbo_hy18q4","stage":"error","message":"busy"
+        })
+    );
+}

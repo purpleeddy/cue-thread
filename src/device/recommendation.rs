@@ -8,7 +8,7 @@ const ASR_MARGIN: f64 = 0.8;
 const FIRST_MARGIN_MS: u64 = 3_600;
 const FINAL_MARGIN_MS: u64 = 1_600;
 
-fn tight_recognition(sample: &Value) -> bool {
+pub(super) fn tight_recognition(sample: &Value) -> bool {
     sample["asr_ratio"]
         .as_f64()
         .is_some_and(|ratio| ratio >= ASR_MARGIN)
@@ -33,7 +33,7 @@ fn translator_bytes(p: &Value) -> Option<u64> {
         .or_else(|| catalog::component_bytes(p["hy"].as_str()?))
 }
 
-fn related_warning(candidate: &Value, profiles: &[Value]) -> Option<&'static str> {
+pub(super) fn related_warning(candidate: &Value, profiles: &[Value]) -> Option<&'static str> {
     // A completed test of this exact pair is stronger evidence than an estimate
     // from its neighbors. Do not overwrite its own diagnosis.
     if !candidate["slow"].is_null() || candidate["failed"] == true {
@@ -56,7 +56,7 @@ fn related_warning(candidate: &Value, profiles: &[Value]) -> Option<&'static str
     None
 }
 
-fn enough_disk(p: &Value, free: u64) -> bool {
+pub(super) fn enough_disk(p: &Value, free: u64) -> bool {
     p["installed"] == true || p["required_bytes"].as_u64().is_some_and(|n| n <= free)
 }
 
@@ -65,6 +65,8 @@ fn measured(p: &Value) -> bool {
         && p["suitability"] == "measured_good"
         && p["slow"] == false
         && p["final_ms"].is_u64()
+        && p["first_ms"].is_u64()
+        && p["asr_ratio"].as_f64().is_some_and(|r| r > 0.)
 }
 
 fn predicted_reason(id: &str, cpu_only: bool) -> &'static str {
@@ -75,7 +77,7 @@ fn predicted_reason(id: &str, cpu_only: bool) -> &'static str {
         "efficient" => "1.7B로 음성을 인식하고 번역은 4비트로 처리해 메모리를 아껴요.",
         "balanced" if cpu_only => "CPU 부하를 줄이기 위해 작은 인식 모델과 8비트 번역을 함께 써요.",
         "balanced" => "음성 인식 부담을 낮추면서 번역은 8비트 정밀도를 유지해요.",
-        _ => "메모리와 저장 공간을 가장 적게 쓰는 구성이에요.",
+        _ => "기본 구성 중 메모리와 저장 공간을 가장 적게 써요.",
     }
 }
 
@@ -192,7 +194,27 @@ impl Device {
                 }
                 _ => &["balanced", "light"],
             };
-            if let Some(id) = lighter.iter().copied().find(|id| find(id).is_some()) {
+            if let Some(id) = lighter.iter().copied().find(|id| {
+                let Some(candidate) = find(id) else {
+                    return false;
+                };
+                // If a complete local sample identifies a bottleneck, change
+                // one stage. A measured alternative above can still win.
+                let Some(source) = current.filter(|p| {
+                    p["final_ms"].is_u64() && p["asr_ratio"].is_number() && Self::limited_sample(p)
+                }) else {
+                    return true;
+                };
+                if tight_recognition(source) {
+                    return source["hy"] == candidate["hy"]
+                        && source["qwen"] != candidate["qwen"]
+                        && source["qwen"] != "wsmall";
+                }
+                source["qwen"] == candidate["qwen"]
+                    && translator_bytes(candidate)
+                        .zip(translator_bytes(source))
+                        .is_some_and(|(to, from)| to < from)
+            }) {
                 return (
                     id.into(),
                     "최근 실행 검사 결과를 반영해 더 가벼운 구성을 권합니다.".into(),
@@ -208,11 +230,12 @@ impl Device {
             if let Some((id, p)) = presets.clone().find(|(_, p)| measured(p)) {
                 return (id.into(), measured_reason(p));
             }
-            // Keep an eligible, tested direct selection ahead of estimates.
-            // Other custom pairs remain fallback options.
+            // Preserve an explicitly chosen, tested direct selection.
             if let Some(p) = find(active).filter(|p| measured(p)) {
                 return (active.to_owned(), measured_reason(p));
             }
+            // A short speed test is not an accuracy comparison. Keep a
+            // non-selected custom pair as a fallback behind safe presets.
             if let Some((id, _)) = presets.next() {
                 return (
                     id.into(),

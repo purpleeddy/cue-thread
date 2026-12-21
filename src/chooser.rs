@@ -218,7 +218,12 @@ impl Chooser {
             models["recommended"].as_str().unwrap_or_default(),
             current,
         );
-        models["tiers"] = json!(comparison);
+        models["tiers"] = json!(crate::device::Device::include_trial(
+            comparison,
+            models["recommended"].as_str().unwrap_or_default(),
+            current,
+            models["trial"].as_str().unwrap_or_default(),
+        ));
     }
 
     fn record_choice(&mut self, boundary: i64) {

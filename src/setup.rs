@@ -1,4 +1,4 @@
-//! One background operation at a time. Only an explicit install can use the network.
+//! One background operation at a time. Only explicit transfers can use the network.
 //! The old active.json remains readable by CueThread 0.1.x.
 use crate::{
     Event,
@@ -232,11 +232,13 @@ impl Manager {
     }
 }
 fn pending_action(saved: &Value) -> &'static str {
-    if saved["action"] == "download" {
-        "download"
-    } else {
+    match saved.get("action") {
+        Some(action) if action == "trial" => "trial",
+        Some(action) if action == "download" => "download",
+        Some(action) if action == "install" => "install",
         // Older pending files predate download-only mode.
-        "install"
+        None => "install",
+        Some(_) => "unknown",
     }
 }
 
@@ -292,6 +294,30 @@ impl Task<'_> {
         )
     }
 
+    fn save_sample(
+        &self,
+        root: &Path,
+        action: &str,
+        state: &mut Value,
+        stats: &Value,
+        before: &str,
+        keep: bool,
+    ) -> Result<bool> {
+        let select = matches!(action, "install" | "activate") && !keep;
+        let was_previous = state["previous"]["id"] == self.id;
+        if select {
+            if before != self.id && !before.is_empty() {
+                state["previous"] = json!({"id":before});
+            } else if was_previous {
+                state["previous"] = Value::Null;
+            }
+            state["active"] = json!({"id":self.id});
+        }
+        state["measurements"][self.id] = stats.clone();
+        models::atomic_write(&root.join("selection.json"), state.to_string().as_bytes())?;
+        Ok(select && (before != self.id || was_previous))
+    }
+
     fn execute(&self, root: &Path, action: &str, state: &mut Value) -> Result<(Value, Value)> {
         let command = match action {
             "activate" | "benchmark" => "verify",
@@ -323,7 +349,7 @@ impl Task<'_> {
                 }
                 job["message"] = json!("화자 구분 준비를 마쳤습니다.");
             }
-            "install" | "activate" | "benchmark" => {
+            "install" | "activate" | "benchmark" | "trial" => {
                 let cached = reusable_sample(action, &state["measurements"][self.id]);
                 let paths = &scan["paths"][self.id];
                 let result = Models::for_candidate(root, paths).and_then(|mut models| {
@@ -351,20 +377,10 @@ impl Task<'_> {
                 }
                 let limited = stats["limited"] == true;
                 let before = active_id(&scan, state).to_owned();
-                let was_previous = state["previous"]["id"] == self.id;
                 let keep =
                     limited && !before.is_empty() && before != self.id && action == "install";
-                if action != "benchmark" && !keep {
-                    if before != self.id && !before.is_empty() {
-                        state["previous"] = json!({"id":before});
-                    } else if was_previous {
-                        state["previous"] = Value::Null;
-                    }
-                    state["active"] = json!({"id":self.id});
-                }
-                state["measurements"][self.id] = stats.clone();
-                models::atomic_write(&root.join("selection.json"), state.to_string().as_bytes())?;
-                if action != "benchmark" && !keep && (before != self.id || was_previous) {
+                let changed = self.save_sample(root, action, state, &stats, &before, keep)?;
+                if changed {
                     // Refresh removal previews with the new active and previous profiles.
                     scan = self.script(root, "scan")?;
                 }
@@ -405,7 +421,15 @@ impl Task<'_> {
         action: &str,
         probe: Option<(&mut Models, &mut (bool, bool))>,
     ) -> Result<Value> {
-        if action != "scan" && !crate::catalog::allows(action, self.id) {
+        // Bind the intent observed in this window to the operation under
+        // lock. Another window may have replaced the same ID's pending file.
+        let resume = match action {
+            "resume" => Some("install"),
+            "resume_trial" => Some("trial"),
+            "resume_download" => Some("download"),
+            _ => None,
+        };
+        if action != "scan" && !crate::catalog::allows(resume.unwrap_or(action), self.id) {
             return Err("등록되지 않은 모델입니다.".into());
         }
         let _operation = (action != "scan")
@@ -422,19 +446,22 @@ impl Task<'_> {
         bind_measurements(&mut state, &device);
         retain_current_measurements(&mut state, catalog()?);
         let pending = root.join("pending.json");
-        let action = if action == "resume" {
+        let action = if let Some(intent) = resume {
             let saved = read_json(&pending);
-            if saved["id"] != self.id {
+            if saved["id"] != self.id || pending_action(&saved) != intent {
                 return Err("이어받을 모델을 다시 확인하세요.".into());
             }
-            pending_action(&saved)
+            intent
         } else {
             action
         };
-        let transfer = matches!(action, "install" | "download");
+        let transfer = matches!(action, "install" | "download" | "trial");
         if transfer {
-            if pending.exists() && read_json(&pending)["id"] != self.id {
-                return Err("기존 다운로드를 마치거나 취소하세요.".into());
+            if pending.exists() {
+                let saved = read_json(&pending);
+                if saved["id"] != self.id || pending_action(&saved) != action {
+                    return Err("기존 다운로드를 마치거나 취소하세요.".into());
+                }
             }
             models::atomic_write(
                 &pending,
@@ -468,7 +495,7 @@ impl Task<'_> {
         if action == "clear" {
             job["id"] = json!("");
         }
-        if transfer || action == "clear" {
+        if transfer || matches!(action, "clear" | "benchmark") {
             job["action"] = json!(action);
         }
         if (transfer && job["stage"] != "paused")
@@ -543,18 +570,22 @@ impl Task<'_> {
                 job = json!({"stage":"idle"});
             }
         }
-        let (mut recommended, mut reason) = device.recommend(
-            &list,
-            active,
-            slow,
-            scan["free_bytes"].as_u64().unwrap_or_default(),
-        );
+        let free = scan["free_bytes"].as_u64().unwrap_or_default();
+        let (mut recommended, mut reason) = device.recommend(&list, active, slow, free);
+        // The store refuses a trial that could revive a damaged selection.
+        let stale_selection = state["active"].is_object() && state["active"]["id"] != active;
+        let mut trial = if stale_selection || job["stage"] == "error" && job["id"].is_null() {
+            None
+        } else {
+            device.trial_candidate(&list, active, &recommended, free)
+        };
         if let Some((models, ready)) = probe {
             *ready = models.probe_inventory(&scan["paths"][active]);
             if !active.is_empty()
                 && let Some(issue) = runtime_issue(*ready)
             {
                 recommended.clear();
+                trial = None;
                 reason = issue.into();
                 // An actual failed launch supersedes an earlier successful sample.
                 if let Some(p) = list.iter_mut().find(|p| p["id"] == active) {
@@ -564,10 +595,17 @@ impl Task<'_> {
                 }
             }
         }
+        let (trial, trial_reason) = trial.unwrap_or_default();
+        let tiers = Device::include_trial(
+            device.display_tiers(&recommended, active),
+            &recommended,
+            active,
+            trial,
+        );
         Ok(
             json!({"custom_folder":root.join(".cuethread-store").is_file(),
                 "model_folder":if root.join(".cuethread-store").is_file() {root.parent().and_then(Path::file_name).and_then(|s|s.to_str()).unwrap_or("사용자 지정")}else{"기본 위치"},
-                "unique_bytes":unique_bytes,"tiers":device.display_tiers(&recommended, active),"profiles":list,"speaker_profile":scan["speaker"],"speaker":scan["speaker"]["installed"],
+                "unique_bytes":unique_bytes,"tiers":tiers,"trial":trial,"trial_reason":trial_reason,"profiles":list,"speaker_profile":scan["speaker"],"speaker":scan["speaker"]["installed"],
             "active":active,"previous":crate::inventory::selected_id(&state,"previous"),"recommended":recommended,"reason":reason,
             "clear_bytes":scan["clear_bytes"],"clear_profiles":scan["clear_profiles"],"clear_keys":scan["clear_keys"],
             "clear_token":scan["clear_token"],"clear_reason":scan["clear_reason"],
@@ -673,7 +711,14 @@ mod tests {
     fn only_verified_switches_reuse_complete_successful_measurements() {
         let measured = json!({"slow":false,"first_ms":800,"final_ms":220,"asr_ratio":0.4});
         assert!(reusable_sample("activate", &measured));
-        for action in ["benchmark", "install", "verify", "download", "scan"] {
+        for action in [
+            "benchmark",
+            "install",
+            "trial",
+            "verify",
+            "download",
+            "scan",
+        ] {
             assert!(!reusable_sample(action, &measured));
         }
         for invalid in [
@@ -958,6 +1003,136 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires CUETHREAD_TEST_EXECUTABLE and local CUETHREAD_TEST_TRIAL_FIXTURES containing wsmall and hy18q4"]
+    fn offline_trial_uses_real_engines_without_activating_the_pair() {
+        let source =
+            std::path::PathBuf::from(std::env::var_os("CUETHREAD_TEST_TRIAL_FIXTURES").unwrap());
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let id = "wsmall_hy18q4";
+        for key in ["wsmall", "hy18q4"] {
+            let folder = root.join("components").join(key);
+            fs::create_dir_all(&folder).unwrap();
+            for f in catalog().unwrap()["components"][key]["files"]
+                .as_array()
+                .unwrap()
+            {
+                let name = f["path"].as_str().unwrap();
+                fs::copy(source.join(key).join(name), folder.join(name)).unwrap();
+            }
+        }
+        let (events, _) = mpsc::channel();
+        let task = Task {
+            events: &events,
+            id,
+            removal_token: None,
+            signal: Arc::default(),
+        };
+        // Check complete pinned files before entering a transfer-capable action.
+        let scan = task.script(root, "verify").unwrap();
+        assert!(scan["paths"][id]["qwen"].is_string());
+        for action in ["trial", "benchmark"] {
+            let result = task.run(root, action, None).unwrap();
+            let job = &result["job"];
+            eprintln!("{job}");
+            assert_eq!(job["stage"], "ready");
+            assert_eq!(job["action"], action);
+            assert!(complete_sample(&job["measurement"]));
+            assert_eq!(result["active"], "");
+            let state = read_json(&root.join("selection.json"));
+            assert!(state["active"]["id"].is_null() && state["previous"]["id"].is_null());
+            assert!(complete_sample(&state["measurements"][id]));
+            assert!(!root.join("pending.json").exists());
+        }
+    }
+
+    #[test]
+    fn trial_records_fast_slow_and_failed_samples_without_selecting() {
+        let (tx, _) = mpsc::channel();
+        let task = Task {
+            events: &tx,
+            id: "light",
+            removal_token: None,
+            signal: Arc::default(),
+        };
+        for initial in [
+            json!({}),
+            json!({"active":false}),
+            json!({"active":{"id":"balanced"},"previous":{"id":"light"}}),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            let root = folder.path();
+            let mut state = initial.clone();
+            let before = initial["active"]["id"].as_str().unwrap_or_default();
+            for slow in [false, true] {
+                let sample = json!({"slow":slow,"asr_ratio":0.4,"final_ms":550,"first_ms":800});
+                let stats = checked_sample(root, &mut state, task.id, Ok(sample), false).unwrap();
+                assert!(
+                    !task
+                        .save_sample(root, "trial", &mut state, &stats, before, false)
+                        .unwrap()
+                );
+                let saved = setup_selection(root).unwrap();
+                assert_eq!(saved["measurements"]["light"]["slow"], slow);
+                for key in ["active", "previous"] {
+                    assert_eq!(saved.get(key), initial.get(key));
+                }
+            }
+            assert!(
+                checked_sample(root, &mut state, task.id, Err("runtime".into()), false).is_err()
+            );
+            let saved = setup_selection(root).unwrap();
+            assert_eq!(saved["measurements"]["light"]["failed"], true);
+            for key in ["active", "previous"] {
+                assert_eq!(saved.get(key), initial.get(key));
+            }
+        }
+    }
+
+    #[test]
+    fn trial_keeps_its_intent_across_scan_resume_and_failed_retry() {
+        let request: crate::Request =
+            serde_json::from_value(json!({"type":"trial_models","id":"light"})).unwrap();
+        assert_eq!(request.model_action(), Some(("trial", "light", None)));
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (tx, _) = mpsc::channel();
+        let task = Task {
+            events: &tx,
+            id: "light",
+            removal_token: None,
+            signal: Arc::new(AtomicU64::new(PAUSE)),
+        };
+        // Fail before any transfer even after clearing the pause signal.
+        fs::create_dir(root.join(".models.lock")).unwrap();
+        for action in ["trial", "scan", "resume_trial"] {
+            let details = task.run(root, action, None).unwrap();
+            assert_eq!(details["job"]["stage"], "paused");
+            assert_eq!(details["job"]["action"], "trial");
+        }
+        for action in ["install", "download"] {
+            assert!(task.run(root, action, None).is_err());
+            assert_eq!(read_json(&root.join("pending.json"))["action"], "trial");
+        }
+        let pending = root.join("pending.json");
+        assert!(task.run(root, "resume", None).is_err());
+        fs::write(&pending, br#"{"id":"light","action":"install"}"#).unwrap();
+        for action in ["resume_trial", "resume_download"] {
+            assert!(task.run(root, action, None).is_err());
+            assert_eq!(read_json(&pending)["action"], "install");
+        }
+        fs::write(&pending, br#"{"id":"light","action":"trial"}"#).unwrap();
+        task.signal.store(0, Ordering::Release);
+        for action in ["resume_trial", "trial"] {
+            let details = task.run(root, action, None).unwrap();
+            assert_eq!(details["job"]["stage"], "error");
+            assert_eq!(details["job"]["action"], "trial");
+            assert!(!root.join("pending.json").exists());
+            assert!(!root.join("selection.json").exists());
+        }
+    }
+
+    #[test]
     fn unknown_install_cannot_overwrite_pending_selection() {
         let root = std::env::temp_dir().join(format!("ct-unknown-install-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
@@ -968,6 +1143,7 @@ mod tests {
             ("unknown", "install"),
             ("speaker", "activate"),
             ("speaker", "benchmark"),
+            ("speaker", "trial"),
         ] {
             let task = Task {
                 events: &tx,

@@ -274,7 +274,7 @@ fn only_explicit_transfer_jobs_can_construct_a_downloader() {
     ] {
         assert!(!f.request(action, "light").transfers());
     }
-    for action in ["install", "stage", "download"] {
+    for action in ["install", "stage", "download", "trial"] {
         assert!(f.request(action, "light").transfers());
     }
 }

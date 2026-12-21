@@ -1942,6 +1942,10 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
   padding: 2px 9px;
   border-radius: 20px;
 }
+.model-slide.trial .model-tag {
+  color: var(--status-warning);
+  background: var(--status-warning-soft);
+}
 .model-tag:empty { display: none; }
 .model-copy {
   color: var(--text-primary);
@@ -2015,7 +2019,7 @@ html[data-desktop] { --font-ui: "Segoe UI", "Malgun Gothic", "Noto Sans CJK KR",
 .model-fit { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-caption); white-space: nowrap; }
 .model-fit::before { content: ''; width: 5px; height: 5px; background: currentColor; border-radius: 50%; }
 [data-fit$="_good"] .model-fit { color: var(--status-success); }
-[data-fit="possible_lag"] .model-fit, .setup-message.warning { color: var(--status-warning); }
+.model-option.trial .model-fit, [data-fit="possible_lag"] .model-fit, .setup-message.warning { color: var(--status-warning); }
 [data-fit="unsupported"] .model-fit { color: var(--status-error); }
 .model-option:is(.recommended, [aria-current=true])[aria-pressed=false]::after {
   content: '추천';

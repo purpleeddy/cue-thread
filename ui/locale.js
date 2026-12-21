@@ -252,7 +252,7 @@ const englishUI = {
   "다운로드": "Download",
   "필요한 여유 공간": "Free space needed",
   "공간 부족": "Low disk space",
-  "원활한 실행 확인": "Runs smoothly",
+  "샘플 속도 검사 통과": "Speed test passed",
   "실행 확인": "Tested",
   "원활한 실행 예상": "Should run smoothly",
   "원활 예상": "Should run well",
@@ -266,6 +266,17 @@ const englishUI = {
   "이어서 받기": "Resume download",
   "일시 정지": "Pause",
   "다시 측정": "Retest",
+  "진행 중인 작업을 먼저 완료하거나 취소하세요.": "Finish or cancel the current task first.",
+  "이전 모델 선택을 확인한 뒤 다시 시도하세요.": "Check your previous model selection and try again.",
+  "위에서 구성을 직접 선택하세요.": "Select a setup above to continue.",
+  "검사 후보": "Test candidate",
+  "다운로드 후 검사": "Download and test",
+  "메모리를 적게 쓰는 구성으로 속도를 확인합니다.": "Test speed with a setup that uses less memory.",
+  "음성 인식 지연이 줄어드는지 확인합니다.": "Check whether speech recognition is faster.",
+  "번역 지연이 줄어드는지 확인합니다.": "Check whether translation is faster.",
+  "더 큰 모델도 빠르게 실행되는지 확인합니다.": "Check whether a larger model runs smoothly.",
+  "내장 음성으로 속도를 확인합니다.": "Test speed with sample audio.",
+  "영어 샘플로 속도를 검사합니다. 기본 구성은 바뀌지 않습니다.": "Tests speed with an English sample. Your default stays the same.",
   "추천 구성 설치": "Install recommended",
   "이 구성 설치": "Install preset",
   "다운로드 다시 시도": "Retry download",
@@ -985,7 +996,7 @@ Object.assign(englishUI, {
   '1.7B로 음성을 인식하고 번역은 4비트로 처리해 메모리를 아껴요.': '1.7B recognition and 4-bit translation save memory.',
   'CPU 부하를 줄이기 위해 작은 인식 모델과 8비트 번역을 함께 써요.': 'A smaller speech model and 8-bit translation reduce CPU load.',
   '음성 인식 부담을 낮추면서 번역은 8비트 정밀도를 유지해요.': 'Lighter speech recognition with 8-bit translation.',
-  '메모리와 저장 공간을 가장 적게 쓰는 구성이에요.': 'Uses the least memory and storage.'
+  '기본 구성 중 메모리와 저장 공간을 가장 적게 써요.': 'Uses the least memory and storage among presets.'
 });
 
 function modelStatus(part) {

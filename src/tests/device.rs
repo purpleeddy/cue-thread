@@ -893,7 +893,9 @@ fn cpu_recovery_needs_evidence_before_upgrading_the_recognizer() {
         2900,
     );
     grade(&d, &mut p);
-    assert_eq!(d.recommend(&p, custom, true, 12 * GIB).0, "light");
+    // With the translator already at Q4, changing only the recognizer
+    // would not address the measured translation delay.
+    assert!(d.recommend(&p, custom, true, 12 * GIB).0.is_empty());
     observed(&mut p[0], 0.85, 3000, 1750);
     grade(&d, &mut p);
     assert_eq!(p[0]["suitability"], "possible_lag");
@@ -999,4 +1001,237 @@ fn first_install_matrix_uses_the_target_catalog_and_never_promotes_an_unsafe_pai
         }
     }
     println!("{scenarios} first-install device and disk combinations");
+}
+
+fn trial_profiles(d: &Device) -> Vec<Value> {
+    let catalog = catalog::test_catalog(d.cpu_only);
+    let mut list = catalog["profiles"].as_array().unwrap().clone();
+    for p in &mut list {
+        for (key, field) in [("qwen", "asr_bytes"), ("hy", "mt_bytes")] {
+            let bytes: u64 = catalog["components"][p[key].as_str().unwrap()]["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["size"].as_u64().unwrap())
+                .sum();
+            p[field] = bytes.into();
+        }
+        p["required_bytes"] =
+            (p["asr_bytes"].as_u64().unwrap() + p["mt_bytes"].as_u64().unwrap()).into();
+        p["available"] = true.into();
+    }
+    grade(d, &mut list);
+    list
+}
+
+#[test]
+fn trial_is_optional_and_does_not_turn_small_into_an_estimate() {
+    let mut d = Device {
+        cpu_only: true,
+        total: 8 * GIB,
+        available: 3_686_001_295,
+        cores: 4,
+        budget: 0,
+        ..machine()
+    };
+    let small = "wsmall_hy18q4";
+    let disk = 1_538_517_647;
+    let mut p = trial_profiles(&d);
+    let trial = |d: &Device, p: &[Value], free| d.trial_candidate(p, "", "", free);
+    assert_eq!(d.recommend(&p, "", false, 32 * GIB).0, "");
+    assert_eq!(trial(&d, &p, disk), Some((small, "memory")));
+    assert_eq!(trial(&d, &p, disk - 1), None);
+    p[0]["installed"] = true.into();
+    assert_eq!(
+        d.trial_candidate(&p, "light", "", disk),
+        Some((small, "memory"))
+    );
+    p[0]["installed"] = false.into();
+    for invalid in [
+        Device {
+            available: d.available - 1,
+            ..d.clone()
+        },
+        Device {
+            available: 7 * GIB,
+            ..d.clone()
+        },
+        Device {
+            load: 0.65,
+            ..d.clone()
+        },
+        Device {
+            load: -1.,
+            ..d.clone()
+        },
+        Device {
+            cores: 3,
+            ..d.clone()
+        },
+        Device {
+            pressure: 2,
+            ..d.clone()
+        },
+        Device {
+            hot: true,
+            ..d.clone()
+        },
+        Device {
+            total: 0,
+            ..d.clone()
+        },
+    ] {
+        assert_eq!(trial(&invalid, &p, disk), None);
+    }
+    let ix = p.iter().position(|a| a["id"] == small).unwrap();
+    p[ix]["available"] = false.into();
+    assert_eq!(trial(&d, &p, disk), None);
+    p[ix]["available"] = true.into();
+    p[ix]["installed"] = true.into();
+    assert_eq!(trial(&d, &p, 0), Some((small, "memory")));
+    p[ix]["failed"] = true.into();
+    assert_eq!(trial(&d, &p, disk), None);
+    p[ix]["failed"] = false.into();
+    observed(&mut p[ix], 0.81, 2200, 700);
+    grade(&d, &mut p);
+    assert!(trial(&d, &p, disk).is_none());
+    assert!(d.recommend(&p, "", false, disk).0.is_empty());
+    observed(&mut p[ix], 0.48, 1900, 630);
+    grade(&d, &mut p);
+    assert_eq!(d.recommend(&p, "", false, 0).0, small);
+    d.available = 9 * GIB;
+    d.total = 16 * GIB;
+    grade(&d, &mut p);
+    // Speed alone must not displace a safe preset when memory recovers.
+    assert_eq!(d.recommend(&p, "", false, 32 * GIB).0, "light");
+    assert_eq!(d.recommend(&p, small, false, 32 * GIB).0, small);
+    d.available = 3 * GIB;
+    assert_eq!(d.recommend(&p, "", false, 32 * GIB).0, "");
+}
+
+#[test]
+fn trial_changes_only_the_slow_stage_and_never_promotes_a_failed_pair() {
+    let mut d = workstation(48);
+    let mut p = trial_profiles(&d);
+    let test = |d: &Device, p: &[Value], active| d.trial_candidate(p, active, "", 32 * GIB);
+    observed(&mut p[2], 0.87, 3100, 1300);
+    grade(&d, &mut p);
+    assert_eq!(
+        test(&d, &p, "efficient"),
+        Some(("turbo_hy18q4", "recognition"))
+    );
+    let turbo = p.iter().position(|v| v["id"] == "turbo_hy18q4").unwrap();
+    p[turbo]["failed"] = true.into();
+    assert_eq!(
+        test(&d, &p, "efficient"),
+        Some(("wsmall_hy18q4", "recognition"))
+    );
+    observed(&mut p[2], 0.52, 1700, 1610);
+    grade(&d, &mut p);
+    assert_eq!(test(&d, &p, "efficient"), None);
+    let mut p = trial_profiles(&d);
+    observed(&mut p[4], 0.3, 1700, 1610);
+    grade(&d, &mut p);
+    assert_eq!(
+        test(&d, &p, "advanced"),
+        Some(("qwen17_hy7iq2", "translation"))
+    );
+    p[4]["failed"] = true.into();
+    assert_eq!(test(&d, &p, "advanced"), None);
+    d = machine();
+    d.available = 6 * GIB;
+    let p = trial_profiles(&d);
+    assert_eq!(
+        d.trial_candidate(&p, "", "efficient", 32 * GIB),
+        Some(("qwen17lite_hy18q4", "memory"))
+    );
+    assert!(d.trial_candidate(&p, "", "efficient", 0).is_none());
+}
+
+#[test]
+fn trial_uses_current_resources_and_constrains_every_comparison() {
+    let mut count = 0;
+    for cpu_only in [true, false] {
+        for total in [8, 12, 16, 24, 32, 48, 64] {
+            for cores in [2, 4, 6, 8, 10, 12, 16] {
+                let mut d = Device {
+                    cpu_only,
+                    cores,
+                    ..workstation(total)
+                };
+                let mut p = trial_profiles(&d);
+                for available in [2, 3, 4, 6, 7, 8, 9, 13, 15, 20, 26, 32] {
+                    if available > total {
+                        continue;
+                    }
+                    d.available = available * GIB;
+                    grade(&d, &mut p);
+                    let rec = d.recommend(&p, "", false, 32 * GIB).0;
+                    let trial = d.trial_candidate(&p, "", &rec, 32 * GIB);
+                    if let Some((id, _)) = trial {
+                        let row = p.iter().find(|v| v["id"] == id).unwrap();
+                        assert_ne!(rec, id);
+                        assert_eq!(row["suitability"], "unknown");
+                        assert_ne!(row["installed"], true);
+                        assert!(d.trial_candidate(&p, "", &rec, 0).is_none());
+                        assert!(cores >= 4);
+                        assert!(!cpu_only || !id.contains("lite"));
+                        for current in ["", "wsmall_hy18q8", "maximum"] {
+                            let rows = Device::include_trial(
+                                d.display_tiers(&rec, current),
+                                &rec,
+                                current,
+                                id,
+                            );
+                            assert_eq!(rows.len(), 4);
+                            for must in ["light", current, rec.as_str(), id] {
+                                assert!(must.is_empty() || rows.contains(&must));
+                            }
+                            assert_eq!(
+                                rows.iter().collect::<std::collections::HashSet<_>>().len(),
+                                4
+                            );
+                        }
+                    }
+                    count += 1;
+                }
+            }
+        }
+    }
+    assert!(count > 800);
+}
+
+#[test]
+fn trial_is_not_displaced_by_an_unrelated_estimate() {
+    let d = Device {
+        cpu_only: true,
+        ..workstation(32)
+    };
+    for (id, ratio, trial) in [
+        ("advanced", 0.32, Some(("qwen17_hy7iq2", "translation"))),
+        ("accurate", 0.32, Some(("efficient", "translation"))),
+        ("balanced", 0.89, Some(("turbo_hy18q8", "recognition"))),
+        ("wsmall_hy18q4", 0.89, None),
+        ("light", 0.83, Some(("turbo_hy18q4", "recognition"))),
+    ] {
+        let mut p = trial_profiles(&d);
+        let item = p.iter_mut().find(|p| p["id"] == id).unwrap();
+        observed(item, ratio, 1700, 1700);
+        grade(&d, &mut p);
+        let rec = d.recommend(&p, id, false, 32 * GIB).0;
+        assert!(rec.is_empty(), "{id} -> {rec}");
+        assert_eq!(d.trial_candidate(&p, id, &rec, 32 * GIB), trial);
+    }
+    let d = Device {
+        cores: 8,
+        available: 14 * GIB,
+        ..d
+    };
+    let p = trial_profiles(&d);
+    let rec = d.recommend(&p, "", false, 32 * GIB).0;
+    assert_eq!(rec, "balanced");
+    assert_eq!(
+        d.trial_candidate(&p, "", &rec, 32 * GIB),
+        Some(("efficient", "upgrade"))
+    );
 }

@@ -100,7 +100,7 @@ pub struct Request<'a> {
 
 impl Request<'_> {
     pub fn transfers(&self) -> bool {
-        matches!(self.action, "download" | "install" | "stage")
+        matches!(self.action, "download" | "trial" | "install" | "stage")
     }
 }
 
@@ -140,7 +140,7 @@ impl Context<'_> {
         match request.action {
             "scan" => return Store::open(root, &catalog, self)?.scan(),
             "import" | "clear" => (),
-            "install" | "stage" | "download" | "remove" | "remove_current" | "cancel"
+            "install" | "stage" | "trial" | "download" | "remove" | "remove_current" | "cancel"
             | "verify" => {
                 catalog.profile(id)?;
             }
@@ -163,8 +163,8 @@ impl Context<'_> {
                 store.verify_or_cancel(catalog.profile(id)?, request.action == "cancel")?
             }
             _ => {
-                if request.action == "download" {
-                    store.pin_selection()?;
+                if matches!(request.action, "download" | "trial") {
+                    store.pin_selection(request.action == "trial")?;
                 }
                 store.install(catalog.profile(id)?, request.action == "stage")?;
             }

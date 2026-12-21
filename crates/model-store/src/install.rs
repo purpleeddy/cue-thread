@@ -14,7 +14,7 @@ const OTHER_FILES: &str =
     "모델 폴더에 다른 파일이 있습니다. 모델과 무관한 파일을 다른 위치로 옮긴 뒤 다시 시도하세요.";
 
 impl Store<'_> {
-    pub(super) fn pin_selection(&self) -> Result<()> {
+    pub(super) fn pin_selection(&self, trial: bool) -> Result<()> {
         // Repairing an unavailable active selection could silently change
         // profiles. Preserve the effective selection on download-only jobs.
         let selection = View::read(self)?.selection.ok_or(BAD_SELECTION)?;
@@ -27,6 +27,9 @@ impl Store<'_> {
         if (state["active"].is_object() || state["previous"].is_object())
             && state["active"] != effective
         {
+            // A trial may neither rewrite selection metadata nor revive an
+            // unavailable selection by repairing one of its shared components.
+            check(!trial, "이전 모델 선택을 확인한 뒤 다시 시도하세요.")?;
             state["active"] = effective;
             files::atomic_json(&self.root.join("selection.json"), &state)?;
         }

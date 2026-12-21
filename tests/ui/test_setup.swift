@@ -1005,6 +1005,86 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check(
       """
+      model.job={id:'efficient',stage:'error',action:'trial',message:'저장 오류'};
+      model.trial='efficient'; model.trial_reason='memory'; refresh();
+      const trialRetry=captionInstall.dataset.command==='trial_models';
+      picker('.model-other').click();
+      trialRetry && selected('balanced') && picker('.model-option.trial').dataset.id==='efficient'
+      """)
+    check(
+      """
+      model.job={}; model.recommended=''; refresh();
+      const trialStart=sent.length;
+      const candidate=selected('efficient') && picker('.model-slide.selected .model-tag').innerText==='검사 후보' &&
+        picker('.model-slide.selected .model-reason').innerText.includes('메모리') &&
+        !captionInstall.hidden && captionInstall.innerText==='다운로드 후 검사';
+      captionInstall.click();
+      candidate && sent.length===trialStart+1 && last('trial_models','efficient')
+      """)
+    check(
+      """
+      profiles[3].installed=true; profiles[3].preset=false;
+      model.trial=''; profiles[3].suitability='measured_good';
+      const preTrialTiers=model.tiers;
+      model.tiers=['light','balanced','accurate'];
+      model.job={id:'efficient',stage:'ready',action:'trial',measurement:{slow:false,limited:false}}; refresh();
+      !el('model-customize').hidden && captionInstall.dataset.id==='efficient' &&
+        captionInstall.dataset.command==='activate_profile' && !captionInstall.hidden &&
+        !captionInstall.disabled && sent.length===trialStart+1
+      """)
+    check(
+      """
+      model.tiers=preTrialTiers; model.trial='efficient'; profiles[3].suitability='unknown';
+      model.job={}; refresh(); el('model-presets').click();
+      const installedTrial=captionInstall.dataset.command==='benchmark_models' && selected('efficient');
+      delete profiles[3].preset;
+      model.job={id:'efficient',stage:'error',action:'trial',message:'검사 오류'}; refresh();
+      captionInstall.click();
+      installedTrial && last('benchmark_models','efficient') && sent.length===trialStart+2
+      """)
+    check(
+      """
+      model.trial=''; profiles[3].suitability='measured_good';
+      model.job={id:'efficient',stage:'ready',action:'benchmark',measurement:{slow:false,limited:false}}; refresh();
+      selected('efficient') && captionInstall.dataset.command==='activate_profile' &&
+        !captionInstall.hidden && sent.length===trialStart+2
+      """)
+    check(
+      """
+      profiles[3].suitability='unknown'; model.trial='efficient';
+      model.job={id:'efficient',stage:'error',action:'activate'}; refresh();
+      const safeRetry=captionInstall.dataset.command==='benchmark_models';
+      profiles[3].installed=false; model.job.action='install'; refresh();
+      const safeInstall=captionInstall.dataset.command==='trial_models';
+      model.job.action='verify'; refresh();
+      safeRetry && safeInstall && captionInstall.dataset.command==='trial_models'
+      """)
+    check(
+      """
+      model.trial=''; model.free_bytes=1000000000;
+      model.job={id:'efficient',stage:'paused',action:'trial',received:100,total:500}; refresh();
+      const scanTrial=el('analyze-device');
+      const needsRoom=captionInstall.disabled && !scanTrial.disabled &&
+        picker('.setup-space').innerText.includes('3.88 GB') && el('setup-device').innerText.includes('1 GB');
+      scanTrial.click();
+      needsRoom && last('analyze_device') && scanTrial.disabled
+      """)
+    check(
+      """
+      model.free_bytes=48300000000; refresh();
+      captionInstall.click();
+      last('resume_install','efficient') && sent.length===trialStart+4
+      """)
+    check(
+      """
+      model.job={id:'efficient',stage:'error',action:'trial'}; refresh();
+      picker('.model-other').click();
+      const noDefault=captionInstall.hidden && captionInstall.disabled;
+      picker('.model-option[data-id=light]').click();
+      noDefault && !captionInstall.hidden && captionInstall.dataset.command==='install_models'
+      """)
+    check(
+      """
       setSpeaker(false); model.job={}; model.recommended=''; model.reason='Metal 장치 없음';
       model.profiles=profiles.map(p=>({...p,suitability:'unsupported',available:false}));
       refresh();

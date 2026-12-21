@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Default, Deserialize, Serialize, Debug)]
 #[serde(default)]
 pub(crate) struct Device {
@@ -26,6 +27,7 @@ pub(crate) struct Device {
 const GIB: u64 = 1 << 30;
 
 mod recommendation;
+mod trials;
 
 struct CpuBudget {
     minimum: u64,
