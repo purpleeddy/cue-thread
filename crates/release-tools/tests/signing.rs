@@ -37,7 +37,9 @@ fn gate(dir: &Path, event: &str) -> Command {
 fn trusted() -> Value {
     json!({
         "action":"completed", "repository":{"full_name":REPO},
+        "workflow":{"name":"Release tag", "path":".github/workflows/tag.yml", "id":123},
         "workflow_run":{
+            "workflow_id":123,
             "name":"Release tag", "path":".github/workflows/tag.yml",
             "event":"push", "status":"completed", "conclusion":"success",
             "actor":{"login":"purpleeddy"}, "triggering_actor":{"login":"purpleeddy"},
@@ -88,6 +90,31 @@ fn only_manual_and_verified_tag_runs_can_sign_on_main_as_owner() {
 }
 
 #[test]
+fn tag_run_name_must_match_the_approved_tag_and_workflow() {
+    let temp = fixture();
+    let file = temp.path().join("event.json");
+    let mut event = trusted();
+    event["workflow_run"]["name"] = json!(TAG);
+    fs::write(&file, event.to_string()).unwrap();
+    assert!(
+        gate(temp.path(), "workflow_run")
+            .status()
+            .unwrap()
+            .success()
+    );
+    event["workflow_run"]["workflow_id"] = json!(124);
+    fs::write(&file, event.to_string()).unwrap();
+    assert!(rejects(&mut gate(temp.path(), "workflow_run")));
+    event["workflow_run"]
+        .as_object_mut()
+        .unwrap()
+        .remove("workflow_id");
+    event["workflow"].as_object_mut().unwrap().remove("id");
+    fs::write(&file, event.to_string()).unwrap();
+    assert!(rejects(&mut gate(temp.path(), "workflow_run")));
+}
+
+#[test]
 fn automatic_signing_fails_closed_on_missing_or_untrusted_input() {
     let temp = fixture();
     let dir = temp.path();
@@ -99,6 +126,11 @@ fn automatic_signing_fails_closed_on_missing_or_untrusted_input() {
     for (key, value) in [
         ("/action", "requested"),
         ("/repository/full_name", "another/cue-thread"),
+        ("/workflow/name", "Desktop builds"),
+        ("/workflow/path", ".github/workflows/build.yml"),
+        ("/workflow/id", "123"),
+        ("/workflow_run/workflow_id", "456"),
+        ("/workflow_run/name", "v1.2.4"),
         ("/workflow_run/name", "Desktop builds"),
         ("/workflow_run/path", ".github/workflows/build.yml"),
         ("/workflow_run/event", "workflow_dispatch"),

@@ -83,13 +83,24 @@ pub(crate) fn verify_build(root: &Path, source: &str, target: &str) -> Result<()
 /// run-name is the tag, which check_source also resolves against main.
 pub(crate) fn verify_tag_run(event: &Value, tag: &str, sha: &str) -> Result<()> {
     let (owner, _) = REPO.split_once('/').context("Invalid repository")?;
+    let workflow = &event["workflow"];
     let run = &event["workflow_run"];
+    // GitHub may put the evaluated run-name (the tag) in workflow_run.name.
+    // Bind the run to the workflow definition independently of that label.
+    ensure!(
+        workflow["name"] == "Release tag"
+            && workflow["path"] == ".github/workflows/tag.yml"
+            && workflow["id"]
+                .as_u64()
+                .is_some_and(|id| id > 0 && run["workflow_id"] == id),
+        "Release tag workflow identity mismatch"
+    );
     ensure!(
         valid_tag(tag)
             && lower_hex(sha, 40)
             && event["action"] == "completed"
             && event["repository"]["full_name"] == REPO
-            && run["name"] == "Release tag"
+            && (run["name"] == workflow["name"] || run["name"] == tag)
             && run["path"] == ".github/workflows/tag.yml"
             && run["event"] == "push"
             && run["status"] == "completed"
