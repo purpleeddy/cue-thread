@@ -112,10 +112,11 @@ fn probe(runtime: &Path, stem: &str, names: &[&str]) -> Result<Library> {
 
 #[cfg(target_os = "macos")]
 fn inspect(file: &Path) -> Result<()> {
+    // Xcode 26 treats all arguments following -verify_arch as architecture names.
     crate::run(
         Command::new("lipo")
-            .args(["-verify_arch", "arm64"])
-            .arg(file),
+            .arg(file)
+            .args(["-verify_arch", "arm64"]),
     )?;
     let out = Command::new("otool").arg("-l").arg(file).output()?;
     ensure!(out.status.success(), "Cannot inspect {}", file.display());
