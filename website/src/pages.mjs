@@ -26,15 +26,15 @@ export function render(page, release = false) {
   const speakers = ui.speakers
   const t = (ko, english) => (en ? english : ko)
   const home = `<a href="#top" aria-label="${t('CueThread 처음으로', 'CueThread home')}">${logo}</a>`
-  const dl = `<a href="#download" class="primary">${i('down')}${t('다운로드', 'Download')}</a>`
+  const dl = `<a href="#download" class="primary">${i('down')}<span>${t('다운로드', 'Download')}</span></a>`
   const movie = `<button class="watch">${i('play', 16)} ${t('25초 데모 보기', 'Watch demo · 25s')}</button>`
   const os = `<div class="platforms"><a class="version" href="${releases}" hidden data-version></a>${i('mac', 17)} macOS <b></b> ${i('win', 14)} Windows <b></b> ${i('ubuntu', 17)} Ubuntu</div>`
   const switcher = product
-    ? `<a class="language" lang="${t('en', 'ko')}" hreflang="${t('en', 'ko')}" href="./${t('en', 'index')}.html">${i('globe', 16)}${t('English', '한국어')}</a>`
+    ? `<a class="language" lang="${t('en', 'ko')}" hreflang="${t('en', 'ko')}" href="./${t('en', 'index')}.html">${i('globe', 18)}${t('English', '한국어')}</a>`
     : ''
   const head = `<header><div class="wrap bar">${home}
 <nav id="nav"><a href="#demo">${t('사용 예시', 'Demo')}</a><a href="#features">${t('주요 기능', 'Features')}</a><a href="#labs">${t('실험실', 'Labs')}</a><a href="#faq">${t('자주 묻는 질문', 'FAQ')}</a><a href="${docs}guide.md">${t('사용 가이드', 'Guide (in Korean)')} ${i('up', 14)}</a></nav>
-<div class="tools">${switcher}<a class="git" aria-label="${t('GitHub 저장소', 'CueThread on GitHub')}" href="${repo}">${i('github', 21)}</a>${dl}
+<div class="tools"><a class="git" aria-label="${t('GitHub 저장소', 'CueThread on GitHub')}" href="${repo}">${i('github', 21)}</a>${switcher}${dl}
 <button class="menu" aria-label="${t('메뉴', 'Menu')}" aria-controls="nav" aria-expanded="false">${i('menu', 24)}${i('close', 24)}</button></div>
 </div></header>`
   const underline = `<svg class="underline" viewBox="0 0 300 28" preserveAspectRatio="none" aria-hidden="true"><path d="M4 19Q92 1 291 11Q180 7 52 24" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"/></svg>`
@@ -68,8 +68,8 @@ export function render(page, release = false) {
     return `<div class="player">
  <div class="window">
  <div class="titlebar"><span class="lights"><b></b><b></b><b></b></span>${logo}<select aria-label="${t('번역 언어', 'Translate to')}" class="target"><option value="ko">${t('한국어로 번역', 'Translate to Korean')}</option><option value="en"${en ? ' selected' : ''}>${t('영어로 번역', 'Translate to English')}</option></select></div>
- <div class="options"><span class="source">${ui.input[0]}</span><label><input type="checkbox" class="both"> ${ui.both}</label></div>
- <div class="lines">${speeches(0, lang, false, lang)}</div>
+ <div class="options"><span class="source">${ui.input[0]}</span><label><input type="checkbox" class="both" checked> ${ui.both}</label></div>
+ <div class="lines">${speeches(0, lang, true, lang)}</div>
  <div class="transport"><button class="run" aria-label="${ui.play}">${i('play', 18)}${i('pause', 18)}</button>
  <time>00:10</time><input type="range" aria-label="${t('자막 예시 재생 위치', 'Seek in the caption example')}" min="0" max="12" value="10" step=".1"><span>00:12</span>${wave}</div>
  </div></div>`
@@ -77,7 +77,7 @@ export function render(page, release = false) {
   const studio = `<section class="hero wrap">
 <div class="intro"><div class="eyebrow">${wave} 실시간 영어 번역</div>
 <h1>영어 회의도, 영상도<br><em>한국어 자막</em>으로.</h1>
-<p>영어 원문과 번역을 한 화면에서 확인하세요.<br>기기 번역에서는 음성과 자막을 외부로 보내지 않습니다.</p>
+<p>영어 원문과 번역을 한 화면에서 확인하세요.<br>컴퓨터에 설치한 모델로 번역할 때는 음성과 자막을 외부로 보내지 않습니다.</p>
 <div class="actions">${dl}${movie}</div>${os}</div>
 <div id="demo" class="desktop" style="--wall:url(/studio.webp)">${player()}${tabs()}<small>${t('자막 예시 · 무음', 'Sample captions · No audio')}</small></div>
 </section>`
@@ -147,6 +147,7 @@ export function render(page, release = false) {
   <details><summary>${t('Codex Live 사용 방법', 'How to use Codex Live')} ${i('plus', 19)}</summary>
    <ol>${c.steps.map((step) => `<li>${step}</li>`).join('')}</ol>
    <p>${c.limits}</p>
+   <p>${c.platformNote}</p>
   </details>
  </div>
 </section>`
@@ -217,7 +218,7 @@ export function render(page, release = false) {
   const canonical = base + (en ? 'en.html' : 'index.html')
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8">
  <meta name="viewport" content="width=device-width,initial-scale=1">
- ${
+${
    page === 'index'
      ? `<script>
  // Only the directory URL negotiates language. Direct page links always win.

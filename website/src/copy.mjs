@@ -4,18 +4,17 @@ export const copy = {
   ko: {
     title: 'CueThread — 한국어와 영어를 실시간으로 번역하는 자막 앱',
     description:
-      '회의와 영상의 음성을 내 기기에서 실시간으로 번역합니다. Mac용 0.1.2부터 한국어와 영어 중 번역할 언어를 선택할 수 있습니다.',
+      '회의와 영상의 음성을 내 컴퓨터에서 실시간으로 번역합니다. Mac용 0.1.2부터 한국어와 영어 중 번역할 언어를 선택할 수 있습니다.',
     headline: '두 언어로 말해도,<br><em>번역은 한 언어로.</em>',
-    intro: '한국어와 영어가 오가는 회의도, 즐겨 보는 영상도<br>내 기기에서 원하는 언어로 실시간 번역하세요.',
+    intro: '한국어와 영어가 오가는 회의와 영상을<br>내 컴퓨터에서 실시간으로 번역하세요.',
     demoTitle: '어느 언어로<br>번역할까요?',
-    demoIntro:
-      '화상 회의 예시에서 ‘영어로 번역’을 선택해 보세요. 한국어 답변은 영어로 번역되고, 영어 발언은 그대로 표시됩니다.',
-    featureTitle: '기본 번역은 내 기기에서.',
+    demoIntro: '번역할 언어를 바꿔 보세요. 번역문 아래에 원문이 표시되고, 선택한 언어로 한 말은 한 번만 나옵니다.',
+    featureTitle: '내 컴퓨터에서 바로 번역',
     features: [
       [
         'shield',
         '인터넷 없이 번역',
-        '모델을 설치하면 인터넷 없이도 번역할 수 있습니다. 기기 번역에서는 음성, 자막, 등록한 용어를 외부로 보내지 않습니다.',
+        '모델을 설치하면 인터넷 없이도 번역할 수 있습니다. 이때 음성, 자막, 등록한 용어를 외부로 보내지 않습니다.',
       ],
       [
         'mic',
@@ -40,16 +39,18 @@ export const copy = {
     caption: '다음 회의는 목요일이에요.',
     send: '동의 후 연결되면 선택한 소리(시스템 소리 또는 마이크)를 번역 언어와 함께 OpenAI로 보냅니다.',
     record:
-      '시작 전에 ‘이번 번역 녹음’을 끄면 기기에 녹음 파일을 저장하지 않습니다. <strong>음성 전송은 계속됩니다.</strong>',
-    stop: '음성 전송을 멈추고 마지막 번역이 끝나면 기기 번역으로 돌아갑니다.',
+      '시작 전에 ‘이번 번역 녹음’을 끄면 Mac에 녹음 파일을 저장하지 않습니다. <strong>음성 전송은 계속됩니다.</strong>',
+    stop: '음성 전송을 멈추고 마지막 번역이 끝나면 Mac에 설치한 모델로 전환합니다.',
     steps: [
-      'Mac 개인용 빌드와 Live 실행 환경을 설치하고 앱에서 음성 인식과 번역 모델을 준비하세요. Windows와 Ubuntu에서는 기기 번역을 이용하세요.',
+      'Mac 개인용 빌드와 Live 실행 환경을 설치하고 앱에서 음성 인식과 번역 모델을 준비하세요.',
       '공식 Codex CLI에 구독 중인 ChatGPT 계정으로 로그인하세요. API 키 없이 구독 한도 내에서 이용합니다.',
       '번역 언어를 고르세요. 시스템 소리와 마이크 중 하나만 켜고, 마이크를 쓰려면 ‘계속 켬’을 선택하세요.',
       '모델 메뉴에서 <b>실험실 → Codex Live</b>를 선택하세요. ‘이번 세션에만 음성 전송 허용’을 누른 뒤 <b>번역 시작</b>을 누르세요.',
     ],
     limits:
       '등록한 용어는 보내지 않습니다. 화자 구분과 ‘누르는 동안만’ 모드는 지원하지 않습니다. 원문과 번역문이 서로 다른 곳에서 끊기거나 말끝이 빠질 수 있습니다.',
+    platformNote:
+      'Windows와 Ubuntu에서는 Codex Live를 사용할 수 없습니다. 컴퓨터에 설치한 모델로 영어 음성을 한국어로 번역할 수 있습니다.',
     portable: 'Windows와 Ubuntu에서는 영어를 한국어로 번역합니다.',
     modelsAlt: '추천 모델의 다운로드 용량과 필요한 여유 공간',
     playbackAlt: '재생 중인 문장이 강조된 번역 기록과 재생 버튼',
@@ -61,11 +62,11 @@ export const copy = {
       ],
       [
         '회의나 영상의 소리를 어떻게 번역하나요?',
-        '회의에 참여하거나 영상을 재생하세요. CueThread에서 시스템 소리를 켜고 ‘번역 시작’을 누르세요. 권한 요청이 나타나면 허용하세요. 기기 번역에서는 마이크를 함께 켜 내 목소리도 번역할 수 있습니다.',
+        '회의에 참여하거나 영상을 재생하세요. CueThread에서 시스템 소리를 켜고 ‘번역 시작’을 누르세요. 권한 요청이 나타나면 허용하세요. 컴퓨터에 설치한 모델로 번역할 때는 마이크를 함께 켜면 내 목소리도 번역할 수 있습니다.',
       ],
       [
         '인터넷 없이도 쓸 수 있나요?',
-        '네. 앱과 모델을 내려받은 뒤에는 인터넷 없이도 기기에서 음성을 인식하고 번역합니다. 실험실의 Codex Live는 인터넷 연결이 필요합니다.',
+        '네. 앱과 모델을 내려받은 뒤에는 인터넷 없이도 음성을 인식하고 번역할 수 있습니다. 실험실의 Codex Live는 인터넷 연결이 필요합니다.',
       ],
       [
         '한국어와 영어가 섞인 회의도 번역할 수 있나요?',
@@ -81,7 +82,7 @@ export const copy = {
       ],
       [
         '녹음과 자막은 어디에 저장되나요?',
-        '저장한 자막은 기기의 번역 기록에서 찾을 수 있습니다. 녹음과 문장별 재생은 Mac에서만 지원합니다. 자동 녹음은 기본으로 켜져 있으니 참여자의 동의를 먼저 확인하세요. 자막만 필요하면 시작 전에 ‘이번 번역 녹음’을 끄세요.',
+        '자막과 녹음은 내 컴퓨터에 저장됩니다. 앱의 ‘번역 기록’에서 확인하세요. 녹음과 문장별 재생은 Mac에서만 지원합니다. 자동 녹음은 기본으로 켜져 있으니 참여자의 동의를 먼저 확인하세요. 자막만 필요하면 시작 전에 ‘이번 번역 녹음’을 끄세요.',
         'playback',
       ],
     ],
@@ -89,19 +90,19 @@ export const copy = {
   en: {
     title: 'CueThread — Live translation between English and Korean',
     description:
-      'Follow meetings and videos with live captions. CueThread translates on your device by default. Choose English or Korean on Mac starting with version 0.1.2.',
+      'Follow meetings and videos with live captions. CueThread translates on your computer by default. Choose English or Korean on Mac starting with version 0.1.2.',
     headline: 'Two languages spoken.<br><em>Translated into one.</em>',
     intro:
-      'Follow meetings and videos in English or Korean.<br>CueThread translates speech in real time on your device.',
+      'Follow meetings and videos in English or Korean.<br>CueThread translates speech in real time on your computer.',
     demoTitle: 'Translate to English<br>or Korean?',
     demoIntro:
-      'In the meeting example, turn on “Translation + original” to see the Korean reply below its English translation. The English lines appear just once.',
-    featureTitle: 'On-device by default.',
+      'Try switching between English and Korean. The original appears below each translation. Lines already in your chosen language appear only once.',
+    featureTitle: 'Translation runs on your computer.',
     features: [
       [
         'shield',
         'Translate offline',
-        'Once you’ve installed the models, you can translate offline. Your audio, captions, and glossary stay on your device.',
+        'Once you’ve installed the models, you can translate offline. Your audio, captions, and glossary stay on your computer.',
       ],
       [
         'mic',
@@ -127,15 +128,17 @@ export const copy = {
     send: 'Once you give permission and connect, CueThread sends audio from the selected source (system audio or microphone) and target language to OpenAI.',
     record:
       'Turn off “Record this session” before you start to keep CueThread from saving an audio file on your Mac. <strong>Audio still goes to OpenAI.</strong>',
-    stop: 'CueThread stops sending audio, waits for the last translation, then switches back to on-device translation.',
+    stop: 'CueThread stops sending audio, waits for the last translation, then switches back to the models installed on your Mac.',
     steps: [
-      'Build CueThread for personal use on your Mac, install the Live runtime, and set up the speech recognition and translation models. On Windows and Ubuntu, use on-device translation.',
+      'Build CueThread for personal use on your Mac, install the Live runtime, and set up the speech recognition and translation models.',
       'Sign in to the official Codex CLI with the account you use for your ChatGPT subscription. Your plan’s usage limits apply. You don’t need an API key.',
       'Choose a target language and one audio source. Turn on System audio or set Microphone to “Always on.”',
       'In the model menu, select <b>Labs → Codex Live</b>. Click “Allow audio for this session,” then <b>Start translation</b>.',
     ],
     limits:
       'Your glossary stays on your Mac. Codex Live doesn’t support speaker labels or push to talk. The original and translation may break at different points, and the last few words of a sentence may be missing.',
+    platformNote:
+      'Codex Live isn’t available on Windows or Ubuntu. CueThread uses models installed on your computer to translate spoken English into Korean.',
     portable: 'On Windows and Ubuntu, CueThread translates English into Korean.',
     modelsAlt: 'Recommended models, download size, and required disk space in the Korean interface',
     playbackAlt: 'Playback controls and the current caption in a saved session on Mac',
@@ -147,7 +150,7 @@ export const copy = {
       ],
       [
         'How do I get captions for a meeting or video?',
-        'Join the meeting or play the video. In CueThread, turn on System audio and click Start translation. Allow audio access when prompted. With on-device translation, you can also turn on Microphone to include your voice.',
+        'Join the meeting or play the video. In CueThread, turn on System audio and click Start translation. Allow audio access when prompted. When you use the models installed on your computer, you can turn on Microphone at the same time to include your voice.',
       ],
       [
         'Can I use CueThread offline?',
@@ -167,7 +170,7 @@ export const copy = {
       ],
       [
         'Where are my captions and recordings saved?',
-        'Open History to find saved sessions on your device. Recording and sentence playback are available only on Mac. Recording is on by default. Get everyone’s permission before recording. For captions only, turn off “Record this session” before you start.',
+        'Open History to find saved sessions on your computer. Recording and sentence playback are available only on Mac. Recording is on by default. Get everyone’s permission before recording. For captions only, turn off “Record this session” before you start.',
         'playback',
       ],
     ],
