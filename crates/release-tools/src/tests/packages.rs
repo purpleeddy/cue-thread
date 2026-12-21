@@ -24,6 +24,23 @@ fn checksums_and_document_links_use_pinned_source_and_one_download_section() {
 }
 
 #[test]
+fn release_body_is_identical_for_lf_and_crlf_checkouts() {
+    let dir = directory();
+    let root = dir.path();
+    let template = root.join(".github/packaging/release.md");
+    let notes = root.join(".github/release-notes/v1.2.3.md");
+    let lf = fs::read_to_string(&template).unwrap().replace("\r\n", "\n");
+    write(&template, &lf);
+    let expected = release_body(root, TAG, SHA).unwrap();
+    assert!(!expected.contains('\r'));
+    for (template_eol, notes_eol) in [("\r\n", "\n"), ("\n", "\r\n"), ("\r\n", "\r\n")] {
+        write(&template, lf.replace('\n', template_eol));
+        write(&notes, NOTES.replace('\n', notes_eol));
+        assert_eq!(release_body(root, TAG, SHA).unwrap(), expected);
+    }
+}
+
+#[test]
 fn missing_empty_duplicate_or_invalid_notes_stop_before_manifest_creation() {
     let dir = directory();
     let root = dir.path();

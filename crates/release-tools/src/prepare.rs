@@ -155,7 +155,8 @@ pub(crate) fn release_body(root: &Path, tag: &str, revision: &str) -> Result<Str
     Ok(template
         .replace("{assets}", &format!("{BASE}/releases/download/{tag}"))
         .replace("{docs}", &format!("{BASE}/blob/{revision}/docs"))
-        .replace("{notes}", notes))
+        .replace("{notes}", notes)
+        .replace("\r\n", "\n"))
 }
 
 pub(crate) fn pending_draft(root: &Path, gh: &mut dyn Github, tag: &str) -> Result<Option<Value>> {
