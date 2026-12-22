@@ -1,0 +1,77 @@
+{
+  "release": false,
+  "nemotron_shared": {
+    "decoder.int8.onnx": "19f9c98fc6d0a2c33a65a43b36fdb2e914c26c0aa9764be3aebc502a1e982fb0",
+    "joiner.int8.onnx": "4101c7c679a0bc30483794b27a059e34e79232aa2068d78d51231a22c8b0d7ce",
+    "tokens.txt": "729cc103155bafa785f9cd45746cd41cabe97eab7182fc04d594129587958f8a"
+  },
+  "candidates": {
+    "whisperbase": {
+      "route": "asr", "path": "assets/whisperbase",
+      "source": "ggerganov/whisper.cpp/ggml-base-q5_1.bin",
+      "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+      "sha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
+    },
+    "whisperbaseen": {
+      "route": "asr", "path": "assets/whisperbaseen", "english_only": true,
+      "source": "ggerganov/whisper.cpp/ggml-base.en-q5_1.bin",
+      "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+      "sha256": "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"
+    },
+    "tinyen": {
+      "route": "asr", "path": "assets/tinyen", "english_only": true,
+      "source": "ggerganov/whisper.cpp/ggml-tiny.en-q5_1.bin",
+      "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+      "sha256": "c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b"
+    },
+    "nemotron160": {
+      "route": "asr", "path": "nemotron/160ms", "stride_ms": 160,
+      "source": "k2-fsa/sherpa-onnx", "revision": "nemotron-3.5-asr-streaming-0.6b-int8-2026-06-11",
+      "sha256": "e1b39e5e16bef578a54ed2fba5f031438e000cc36c3ea2ca49d55699d5baebd4"
+    },
+    "nemotron560": {
+      "route": "asr", "path": "nemotron/560ms", "stride_ms": 560,
+      "source": "k2-fsa/sherpa-onnx", "revision": "nemotron-3.5-asr-streaming-0.6b-int8-2026-06-11",
+      "sha256": "012e9321373af99021415e0b0eb3ec827b4be3153be6f30d9b448fe65e896e68"
+    },
+    "triq8": {
+      "route": "mt", "path": "assets/tri-q8.gguf", "translator": "tri",
+      "source": "trillionlabs/Tri-1.8B-Translation", "revision": "7f64c04dbd69381a8c240a8afa7e6b51ddcd661e",
+      "note": "Local Q8 GGUF conversion. The hash is specific to this build.",
+      "sha256": "b3d6bf7b8afdb08f4402e57366091ad722919645afe7eb8f9e3a3ea6e2aa2c34"
+    },
+    "opus_en_ko": {
+      "route": "ct2", "path": "opus-mt-tc-big-en-ko-int8", "directions": ["en-ko"],
+      "source": "Helsinki-NLP/opus-mt-tc-big-en-ko", "revision": "ae8606b7b29a495f31ce679cee2007f536a3a5ce",
+      "note": "Offline MT only. Source SentencePiece IDs differ from the released vocabulary.",
+      "sha256": "d97640f95e791715dadd7af2f87a22098d58b9efa03531588136dd4823a9a989",
+      "bundle_sha256": "c6cb6bf7ef1c27eac1e27a6a77588599d800c71e69405da03cccf442e0e7f55d"
+    },
+    "opus_ko_en": {
+      "route": "ct2", "path": "opus-mt-tc-big-ko-en-int8", "directions": ["ko-en"],
+      "source": "Helsinki-NLP/opus-mt-tc-big-ko-en", "revision": "fa26583a41d95346933f26b4cb8f9b700da0d445",
+      "note": "Offline MT only. Source SentencePiece IDs differ from the released vocabulary.",
+      "sha256": "6ddb24098a76dc8c39cc621acaf5c109ad486009620eccbc05b41edcd6bad7b6",
+      "bundle_sha256": "f9c5e00c1b7db95babff2501fe6c111fce7dda2b4fc7b7e9bcc614e77f075be2"
+    },
+    "m2m100": {
+      "route": "ct2", "path": "m2m100_418M-int8", "directions": ["en-ko", "ko-en"],
+      "source": "facebook/m2m100_418M", "revision": "55c2e61bbf05dfb8d7abccdc3fae6fc8512fd636",
+      "note": "Offline MT only.",
+      "sha256": "137949450f9cf691f3c92084f14123e82d05ecb23ac3cd688308ce1a95214572",
+      "bundle_sha256": "0b5c7ef1752e03ff81c238fce1fcb55051cf35510512a34122e25c5ad2b31cdd"
+    },
+    "hymt2_125": {
+      "route": "disabled", "source": "tencent/Hy-MT2-1.8B-1.25Bit-GGUF",
+      "revision": "3f2fe202e781633b8c0210a88e6961719e76213e",
+      "reason": "Pinned server rejects the GGUF with a gguf_init offset mismatch.",
+      "sha256": "cc497fe8f033b52b3b8b00a7669e9661435432f9d4cd43f7ed24400c01507a93"
+    },
+    "hymt2_2": {
+      "route": "disabled", "source": "tencent/Hy-MT2-1.8B-2Bit-GGUF",
+      "revision": "10cc66c60cb75a65f7aae63990db318fdcad9ca0",
+      "reason": "Pinned server rejects the GGUF with a gguf_init offset mismatch.",
+      "sha256": "dcc33bbae9b28d923c8c76a64f6157840841d26f8774f3dfd770d5fabeeb1cd7"
+    }
+  }
+}
