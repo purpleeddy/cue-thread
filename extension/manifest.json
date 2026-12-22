@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "CueThread",
+  "version": "0.1.1",
+  "minimum_chrome_version": "142",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmPXUMyhPF2/LIXEN7NuR3u1anTYl+s6C0qqSo7fLokOys5cPmuQ9ROofcLh6HO4gXzxKbJgEeGXUitI4IMZwc3ddOpc3CSsyNIZcJE+lvJF7ChhX7x1aHCEStSDRG0RDVQq47QZ+UDgTq6QIPDhipFTftQBc537xcuRKuUTrq6fLwwrWFpuBjn//pfzqsmvEekWJ36T9zDdQRlXmMv8oa+jQuxNh08TlXDXlT1qGPeZstm0AEmKzumIjLAocGcsvPj4eDbPoBbrpWwvViPclkgYsefKkPAe0kuMJa29OTPFJ1HG8PLAIWXMo2uvAgDq3TA+W1HT7zwsd343gfQ87uwIDAQAB",
+  "description": "Translate English and Korean tab audio locally in a side panel or over a video.",
+  "icons": {
+    "32": "icons/32.png",
+    "64": "icons/64.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_icon": "icons/32.png",
+    "default_title": "CueThread"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "panel/index.html"
+  },
+  "incognito": "not_allowed",
+  "permissions": [
+    "activeTab",
+    "tabCapture",
+    "offscreen",
+    "sidePanel",
+    "storage"
+  ],
+  "optional_permissions": [
+    "nativeMessaging",
+    "scripting"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "overlay/frame.html"
+      ],
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "use_dynamic_url": true
+    }
+  ]
+}

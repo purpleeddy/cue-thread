@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>CueThread</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="controls.css">
+<link rel="stylesheet" href="welcome.css">
+<link rel="stylesheet" href="caption-render.css">
+<link rel="stylesheet" href="panel.css">
+<script defer src="welcome.js"></script>
+<script defer src="avatars.js"></script>
+<script defer src="caption-render.js"></script>
+<script defer src="captions.js"></script>
+<script defer src="panel.js"></script>
+</head>
+<body>
+<header id="bar" class="app-header">
+<strong class="brand">
+<svg width="20" height="20" viewBox="42 41 181 174" aria-hidden="true">
+      <linearGradient id="cue-loop" x1=".55" y1="0" x2=".28" y2="1">
+        <stop stop-color="var(--mark-sky)"/><stop offset=".55" stop-color="var(--mark-blue)"/><stop offset="1" stop-color="var(--mark-indigo)"/>
+      </linearGradient>
+      <linearGradient id="cue-tail" x1="0" y1=".8" x2="1" y2=".2">
+        <stop stop-color="var(--mark-tail-start)"/><stop offset="1" stop-color="var(--mark-tail-end)"/>
+      </linearGradient>
+      <linearGradient id="cue-dot" x2="0" y2="1">
+        <stop stop-color="var(--mark-dot-start)"/><stop offset="1" stop-color="var(--mark-dot-end)"/>
+      </linearGradient>
+      <g id="cue-mark">
+        <path fill="url(#cue-tail)" d="M67 132C68 176 94 205 130 205Q171 205 193 170C208 144 173 122 156 146Q133 179 103 144Z"/>
+        <path fill="url(#cue-loop)" d="M130 205C86 205 52 171 52 128C52 83 87 51 130 51Q148 51 160 57C187 71 169 108 143 97C116 86 93 106 96 134Q99 179 130 205Z"/>
+        <circle cx="193" cy="103" r="20" fill="url(#cue-dot)"/>
+      </g>
+</svg>
+<span>CueThread</span>
+</strong>
+<div id="header-actions">
+<select id="target" class="language-route">
+  <button><span id="route-label"></span><span id="route-short"></span></button>
+  <optgroup id="target-options">
+    <option value="ko" data-key="korean"></option>
+    <option value="en" data-key="english"></option>
+  </optgroup>
+</select>
+<select id="model" class="model-picker">
+  <button>
+    <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 10v1m4-5v8m4-11v14m4-10v6m4-4v2"/></svg>
+    <span id="model-label"></span>
+  </button>
+  <optgroup id="model-options">
+    <option value="auto" data-key="auto"></option>
+    <option value="base" data-key="base"></option>
+    <option value="small" data-key="small"></option>
+  </optgroup>
+</select>
+<button id="settings" class="icon-button" aria-haspopup="dialog" aria-controls="settings-dialog"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9.6 3-.5 2-1.6.9-2-.5-2.4 4.2 1.4 1.5v1.8l-1.4 1.5 2.4 4.2 2-.5 1.6.9.5 2h4.8l.5-2 1.6-.9 2 .5 2.4-4.2-1.4-1.5v-1.8l1.4-1.5-2.4-4.2-2 .5-1.6-.9-.5-2Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+</div>
+</header>
+<div id="notice" role="status" hidden><span id="message"></span><button id="dismiss">×</button></div>
+<main>
+<div hidden id="sample"><span></span><small></small></div>
+<section id="empty" class="empty-state" aria-labelledby="title">
+  <div class="empty-copy">
+    <svg class="welcome-wave" viewBox="0 0 480 144" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round"></svg>
+    <h1 id="title"></h1>
+    <p id="hint"></p>
+    <progress aria-labelledby="title" hidden max="1"></progress>
+  </div>
+</section>
+<div id="timeline" role="region" tabindex="0" hidden></div>
+<button hidden id="latest"></button>
+</main>
+<template id="caption">
+  <article class="caption">
+    <aside class="caption-meta"><time class="caption-time"></time></aside>
+    <section class="caption-bubble">
+      <small class="caption-labels">
+        <span class="caption-source">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4 4.5 7H2v6h2.5L9 16V4Z"/><path d="M12 7a4 4 0 0 1 0 6m2.5-8.5a7.5 7.5 0 0 1 0 11"/></svg>
+          <span></span>
+        </span>
+        <span class="caption-state"></span>
+        <span class="review" hidden></span>
+      </small>
+      <div class="caption-text"></div>
+      <p class="original-text"></p>
+    </section>
+  </article>
+</template>
+<footer>
+<div id="exports" hidden><button id="save"></button><button id="export"></button></div>
+<div class="session-copy">
+  <div id="session-indicator" class="session-indicator">
+    <span class="state-dot" aria-hidden="true"></span><span id="phase-label" role="status"></span>
+    <time id="elapsed" hidden></time>
+  </div>
+  <span id="status"></span>
+</div>
+<div class="session-controls">
+  <label class="input-toggle">
+    <input type="checkbox" id="original" checked>
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 4h14M3 8h9M3 12h14M3 16h9"/></svg>
+    <span data-key="original"></span>
+  </label>
+  <label class="input-toggle">
+    <input type="checkbox" id="overlay">
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="1.75" y="3.5" width="16.5" height="13" rx="2.5"/><path d="M5 10h3m3 0h4M5 13h6m3 0h1"/></svg>
+    <span data-key="overlay"></span>
+  </label>
+  <button id="action" class="record-button">
+    <span class="record-icon" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 20 20" fill="currentColor"><path d="m7 4 9 6-9 6V4Z"/></svg><span class="stop-glyph"></span></span>
+    <span id="record-label"></span>
+  </button>
+</div>
+</footer>
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+<div class="dialog-heading">
+  <h2 id="settings-title" tabindex="-1" autofocus><svg viewBox="42 41 181 174" aria-hidden="true"><use href="#cue-mark"/></svg><span data-key="settings"></span><small id="version"></small></h2>
+  <button id="close" class="icon-button"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
+</div>
+<h3 class="settings-group" data-key="general"></h3>
+<div class="settings-rows">
+  <label class="setting-row"><span data-key="language"></span>
+    <select id="language"><option value="auto" data-key="browserLanguage"></option><option value="en">English</option><option value="ko">한국어</option></select>
+  </label>
+  <label class="setting-row"><span data-key="theme"></span>
+    <select id="theme"><option value="light dark" data-key="system"></option><option value="light" data-key="light"></option><option value="dark" data-key="dark"></option></select>
+  </label>
+</div>
+<h3 class="settings-group" data-key="translation"></h3>
+<div class="settings-rows">
+  <label class="setting-row"><span data-key="speakers"></span><input type="checkbox" role="switch" id="speakers" checked></label>
+  <div class="setting-row pairing">
+    <div><span data-key="desktop"></span><button id="connect" aria-describedby="sharing"></button></div>
+    <p id="sharing" data-key="sharing"></p>
+  </div>
+  <div class="setting-row sharing" hidden>
+    <label><span data-key="prefer"></span><input id="prefer" type="checkbox" role="switch" checked></label>
+  </div>
+  <div class="setting-row following" hidden>
+    <button id="share" data-key="share" aria-describedby="follow"></button>
+    <p id="follow" data-key="follow"></p>
+  </div>
+</div>
+<h3 class="settings-group" data-key="overlayTitle"></h3>
+<div class="settings-rows">
+  <label class="setting-row slider"><span data-key="size"></span><input id="size" type="range" min="14" max="48" value="22"><output for="size"></output></label>
+  <label class="setting-row slider"><span data-key="opacity"></span><input id="opacity" type="range" min="0" max="100" value="80"><output for="opacity"></output></label>
+</div>
+<h3 class="settings-group" data-key="advanced"></h3>
+<div class="settings-rows">
+  <div class="setting-row"><button id="clearModels" data-key="clearModels"></button></div>
+</div>
+</dialog>
+</body>
+</html>

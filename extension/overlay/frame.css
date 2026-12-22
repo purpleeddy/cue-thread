@@ -1,0 +1,12 @@
+body {margin:0; overflow:hidden; color:white; font:var(--weight-medium) 22px/1.4 var(--font-ui)}
+main {padding:12px 36px; min-height:22px; border-radius:12px; background:rgb(0 0 0 / 80%); text-align:center; text-shadow:0 1px 4px #000; cursor:grab; touch-action:none; user-select:none; overflow-wrap:anywhere; word-break:keep-all}
+main:active {cursor:grabbing}
+button {position:absolute; right:6px; top:6px; border:none; background:transparent; color:white; text-shadow:0 1px 4px #000; font:22px/28px sans-serif; cursor:pointer; border-radius:6px}
+button:hover {background:#ffffff38}
+#voice:not([hidden]) {display:flex; justify-content:center; gap:6px; align-items:center; margin-bottom:4px; font-size:clamp(13px,.7em,20px)}
+#voice .speaker-name {font-size:inherit}
+#voice .speaker-avatar {width:1.32em; height:1.32em; border-radius:25%}
+[data-speaker-id=""] .speaker-avatar {display:none}
+#translation:not(:empty) + #source:not(:empty) {font-size:.78em; margin-top:4px}
+#source {font-weight:var(--weight-normal)}
+#source:lang(en) {font-family:var(--font-source); word-break:normal; letter-spacing:.005em}
