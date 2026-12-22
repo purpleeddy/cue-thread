@@ -32,6 +32,33 @@ fn live_translation_just_after_source_draw_uses_the_same_short_deadline() {
 }
 
 #[test]
+fn a_background_transfer_updates_space_for_shared_pairs_only() {
+    use serde_json::json;
+    let mut view = ModelView {
+        details: json!({
+            "active": "accurate", "recommended": "light", "free_bytes": 5000,
+            "profiles": [{"id":"light","first_ms":1500},{"id":"balanced"}]
+        }),
+        ..ModelView::default()
+    };
+    view.refresh_downloads(json!({
+        "active":"", "free_bytes":4500, "partials":{"bytes":500},
+        "profiles":[
+            {"id":"light","partial_bytes":500,"download_bytes":200,"required_bytes":264,"stage_required_bytes":712},
+            {"id":"balanced","partial_bytes":500,"download_bytes":800,"required_bytes":864,"stage_required_bytes":1312}
+        ]
+    }));
+    let data = view.details;
+    assert_eq!(data["active"], "accurate");
+    assert_eq!(data["recommended"], "light");
+    assert_eq!(data["free_bytes"], 4500);
+    assert_eq!(data["partials"]["bytes"], 500);
+    assert_eq!(data["profiles"][0]["first_ms"], 1500);
+    assert_eq!(data["profiles"][0]["download_bytes"], 200);
+    assert_eq!(data["profiles"][1]["stage_required_bytes"], 1312);
+}
+
+#[test]
 fn individual_removal_requires_the_confirmed_token() {
     for (kind, action) in [
         ("remove_profile", "remove"),
@@ -194,6 +221,72 @@ fn repeated_recognition_without_a_caption_change_does_not_redraw() {
     app.dirty = false;
     app.handle(event(700), &events, now + Duration::from_millis(200));
     assert!(!app.dirty);
+}
+
+#[test]
+fn unavailable_speaker_model_releases_only_pending_labels_before_stop() {
+    use speakers::Stage;
+
+    let mut pipeline = Pipeline::new(
+        Arc::new(AtomicU64::new(2)),
+        mpsc::channel().0,
+        mpsc::channel().0,
+        mpsc::sync_channel(1).0,
+        Arc::new(capture::Silent),
+    );
+    let now = Instant::now();
+    pipeline.session = 2;
+    pipeline.phase = Phase::Live;
+    let speaker = speakers::Profile {
+        id: "1".into(),
+        name: "첫 화자".into(),
+        avatar: 0,
+        color: 0,
+    };
+    for (id, text) in [(1, "Let's start."), (2, "How are you?"), (3, "I am fine.")] {
+        let start = id as i64 * 5000;
+        let captions = &mut pipeline.captions;
+        captions.ingest(id, start, start + 4000, true, text, vec![], false, now);
+        let stage = if id == 1 {
+            Stage::Final
+        } else {
+            Stage::Preview
+        };
+        captions.queue_speaker(id, stage, || true);
+        if id < 3 {
+            assert!(captions.speaker_identified(id, stage, Some(speaker.clone())));
+            let work = captions
+                .next_translation(now + Duration::from_secs(1))
+                .unwrap();
+            assert!(captions.translated(&work, Ok("번역 완료.".into())));
+        }
+    }
+    pipeline.captions.queue_speaker(2, Stage::Final, || true);
+    let unavailable = |session| Event::SpeakerUnavailable {
+        session,
+        error: "missing speaker model".into(),
+    };
+    pipeline.begin_finish(now);
+    pipeline.handle(unavailable(1), now, |_, _| {});
+    assert_eq!(pipeline.captions.evaluation_pending(), (1, 2));
+    pipeline.handle(unavailable(2), now, |_, _| {});
+    assert_eq!(pipeline.captions.evaluation_pending(), (1, 0));
+    assert!(
+        !pipeline
+            .captions
+            .speaker_identified(2, Stage::Final, Some(speaker.clone()))
+    );
+    let work = pipeline
+        .captions
+        .next_translation(now + Duration::from_secs(1))
+        .unwrap();
+    assert!(pipeline.captions.translated(&work, Ok("괜찮아요.".into())));
+    pipeline.pump(now + Duration::from_secs(1));
+    assert!(pipeline.phase == Phase::Stopped && !pipeline.stop_timed_out);
+    let rows = pipeline.captions.archive();
+    assert_eq!(rows[0].speaker.as_ref(), Some(&speaker));
+    assert!(rows[1].speaker.is_none() && rows[2].speaker.is_none());
+    assert_eq!(rows[2].korean, "괜찮아요.");
 }
 
 #[test]
@@ -1320,17 +1413,169 @@ fn desktop_clears_hidden_input_overrides_for_both_targets_only() {
     assert!(load().bilingual);
 }
 
-#[test]
-fn an_early_trial_failure_preserves_the_working_pair_and_retry_intent() {
-    let (events, _) = mpsc::channel();
-    let mut app = App::new(
+fn idle_model_app() -> App {
+    App::new(
         Arc::new(AtomicU64::new(0)),
         mpsc::channel().0,
         mpsc::channel().0,
         mpsc::sync_channel(1).0,
         Arc::new(capture::Silent),
         Models::new(),
-    );
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_pending_pair_change_locks_only_the_measured_route() {
+    use recognition::{Language, LanguagePreference, Locale, RecognitionMode};
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = idle_model_app();
+    app.language = Some(LanguagePreference::load(Some(folder.path().into()), false));
+    let (events, _) = mpsc::channel();
+    let now = Instant::now();
+    let mut settings = app.language.as_ref().unwrap().settings;
+    let mut next = settings;
+    next.target = Language::En;
+    next.recognition = RecognitionMode::Auto;
+    for action in ["install", "resume", "activate"] {
+        app.model_view.begin_setup(action, "balanced");
+        app.handle(
+            Event::InstallUpdate(serde_json::json!({"stage":"verifying","action":"verify"})),
+            &events,
+            now,
+        );
+        app.handle(Event::Ui(Request::SetLanguage(next)), &events, now);
+        app.handle(
+            Event::Ui(Request::SetBilingual { enabled: true }),
+            &events,
+            now,
+        );
+        assert_eq!(app.language.as_ref().unwrap().settings, settings);
+        settings.locale = Locale::En;
+        settings.show_original = !settings.show_original;
+        app.handle(Event::Ui(Request::SetLanguage(settings)), &events, now);
+        assert_eq!(app.language.as_ref().unwrap().settings, settings);
+        app.handle(
+            Event::SetupFinished(Ok(serde_json::json!({})), (false, false)),
+            &events,
+            now,
+        );
+        assert!(!app.model_view.changing_pair);
+    }
+    for (action, id) in [
+        ("install", "speaker"),
+        ("trial", "light"),
+        ("resume_trial", "light"),
+        ("scan", ""),
+    ] {
+        app.model_view.begin_setup(action, id);
+        assert!(!app.model_view.changing_pair);
+    }
+    app.handle(Event::Ui(Request::SetLanguage(next)), &events, now);
+    assert_eq!(app.language.as_ref().unwrap().settings, next);
+}
+
+#[test]
+fn a_stale_route_cannot_start_or_cancel_a_working_quick_pick() {
+    use recognition::{Language, LanguagePreference, RecognitionMode};
+    let mut app = idle_model_app();
+    let (events, _) = mpsc::channel();
+    let now = Instant::now();
+    let mut data = serde_json::json!({
+        "active":"light","assessed":"light","context":app.performance_context(),
+        "profiles":[
+            {"id":"light", "qwen":"qwen06","hy":"hy18q4","translation":"Q4","installed":true},
+            {"id":"balanced", "qwen":"qwen06","hy":"hy18q8","translation":"Q8","installed":true}
+        ]
+    });
+    let report = |data| Event::SetupFinished(Ok(data), (true, true));
+    app.handle(report(data.clone()), &events, now);
+    let quick = serde_json::from_value(serde_json::json!({"id":"local:hy18q8"})).unwrap();
+    assert!(app.pipeline.chooser.select(quick, 0));
+    app.pipeline.inputs[0].enabled = true;
+    app.setup
+        .bind(app.performance_context(), &app.pipeline.chooser);
+    app.setup.busy = true;
+    let mut language = LanguagePreference::load(None, false);
+    language.settings.target = Language::En;
+    language.settings.recognition = RecognitionMode::Auto;
+    app.language = Some(language);
+    app.start(now);
+    assert_eq!(app.pipeline.session, 0);
+
+    // A failed test from the old language must not save a fallback.
+    data["profiles"][1]["failed"] = true.into();
+    app.handle(report(data.clone()), &events, now);
+    assert_eq!(app.pipeline.chooser.local_profile(), Some("balanced"));
+    let current = app.performance_context();
+    assert!(app.needs_performance_scan(current));
+    app.setup.bind(current, &app.pipeline.chooser);
+    app.setup.busy = true;
+    app.start(now);
+    assert_eq!(app.pipeline.session, 0);
+
+    data["context"] = serde_json::json!(current);
+    data["assessed"] = "balanced".into();
+    data["profiles"][0]["failed"] = true.into();
+    data["profiles"][1]["failed"] = false.into();
+    app.handle(report(data), &events, now);
+    assert_eq!(app.pipeline.chooser.local_profile(), Some("balanced"));
+    assert!(!app.route_check_pending());
+    assert!(!app.model_view.retest_required && !app.model_view.unsupported);
+}
+
+#[test]
+fn a_hard_device_limit_blocks_start_but_a_load_warning_does_not() {
+    let mut app = idle_model_app();
+    app.pipeline.inputs[0].enabled = true;
+    let (events, _) = mpsc::channel();
+    let now = Instant::now();
+    let report = |grade: &str| {
+        let data = serde_json::json!({"active":"efficient","assessed":"efficient","profiles":[
+            {"id":"efficient","qwen":"qwen17cpu","hy":"hy18q4","translation":"Q4",
+             "installed":true,"suitability":grade}
+        ]});
+        Event::SetupFinished(Ok(data), (true, true))
+    };
+    app.handle(report("unsupported"), &events, now);
+    app.start(now);
+    assert!(app.model_view.unsupported);
+    assert!(matches!(app.pipeline.capture_issue, Some(("models", _))));
+    assert_eq!(app.pipeline.session, 0);
+    app.handle(report("possible_lag"), &events, now);
+    assert!(!app.model_view.unsupported && !app.model_view.retest_required);
+    assert!(app.pipeline.capture_issue.is_none());
+    app.start(now);
+    assert_eq!(app.pipeline.session, 1);
+}
+
+#[test]
+fn runtime_readiness_cannot_override_a_rejected_default() {
+    for flag in ["needs_review", "failed"] {
+        let mut app = idle_model_app();
+        app.pipeline.inputs[0].enabled = true;
+        let now = Instant::now();
+        let mut data = serde_json::json!({"active":"light", "profiles":[
+            {"id":"light", "qwen":"qwen06","hy":"hy18q4","translation":"Q4","installed":true}
+        ]});
+        data["profiles"][0][flag] = true.into();
+        let report = |data| Event::SetupFinished(Ok(data), (true, true));
+        app.handle(report(data.clone()), &mpsc::channel().0, now);
+        assert!(app.model_view.retest_required);
+        app.start(now);
+        assert!(matches!(app.pipeline.capture_issue, Some(("models", _))));
+        assert!(!app.pipeline.phase.session_active());
+        data["profiles"][0][flag] = false.into();
+        app.handle(report(data), &mpsc::channel().0, now);
+        assert!(!app.model_view.retest_required);
+        assert!(app.pipeline.capture_issue.is_none());
+    }
+}
+
+#[test]
+fn an_early_trial_failure_preserves_the_working_pair_and_retry_intent() {
+    let (events, _) = mpsc::channel();
+    let mut app = idle_model_app();
     app.model_view.hy = true;
     app.model_view.qwen = true;
     app.model_view.installing = true;
@@ -1350,4 +1595,66 @@ fn an_early_trial_failure_preserves_the_working_pair_and_retry_intent() {
             "action":"trial","id":"turbo_hy18q4","stage":"error","message":"busy"
         })
     );
+}
+
+#[test]
+fn returning_to_the_original_route_still_refreshes_advice_once_after_stop() {
+    let mut app = idle_model_app();
+    app.pipeline.inputs[0].enabled = true;
+    app.pipeline.inputs[1].enabled = false;
+    let original = app.performance_context();
+    app.setup.bind(original, &app.pipeline.chooser);
+    let inventory = serde_json::json!({"context":original,"profiles":[]});
+    app.model_view.details = inventory.clone();
+    app.pipeline.phase = Phase::Live;
+    app.pipeline.inputs[1].enabled = true;
+    assert!(!app.needs_performance_scan(app.performance_context()));
+    assert!(app.model_view.advice_invalid);
+    app.pipeline.inputs[1].enabled = false;
+    assert!(!app.needs_performance_scan(app.performance_context()));
+    app.pipeline.phase = Phase::Stopped;
+    assert!(app.needs_performance_scan(original));
+    app.setup.busy = true;
+    assert!(!app.needs_performance_scan(original));
+    app.handle(
+        Event::SetupFinished(Ok(inventory), (false, false)),
+        &mpsc::channel().0,
+        Instant::now(),
+    );
+    assert!(!app.needs_performance_scan(original));
+}
+
+#[test]
+fn changing_route_hides_previous_measurements_without_losing_installed_models() {
+    let mut view = ModelView {
+        details: serde_json::json!({
+            "context":{"target":"ko"}, "active":"light", "trial":"efficient", "recommended":"accurate",
+            "job":{"action":"benchmark","stage":"ready","message":"old", "measurement":{"final_ms":321}},
+            "profiles":[
+                {"id":"light","installed":true,"evidence":"usage","final_ms":321,"suitability":"measured_good"},
+                {"id":"unsupported","failed":true,"suitability":"unsupported"}
+            ]
+        }),
+        message: "old".into(),
+        ..Default::default()
+    };
+    view.invalidate_advice();
+    view.invalidate_advice();
+    assert!(view.advice_invalid);
+    assert!(
+        serde_json::to_value(&view)
+            .unwrap()
+            .get("advice_invalid")
+            .is_none()
+    );
+    assert_eq!(view.details["profiles"][1]["suitability"], "unsupported");
+    assert_eq!(view.details["profiles"][1]["failed"], true);
+    assert_eq!(
+        view.details["profiles"][0],
+        serde_json::json!({"id":"light","installed":true})
+    );
+    assert_eq!(view.details["active"], "light");
+    assert!(view.details["job"]["measurement"].is_null());
+    assert!(view.details["recommended"].is_null());
+    assert!(view.message.is_empty());
 }

@@ -1,5 +1,9 @@
 use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+type Instant = Duration;
 
 const COMPLEMENT_WAIT: Duration = Duration::from_millis(1_800);
 const MAX_COMPLEMENT_GAP_MS: i64 = 1_800;
@@ -118,6 +122,37 @@ fn korean_tail(text: &str) -> Option<KoreanTail> {
         .then_some(KoreanTail::Nominal)
 }
 
+// A short Korean action after a topic can still become a prohibition.
+// Keep the topic until Whisper supplies the predicate or completes the turn.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn pending_korean_predicate(text: &str) -> Option<&str> {
+    let body = text.trim_end_matches(['.', ',', '…', ' ']);
+    let (topic, verb) = body.rsplit_once(' ')?;
+    if !topic.ends_with(['은', '는', '이', '가', '을', '를']) {
+        return None;
+    }
+    let short = verb.chars().count() <= 2
+        && verb.chars().all(|c| ('가'..='힣').contains(&c))
+        && !verb.ends_with(['다', '요', '죠', '어', '아', '지']);
+    (short || korean_tail(body) == Some(KoreanTail::Negative)).then_some(topic)
+}
+
+// Whisper often omits punctuation on a complete introductory clause. The
+// condition itself can be translated while its consequence is still pending.
+#[cfg(target_arch = "wasm32")]
+fn introductory_clause(text: &str) -> bool {
+    let body = text.trim_end_matches(['.', ',', ' ']);
+    (body.ends_with("기 때문에") && body.split_whitespace().nth(2).is_some())
+        || (["한다면", "된다면", "하려면"]
+            .iter()
+            .any(|suffix| body.ends_with(suffix))
+            && body
+                .chars()
+                .filter(|c| ('가'..='힣').contains(c))
+                .nth(4)
+                .is_some())
+}
+
 // A first syllable in a draft may still grow into a new sentence
 // ("마지막으로", "말씀"). Join only a recognizable negative auxiliary.
 fn negative_auxiliary(next: &Piece) -> bool {
@@ -222,13 +257,15 @@ impl Sentence {
             if self.all_final() {
                 return None;
             }
-            // A causal clause can be shown on its own while the consequence
-            // is still arriving. Keep waiting for the complement at final.
-            let cause = self.english_target
-                && text.ends_with("기 때문에.")
-                && text.split_whitespace().nth(3).is_some();
-            if !cause {
-                text.truncate(opening_preview(&text)?.len());
+            #[cfg(not(target_arch = "wasm32"))]
+            let clause = self.english_target
+                && text.split_whitespace().nth(3).is_some()
+                && text.ends_with("기 때문에.");
+            #[cfg(target_arch = "wasm32")]
+            let clause = self.english_target && introductory_clause(&text);
+            if !clause {
+                let preview = opening_preview(&text).filter(|head| head.contains(' '))?;
+                text.truncate(preview.len());
             }
         }
         let finality = if self.all_final() {
@@ -879,14 +916,14 @@ fn parallel_condition(tokens: &[String]) -> bool {
 // A run of partials can all end just before a noun. Show one useful
 // prefix, leaving the actual pieces untouched for the join and final result.
 // Never drop a qualifier such as "unless", "without", "must" or "might".
-fn opening_preview(mut text: &str) -> Option<&str> {
+pub(crate) fn opening_preview(mut text: &str) -> Option<&str> {
     for _ in 0..2 {
         let (head, tail) = text.rsplit_once(' ')?;
         if !preview_tail(&tail.trim_end_matches(['.', ',']).to_ascii_lowercase()) {
             return None;
         }
         if !unfinished(head) {
-            return head.contains(' ').then_some(head);
+            return Some(head);
         }
         text = head;
     }

@@ -204,7 +204,8 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     return inLabs ? labsTab : parts[part] || asr;
   }
 
-  const riskLabel = (warning, load) => load ? uiText('여유 적음') : warning ? uiText('지연 주의') : '';
+  const riskLabel = (warning, profile) => profile?.load_warning ? uiText('여유 적음') :
+    profile?.content_warning ? uiText('내용 확인') : warning ? uiText('지연 주의') : '';
 
   function renderPair() {
     const { models } = getState();
@@ -220,7 +221,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     setText($('pair-name'), local.preset || uiText('직접 선택'));
     const status = $('pair-status');
     const recommended = models.current && models.current === models.recommended;
-    const risk = riskLabel(local.warning, profile?.load_warning);
+    const risk = riskLabel(local.warning, profile);
     status.hidden = !risk && !recommended;
     status.className = risk ? 'choice-risk' : recommended ? 'choice-recommended' : '';
     status.title = profile?.load_warning || local.warning || '';
@@ -407,7 +408,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const backup = fallback(item);
     const selected = external(item) ? item.id === current.id : item.selected && !backup;
     button.setAttribute('aria-pressed', String(selected));
-    const risk = riskLabel(item.warning, item.load_warning);
+    const risk = riskLabel(item.warning, item);
     const detail = external(item) ? selected && effortLabel(data.effort)
       : backup ? uiText('기기 번역으로 전환') : item.detail;
     button.setAttribute('aria-label', [title(item), detail, risk].filter(Boolean).join(' · '));

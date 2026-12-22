@@ -117,19 +117,52 @@ pub(crate) fn target_arg(args: &mut Vec<String>) -> Result<bool, String> {
     Ok(value)
 }
 
+fn evaluation_option<T: serde::de::DeserializeOwned + Default>(
+    args: &mut Vec<String>,
+    flag: &str,
+) -> Result<T, String> {
+    let Some(index) = args.iter().position(|a| a == flag) else {
+        return Ok(T::default());
+    };
+    if args[index + 1..].iter().any(|arg| arg == flag) {
+        return Err(format!("Duplicate option {flag}"));
+    }
+    let value = args
+        .get(index + 1)
+        .ok_or_else(|| format!("Missing value for {flag}"))?;
+    let value =
+        T::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
+            .map_err(|error| format!("Invalid {flag}: {error}"))?;
+    args.drain(index..index + 2);
+    Ok(value)
+}
+
+// Bind a private MT result to its exact prompt without copying the prompt into
+// Korean-target output. Keep the older fingerprint for paired comparisons.
+fn reference_input(source: &str, diagnostics: &TranslationDiagnostics) -> Value {
+    use sha2::{Digest, Sha256};
+    let mut input = translation_input(source, diagnostics);
+    input["source_sha256"] = format!("{:x}", Sha256::digest(source.as_bytes())).into();
+    input
+}
+
 pub fn translate_reference(mut args: Vec<String>) -> Result<(), String> {
+    let translator = evaluation_option(&mut args, "--translator")?;
     let english_target = target_arg(&mut args)?;
     let (input, out, hy_path) = match args.as_slice() {
         [input, option, out] if option == "--out" => (input, out, None),
         [input, option, out, model, path] if option == "--out" && model == "--hy-model" =>
             (input, out, Some(PathBuf::from(path))),
-        _ => return Err("Usage: CueThread --eval-translate <input.jsonl> --out <new.jsonl> [--target en|ko] [--hy-model <absolute GGUF path>]".into()),
+        [input, model, path, option, out] if option == "--out" && model == "--hy-model" =>
+            (input, out, Some(PathBuf::from(path))),
+        _ => return Err("Usage: CueThread --eval-translate <input.jsonl> --out <new.jsonl> [--target en|ko] [--hy-model <absolute GGUF path>] [--translator hy|tri]".into()),
     };
+    let mut models =
+        Models::new().with_translation_evaluation_model(hy_path.as_deref(), translator)?;
     let file = File::open(input).map_err(|error| error.to_string())?;
     if file.metadata().map_err(|error| error.to_string())?.len() > 16_000_000 {
         return Err("The input JSONL file must be 16 MB or smaller.".into());
     }
-    let mut models = Models::new().with_translation_evaluation_model(hy_path.as_deref())?;
     let mut writer = BufWriter::new(private_file(Path::new(out))?);
     let mut history = TranslationHistory::default();
     for (index, line) in BufReader::new(file).lines().enumerate() {
@@ -165,7 +198,7 @@ pub fn translate_reference(mut args: Vec<String>) -> Result<(), String> {
         let mut item = json!({"start_ms":start, "end_ms":end, "korean":result.as_ref().ok(),
             "review":review,
             "error":result.as_ref().err(), "translation_ms":started.elapsed().as_millis(),
-            "input":translation_input(english, &diagnostics)});
+            "input":reference_input(english, &diagnostics)});
         if english_target {
             item["target"] = "en".into();
             item["source_text"] = english.into();
@@ -197,8 +230,8 @@ impl Options {
         let usage = concat!(
             "Usage: CueThread --eval-meeting <mp4> --out <new directory> [--target en|ko] [--recognition auto|en|ko] ",
             "[--mic-track <file>] [--loop-mic] [--qwen-model <absolute directory path>] ",
-            "[--hy-model <absolute GGUF path>] [--start-ms N] [--duration-ms N] ",
-            "[--drain-seconds N] [--stop-at-eof] [--record]"
+            "[--hy-model <absolute GGUF path>] [--translator hy|tri] [--start-ms N] [--duration-ms N] ",
+            "[--policy baseline|adaptive|responsive|conservative] [--drain-seconds N] [--stop-at-eof] [--record]"
         );
         let mut args = args.into_iter();
         let media = args.next().ok_or(usage)?.into();
@@ -212,7 +245,11 @@ impl Options {
         let mut loop_microphone = false;
         let mut qwen_model = None;
         let mut hy_model = None;
+        let mut seen = HashSet::new();
         while let Some(flag) = args.next() {
+            if !seen.insert(flag.clone()) {
+                return Err(format!("Duplicate option {flag}"));
+            }
             if flag == "--record" {
                 if !cfg!(target_os = "macos") {
                     return Err("Recording replay requires macOS.".into());
@@ -690,6 +727,8 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
 }
 
 pub fn run(mut args: Vec<String>) -> Result<(), String> {
+    let translator = evaluation_option(&mut args, "--translator")?;
+    let policy = evaluation_option(&mut args, "--policy")?;
     let english_target = target_arg(&mut args)?;
     use crate::recognition::{LanguagePreference, RecognitionMode};
     let recognition = RecognitionMode::for_evaluation(&mut args, english_target)?;
@@ -697,15 +736,16 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
     if !options.media.is_file() {
         return Err("Input media file not found.".into());
     }
-    let model_probe = Models::new();
-    let asr_models = model_probe
-        .worker_models()
-        .with_asr_evaluation_model(options.qwen_model.as_deref())?;
-    let translation_models = model_probe
-        .worker_models()
-        .with_translation_evaluation_model(options.hy_model.as_deref())?;
+    let model_probe = Models::new()
+        .with_asr_evaluation_model(options.qwen_model.as_deref())?
+        .with_translation_evaluation_model(options.hy_model.as_deref(), translator)?;
+    let asr_models = model_probe.worker_models();
+    let translation_models = model_probe.worker_models();
     if model_probe.capabilities() != (true, true) {
-        return Err("Install an ASR model and Hy-MT3 before running the evaluation.".into());
+        return Err(format!(
+            "Install an ASR model and {} before running the evaluation.",
+            translator.name()
+        ));
     }
     let probe = Command::new("ffprobe")
         .args([
@@ -741,6 +781,7 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         "target":if english_target {"en"}else{"ko"},
         "recognition":recognition, "bilingual":recognition == RecognitionMode::Auto,
         "speaker_experiment":crate::experiments::OPTIONS.speaker,
+        "speaker_vad_requested":crate::experiments::OPTIONS.speech_vad.is_some(),
         "translation_experiment":crate::experiments::OPTIONS.translation,
         "preview_experiment":crate::experiments::OPTIONS.previews,
         "audio_wake_experiment":if crate::live::pcm_wakeups_enabled() { "event" } else { "poll" },
@@ -754,9 +795,10 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         "speaker_timeline_enabled":crate::speaker_engine::timeline_models().is_some(),
         "drain_limit_ms":options.drain.as_millis(), "source_path":options.media,
         "source_probe":probe, "model_start":"cold_process", "os_cache":"uncontrolled",
-        "asr":asr_models.asr_name(), "translation":"Hy-MT3", "speaker":"production_detector",
+        "asr":asr_models.asr_name(), "translation":translator.name(), "speaker":"production_detector",
         "evaluation_qwen_model":options.qwen_model,
         "evaluation_hy_model":options.hy_model,
+        "policy":policy, "translator":translator,
         "pipeline":"App/start/handle/pump + live::run + translate + speakers::run",
     });
     if options.record {
@@ -795,6 +837,7 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
     if english_target {
         language.settings.target = crate::recognition::Language::En;
     }
+    app.pipeline.preview_policy = policy;
     app.language = Some(language);
     app.refresh();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -966,7 +1009,7 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
                     && translations == 0
                     && app.pipeline.translating.is_none()
                     && !app.pipeline.speaker_timeline_pending()
-                    && (speakers == 0 || !app.pipeline.speaker_notice.is_empty());
+                    && speakers == 0;
                 if settled {
                     let since = *settled_at.get_or_insert(now);
                     if now.duration_since(since) >= Duration::from_secs(1) {
@@ -985,7 +1028,7 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
                 if error_seen
                     && translations == 0
                     && app.pipeline.translating.is_none()
-                    && (speakers == 0 || !app.pipeline.speaker_notice.is_empty())
+                    && speakers == 0
                     && now.duration_since(eof) >= Duration::from_secs(2)
                 {
                     completed = false;
@@ -1015,8 +1058,10 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         let (pending_translations, pending_speakers) = app.pipeline.captions.evaluation_pending();
         let mut summary = json!({"event":"summary", "completed":completed && decode_error.is_none() && !error_seen
                 && decoded_samples > 0 && (!two_inputs || microphone_samples > 0),
+            "policy":policy, "translator":translator,
             "asr_drained":drained.iter().all(|&ended| ended),"decode_error":decode_error,"asr_error":error_seen,
             "stop_timed_out": app.pipeline.stop_timed_out,
+            "usage":app.pipeline.usage(if two_inputs { 2 } else { 1 }),
             "audio_samples":decoded_samples,"audio_ms":decoded_samples as f64/16.0,
             "microphone_samples":two_inputs.then_some(microphone_samples),
             "microphone_audio":two_inputs.then(|| rings[1].lock().unwrap().stats()),
@@ -1463,5 +1508,61 @@ fn english_journal_uses_role_based_timing_without_mutating_legacy_records() {
     assert_eq!(
         row,
         json!({"source_text":"원문","target_text":"Output","timing":{"first_source_wall_ms":15,"first_target_wall_ms":42,"first_final_wall_ms":80}})
+    );
+}
+
+#[test]
+fn evaluation_options_are_explicit_and_unambiguous() {
+    use crate::{captions::PreviewPolicy, models::Translator};
+    assert_eq!(Translator::Hy.name(), "Hy-MT3");
+    assert_eq!(Translator::Tri.name(), "Tri-1.8B-Translation");
+    let mut args = vec![
+        "--policy".to_owned(),
+        "adaptive".into(),
+        "--translator".into(),
+        "tri".into(),
+    ];
+    assert_eq!(
+        evaluation_option::<Translator>(&mut args, "--translator").unwrap(),
+        Translator::Tri
+    );
+    assert!(matches!(
+        evaluation_option(&mut args, "--policy"),
+        Ok(PreviewPolicy::Adaptive)
+    ));
+    assert!(args.is_empty());
+    assert!(matches!(
+        evaluation_option(&mut args, "--policy"),
+        Ok(PreviewPolicy::Baseline)
+    ));
+    assert!(matches!(
+        evaluation_option(&mut args, "--translator"),
+        Ok(Translator::Hy)
+    ));
+    for flags in [
+        ["--translator", "hy", "--translator", "tri"],
+        ["--translator", "unknown", "x", "y"],
+    ] {
+        assert!(
+            evaluation_option::<Translator>(&mut flags.map(String::from).to_vec(), "--translator")
+                .is_err()
+        );
+    }
+    assert!(
+        Options::parse(
+            ["a", "--out", "b", "--hy-model", "x", "--hy-model", "y"]
+                .map(String::from)
+                .into()
+        )
+        .is_err()
+    );
+    assert!(
+        translate_reference(
+            ["input", "--out", "--hy-model", "--translator", "tri"]
+                .map(String::from)
+                .into()
+        )
+        .unwrap_err()
+        .contains("explicit")
     );
 }

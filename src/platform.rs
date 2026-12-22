@@ -13,7 +13,8 @@ unsafe extern "C" {
     fn ct_prefers_korean() -> bool;
     fn ct_recording_default() -> bool;
     fn ct_save_recording_default(enabled: bool);
-    fn ct_window_run(html: *const c_char, callback: UiCallback);
+    fn ct_window_run(html: *const c_char, callback: UiCallback, companion: bool);
+    fn ct_window_stop();
     fn ct_window_send(json: *const c_char);
     fn ct_open_audio_settings();
     fn ct_open_microphone_settings();
@@ -47,13 +48,26 @@ unsafe extern "C" {
 static EVENTS: OnceLock<Sender<Event>> = OnceLock::new();
 
 pub fn run(events: Sender<Event>) {
+    run_window(events, false);
+}
+
+pub fn run_companion(events: Sender<Event>) {
+    run_window(events, true);
+}
+
+fn run_window(events: Sender<Event>, companion: bool) {
     EVENTS
         .set(events)
         .expect("The native window only runs once");
     let html = crate::interface();
     let html = CString::new(html).expect("The bundled page is text");
     // AppKit's event loop must run on the main thread.
-    unsafe { ct_window_run(html.as_ptr(), ui_event) };
+    unsafe { ct_window_run(html.as_ptr(), ui_event, companion) };
+}
+
+pub fn stop_window() {
+    // The native adapter schedules AppKit shutdown on the main thread.
+    unsafe { ct_window_stop() };
 }
 
 pub fn show(json: String) {

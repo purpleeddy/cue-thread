@@ -79,6 +79,7 @@ impl Manager {
         let signal = self.signal.clone();
         self.task = Some(thread::spawn(move || {
             let task = Task {
+                context: Context::default(),
                 signal,
                 events: &events,
                 id: &id,
@@ -89,7 +90,16 @@ impl Manager {
                 .unwrap_or_else(|e| json!({"stage":"error","message":e}));
             job["id"] = json!(id);
             job["action"] = json!("download");
-            let _ = events.send(Event::TransferFinished(job));
+            // A failed transfer can leave resumable files. Refresh only disk
+            // information, without probing engines or changing the live pair.
+            let storage = if job["auto_pause"] == true || job["staged"] == true {
+                None
+            } else {
+                models::model_root()
+                    .and_then(|root| task.script(&root, "scan"))
+                    .ok()
+            };
+            let _ = events.send(Event::TransferFinished(job, storage));
         }));
     }
 }

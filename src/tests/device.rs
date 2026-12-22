@@ -879,6 +879,87 @@ fn recovery_prefers_tested_alternatives_even_outside_the_carousel() {
 }
 
 #[test]
+fn recovery_requires_a_full_display_tick_to_displace_a_tested_preset() {
+    let d = machine();
+    let tick = crate::TICK.as_millis() as u64;
+    let direct = "turbo_hy18q8";
+    for evidence in ["sample", "usage"] {
+        let mut p = full_catalog(&d);
+        let i = p.iter().position(|row| row["id"] == direct).unwrap();
+        p[i]["evidence"] = evidence.into();
+        observed(&mut p[2], 1.04, 2900, 2390);
+        observed(&mut p[1], 0.27, 1200, 440);
+        for (lead, expected) in [
+            (0, "balanced"),
+            (1, "balanced"),
+            (tick - 1, "balanced"),
+            (tick, direct),
+        ] {
+            observed(&mut p[i], 0.17, 1200, 440 - lead);
+            grade(&d, &mut p);
+            assert_eq!(
+                d.recommend(&p, "efficient", true, 0).0,
+                expected,
+                "{evidence} {lead}"
+            );
+        }
+        for (delay, expected) in [(tick - 1, direct), (tick, "balanced"), (2200, "balanced")] {
+            observed(&mut p[i], 0.17, 1200 + delay, 440 - tick);
+            grade(&d, &mut p);
+            assert_eq!(
+                d.recommend(&p, "efficient", true, 0).0,
+                expected,
+                "{evidence} first translation +{delay}ms"
+            );
+        }
+        // A rejected preset cannot impose a tie margin on the only alternative.
+        p[1]["needs_review"] = true.into();
+        observed(&mut p[i], 0.17, 1200, 441);
+        grade(&d, &mut p);
+        assert_eq!(d.recommend(&p, "efficient", true, 0).0, direct);
+        observed(&mut p[i], 0.8, 1200, 441);
+        grade(&d, &mut p);
+        assert!(d.recommend(&p, "efficient", true, 0).0.is_empty());
+    }
+}
+
+#[test]
+fn equal_final_lag_prefers_the_earlier_first_translation_regardless_of_catalog_order() {
+    let d = machine();
+    let mut profiles = full_catalog(&d);
+    observed(&mut profiles[0], 0.22, 1700, 440);
+    observed(&mut profiles[1], 0.27, 1200, 440);
+    observed(&mut profiles[2], 1.04, 2900, 2390);
+    grade(&d, &mut profiles);
+    for _ in 0..2 {
+        assert_eq!(d.recommend(&profiles, "efficient", true, 0).0, "balanced");
+        profiles.reverse();
+    }
+}
+
+#[test]
+fn past_direct_usage_only_displaces_an_active_sample_with_a_clear_speed_gain() {
+    let d = machine();
+    let mut p = full_catalog(&d);
+    let active = "wsmall_hy18q4";
+    let direct = "turbo_hy18q8";
+    let current = p.iter().position(|row| row["id"] == active).unwrap();
+    let other = p.iter().position(|row| row["id"] == direct).unwrap();
+    observed(&mut p[current], 0.28, 1200, 440);
+    observed(&mut p[other], 0.17, 1200, 439);
+    p[other]["evidence"] = "usage".into();
+    grade(&d, &mut p);
+    assert_eq!(d.recommend(&p, active, false, 0).0, active);
+    p[other]["final_ms"] = 370.into();
+    assert_eq!(d.recommend(&p, active, false, 0).0, direct);
+    p[other]["first_ms"] = 3400.into();
+    assert_eq!(d.recommend(&p, active, false, 0).0, active);
+    p[other]["first_ms"] = 1200.into();
+    p[current]["evidence"] = "usage".into();
+    assert_eq!(d.recommend(&p, active, false, 0).0, active);
+}
+
+#[test]
 fn cpu_recovery_needs_evidence_before_upgrading_the_recognizer() {
     let d = Device {
         cpu_only: true,
@@ -1022,6 +1103,57 @@ fn trial_profiles(d: &Device) -> Vec<Value> {
     }
     grade(d, &mut list);
     list
+}
+
+#[test]
+fn small_stays_visible_on_low_end_pcs_when_a_trial_is_unsafe() {
+    let small = "wsmall_hy18q4";
+    let mut d = Device {
+        cpu_only: true,
+        total: 8 * GIB,
+        budget: 0,
+        ..machine()
+    };
+    for (available, cores, load, disk, expect_trial, expected) in [
+        (4, 4, 0.2, 64, true, ""),
+        (3, 4, 0.2, 64, false, ""),
+        (4, 4, 0.65, 64, false, ""),
+        (4, 4, -1., 64, false, ""),
+        (4, 2, 0.2, 64, false, ""),
+        (4, 4, 0.2, 1, false, ""),
+        (7, 4, 0.2, 64, false, "light"),
+    ] {
+        d.available = available * GIB;
+        d.cores = cores;
+        d.load = load;
+        let profiles = trial_profiles(&d);
+        let (rec, reason) = d.recommend(&profiles, "", false, disk * GIB);
+        if load < 0. {
+            assert!(reason.contains("성능 정보"));
+        } else if cores < 4 {
+            assert!(reason.contains("코어"));
+        } else if load >= 0.65 {
+            assert!(reason.contains("CPU 부하"));
+        }
+        let trial = d.trial_candidate(&profiles, "", &rec, disk * GIB);
+        assert_eq!(rec, expected);
+        assert_eq!(trial, expect_trial.then_some((small, "memory")));
+        let tiers = Device::include_alternatives(
+            d.display_tiers(&rec, ""),
+            &rec,
+            "",
+            trial.unwrap_or_default().0,
+            d.memory_saver(),
+            &profiles,
+        );
+        assert_eq!(tiers, [small, "light", "balanced"]);
+    }
+    d.total = 16 * GIB;
+    assert_eq!(d.memory_saver(), "");
+    d.available = 3 * GIB;
+    assert_eq!(d.memory_saver(), small);
+    d.cpu_only = false;
+    assert_eq!(d.memory_saver(), "");
 }
 
 #[test]
@@ -1182,19 +1314,21 @@ fn trial_uses_current_resources_and_constrains_every_comparison() {
                         assert!(cores >= 4);
                         assert!(!cpu_only || !id.contains("lite"));
                         for current in ["", "wsmall_hy18q8", "maximum"] {
-                            let rows = Device::include_trial(
+                            let rows = Device::include_alternatives(
                                 d.display_tiers(&rec, current),
                                 &rec,
                                 current,
                                 id,
+                                d.memory_saver(),
+                                &p,
                             );
-                            assert_eq!(rows.len(), 4);
+                            assert!((3..=4).contains(&rows.len()));
                             for must in ["light", current, rec.as_str(), id] {
                                 assert!(must.is_empty() || rows.contains(&must));
                             }
                             assert_eq!(
                                 rows.iter().collect::<std::collections::HashSet<_>>().len(),
-                                4
+                                rows.len()
                             );
                         }
                     }
@@ -1239,4 +1373,155 @@ fn trial_is_not_displaced_by_an_unrelated_estimate() {
         d.trial_candidate(&p, "", &rec, 32 * GIB),
         Some(("efficient", "upgrade"))
     );
+}
+
+#[test]
+fn repeated_usage_beats_a_shorter_sample_but_never_overrides_current_limits() {
+    let mut d = machine();
+    let mut p = profiles();
+    for profile in &mut p {
+        observed(profile, 0.3, 1250, 480);
+        profile["evidence"] = "sample".into();
+    }
+    p[1]["evidence"] = "usage".into();
+    grade(&d, &mut p);
+    assert_eq!(d.recommend(&p, "balanced", false, 0).0, "balanced");
+    p[1]["usage_warning"] = "recognition".into();
+    grade(&d, &mut p);
+    assert_eq!(p[1]["suitability"], "possible_lag");
+    assert_ne!(d.recommend(&p, "balanced", false, 0).0, "balanced");
+    p[1]["usage_warning"] = Value::Null;
+    p[1]["needs_review"] = true.into();
+    grade(&d, &mut p);
+    assert_ne!(d.recommend(&p, "balanced", false, 0).0, "balanced");
+    d.hot = true;
+    assert_eq!(d.recommend(&p, "balanced", false, 0).0, "");
+}
+
+#[test]
+fn single_input_checks_cannot_unlock_relaxed_memory_thresholds_for_heavier_workloads() {
+    let device = Device::from_cpu_probe(
+        br#"{"cpu":"Intel","cores":8,"total":17179869184,"available":13958643712,"load":0.2}"#,
+    );
+    let mut p = profiles();
+    observed(&mut p[3], 0.3, 1100, 500);
+    p[3]["sample_scope"] = "single_input".into();
+    p[3]["evidence"] = "estimated".into();
+    grade(&device, &mut p);
+    assert_ne!(p[3]["suitability"], "measured_good");
+    assert_ne!(
+        device.recommend(&p, "accurate", false, 12 * GIB).0,
+        "accurate"
+    );
+    p[3]["evidence"] = "usage".into();
+    grade(&device, &mut p);
+    assert_eq!(
+        device.recommend(&p, "accurate", false, 12 * GIB).0,
+        "accurate"
+    );
+    p[3]["evidence"] = "estimated".into();
+    observed(&mut p[3], 0.9, 1100, 500);
+    grade(&device, &mut p);
+    assert_eq!(p[3]["suitability"], "possible_lag");
+}
+
+#[test]
+fn a_single_input_pass_does_not_override_recent_lag_on_two_inputs() {
+    let d = Device {
+        cores: 6,
+        available: 9 * GIB,
+        cpu_only: true,
+        ..machine()
+    };
+    let mut p = trial_profiles(&d);
+    for item in &mut p[..2] {
+        observed(item, 0.3, 1100, 500);
+        item["sample_scope"] = "single_input".into();
+    }
+    p[0]["evidence"] = "usage".into();
+    p[0]["usage_warning"] = "recognition".into();
+    p[1]["evidence"] = "estimated".into();
+    grade(&d, &mut p);
+    assert_eq!(p[1]["suitability"], "possible_lag");
+    assert_ne!(d.recommend(&p, "balanced", false, 20 * GIB).0, "balanced");
+    p[1]["evidence"] = "usage".into();
+    grade(&d, &mut p);
+    assert_eq!(d.recommend(&p, "balanced", false, 20 * GIB).0, "balanced");
+}
+
+#[test]
+fn delayed_recognition_is_not_a_reason_to_downgrade_the_translator() {
+    let d = machine();
+    let mut p = trial_profiles(&d);
+    observed(&mut p[3], 0.3, 3900, 320);
+    p[3]["source_ms"] = 3800.into();
+    p[3]["request_ms"] = 3800.into();
+    grade(&d, &mut p);
+    assert!(recommendation::tight_recognition(&p[3]));
+    assert_ne!(d.recommend(&p, "accurate", false, 20 * GIB).0, "efficient");
+    p[3]["source_ms"] = 800.into();
+    grade(&d, &mut p);
+    assert!(recommendation::delayed_input(&p[3]));
+    assert_eq!(d.trial_candidate(&p, "accurate", "", 20 * GIB), None);
+    assert_ne!(d.recommend(&p, "accurate", false, 20 * GIB).0, "efficient");
+    p[3]["request_ms"] = 1000.into();
+    assert!(!recommendation::delayed_input(&p[3]));
+    observed(&mut p[3], 0.3, 1100, 1900);
+    p[3]["final_request_ms"] = 1800.into();
+    p[3]["final_asr_ms"] = 1800.into();
+    grade(&d, &mut p);
+    assert!(recommendation::tight_recognition(&p[3]));
+    assert_ne!(d.recommend(&p, "accurate", false, 20 * GIB).0, "efficient");
+    assert!(matches!(
+        d.trial_candidate(&p, "accurate", "", 20 * GIB),
+        Some((_, "recognition"))
+    ));
+    p[3]["final_asr_ms"] = 100.into();
+    p[3]["first_ms"] = 7100.into();
+    grade(&d, &mut p);
+    assert!(!recommendation::tight_recognition(&p[3]));
+    assert_eq!(d.recommend(&p, "accurate", false, 20 * GIB).0, "efficient");
+}
+
+#[test]
+fn recovery_uses_the_selected_translation_model_and_retains_the_installation() {
+    let d = workstation(64);
+    let mut p = full_catalog(&d);
+    for profile in &mut p {
+        profile["installed"] = true.into();
+    }
+    let id = p.iter().position(|p| p["id"] == "maximum").unwrap();
+    observed(&mut p[id], 0.4, 1250, 420);
+    p[id]["usage_warning"] = "translation".into();
+    grade(&d, &mut p);
+    let base = "efficient";
+    let current = crate::chooser::effective_profile(&p, base, (base, "hy7q8"));
+    assert_eq!(current, "maximum");
+    assert_eq!(d.recommend(&p, current, false, 0).0, "advanced");
+    assert_eq!(
+        crate::chooser::effective_profile(&p, base, ("light", "hy7q8")),
+        base
+    );
+    p[id]["needs_review"] = true.into();
+    assert_eq!(
+        crate::chooser::effective_profile(&p, base, (base, "hy7q8")),
+        base
+    );
+}
+
+#[test]
+fn a_fast_but_inaccurate_sample_does_not_become_a_speed_diagnosis() {
+    let d = workstation(32);
+    let mut p = full_catalog(&d);
+    let id = p.iter().position(|p| p["id"] == "accurate").unwrap();
+    observed(&mut p[id], 0.1, 900, 200);
+    p[id]["content_warning"] = true.into();
+    grade(&d, &mut p);
+    assert_eq!(p[id]["suitability"], "content_warning");
+    assert!(!Device::limited_sample(&p[id]));
+    assert_ne!(d.recommend(&p, "", false, 20 * GIB).0, "accurate");
+    assert_ne!(d.recommend(&p, "accurate", false, 20 * GIB).0, "accurate");
+    p[id]["content_warning"] = false.into();
+    grade(&d, &mut p);
+    assert_eq!(d.recommend(&p, "", false, 20 * GIB).0, "accurate");
 }

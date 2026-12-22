@@ -2,6 +2,8 @@
 //! one copy of the weights and independent utterance state for each input.
 #[cfg(target_os = "macos")]
 mod mlx;
+#[cfg(any(test, feature = "model-lab"))]
+mod nemotron;
 #[cfg(any(target_os = "macos", test))]
 mod streaming;
 mod whisper;
@@ -9,6 +11,8 @@ mod windowed;
 
 use crate::runtime_process;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+#[cfg(any(test, feature = "model-lab"))]
+pub(crate) use nemotron::is_nemotron;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -223,12 +227,37 @@ fn server_available() -> bool {
             .any(|s| s.windows(7).any(|x| x == b"1579b02"))
 }
 
+pub(crate) fn is_checkpoint(root: &Path) -> bool {
+    if root.join("model.bin").is_file() || root.join("config.json").is_file() {
+        return true;
+    }
+    #[cfg(any(test, feature = "model-lab"))]
+    if is_nemotron(root) {
+        return true;
+    }
+    false
+}
+
+// Only the research build can evaluate portable weights alongside MLX.
+#[cfg(all(target_os = "macos", feature = "model-lab"))]
+pub(crate) fn portable_qwen(root: &Path) -> bool {
+    cue_qwen_core::Architecture::open(root).is_ok_and(|config| config.bits.is_none())
+}
+
 fn available(root: &Path, _verify_abi: bool) -> bool {
     if root.join("model.bin").is_file() {
         return whisper::available();
     }
+    #[cfg(any(test, feature = "model-lab"))]
+    if is_nemotron(root) {
+        return nemotron::available();
+    }
     if !root.join("config.json").is_file() {
         return false;
+    }
+    #[cfg(all(target_os = "macos", feature = "model-lab"))]
+    if portable_qwen(root) {
+        return true;
     }
     #[cfg(target_os = "macos")]
     return if _verify_abi {
@@ -251,6 +280,14 @@ fn open(root: &Path) -> Result<Box<dyn Recognizer>> {
         return Ok(Box::new(windowed::Windowed::new(whisper::Whisper::load(
             &whisper, automatic,
         )?)));
+    }
+    #[cfg(any(test, feature = "model-lab"))]
+    if is_nemotron(root) {
+        return nemotron::open(root, automatic);
+    }
+    #[cfg(all(target_os = "macos", feature = "model-lab"))]
+    if portable_qwen(root) {
+        return windowed::cpu(root, automatic);
     }
     #[cfg(not(target_os = "macos"))]
     return windowed::cpu(root, automatic);

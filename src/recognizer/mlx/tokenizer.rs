@@ -1,6 +1,7 @@
 //! The catalog uses Qwen byte-level BPE. Only the bounded printable-ASCII
 //! glossary can enter the system prompt. Generated text supports full UTF-8.
 use super::super::{DECODE_ERROR, LOAD_ERROR, Result};
+pub(super) use crate::repetition::{Repetition, stop_repetition};
 use cue_qwen_core::{ASR_TEXT, END_OF_TEXT, PREFIX, SUFFIX, Vocabulary, language_tokens};
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
 
@@ -238,48 +239,6 @@ fn incomplete_auto_header(raw: &[usize], language: Option<&str>) -> bool {
             language_tokens(Some(name))
                 .is_ok_and(|header| raw.len() < header.len() && header.starts_with(raw))
         })
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Repetition {
-    Stop,
-    RetryWithoutText,
-}
-
-/// Only count tokens from the current update. A wrong frozen transcript
-/// can force a whole phrase to loop until the decoder exhausts its budget.
-pub(super) fn stop_repetition(generated: &mut Vec<usize>, start: usize) -> Option<Repetition> {
-    let n = generated.len() - start;
-    if n < 20 {
-        return None;
-    }
-    for size in 1..=32.min(n / 3) {
-        // Two copies of a spoken phrase are common. Require a third
-        // full copy while keeping the existing short-loop limits.
-        let count = if size > 10 && start == 0 {
-            // A fresh decode can cover the entire recording, including
-            // a deliberately repeated phrase and a different ending.
-            4
-        } else {
-            (20 / size).max(3)
-        };
-        if n < count * size {
-            continue;
-        }
-        let last = &generated[generated.len() - size..];
-        if generated[start..]
-            .rchunks_exact(size)
-            .take(count)
-            .all(|s| s == last)
-        {
-            if size > 10 && start > 0 {
-                return Some(Repetition::RetryWithoutText);
-            }
-            generated.truncate(generated.len() - size * (count - 1));
-            return Some(Repetition::Stop);
-        }
-    }
-    None
 }
 
 #[cfg(test)]

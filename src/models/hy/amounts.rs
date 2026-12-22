@@ -263,7 +263,7 @@ pub(crate) fn normalize_indian_amounts(text: &str) -> String {
 // magnitude names, which must exactly match the exponent table.
 const SCALED_UNIT: &str = concat!(
     r"((?-u:thousand|million|billion|trillion)) ",
-    r"(dollars?|pounds?|euros?|yen|USD|GBP|EUR|JPY|KRW|won|users|people|customers|",
+    r"(dollars?|pounds?|euros?|yen|USD|GBP|EUR|JPY|KRW|ZAR|won|users|people|customers|",
     r"employees|subscribers|tokens|requests|transactions|orders|views|downloads)",
 );
 static SCALED: LazyLock<Regex> = LazyLock::new(|| {
@@ -417,6 +417,7 @@ mod tests {
     fn expand_exact_decimal_amounts_and_shared_currency() {
         for (input, expected) in [
             ("-9.07 billion USD.", "-9,070,000,000 USD."),
+            ("39.5 billion ZAR", "39,500,000,000 ZAR"),
             ("0.001 thousand yen", "1 yen"),
             ("999.999 BILLION JPY", "999,999,000,000 JPY"),
             ("0.00 million euros", "0 euros"),

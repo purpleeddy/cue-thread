@@ -80,7 +80,7 @@ pub(crate) fn run_with_token(
     let cancelled = || {
         !matches!(
             action,
-            "cancel" | "scan" | "remove" | "remove_current" | "clear"
+            "cancel" | "scan" | "remove" | "remove_current" | "clear" | "clear_partials"
         ) && interrupted()
     };
     if cancelled() {

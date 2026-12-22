@@ -382,6 +382,22 @@ pub(super) fn translate(
     request: &Request,
     mut complete: impl FnMut(&str, Duration) -> Result<String, String>,
 ) -> Result<String, String> {
+    match request.translator {
+        super::Translator::Hy => {}
+        #[cfg(any(test, feature = "model-lab"))]
+        super::Translator::Tri => {
+            let (from, to, tag) = if request.english_target {
+                ("Korean", "English", "en")
+            } else {
+                ("English", "Korean", "ko")
+            };
+            let prompt = format!(
+                "Translate the following {from} text into {to}:\n{} <{tag}>",
+                request.text
+            );
+            return complete(&prompt, MAIN_TIMEOUT);
+        }
+    }
     if request.english_target {
         let mut prompt = String::new();
         if let Some(previous) = request.context.last() {
@@ -469,6 +485,36 @@ pub(super) fn translate(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tri_uses_the_selected_target_without_hy_context_or_instructions() {
+        for (english_target, text, expected) in [
+            (
+                true,
+                "안녕하세요.",
+                "Translate the following Korean text into English:\n안녕하세요. <en>",
+            ),
+            (
+                false,
+                "Hello.",
+                "Translate the following English text into Korean:\nHello. <ko>",
+            ),
+        ] {
+            let req = Request {
+                translator: crate::models::Translator::Tri,
+                english_target,
+                text: text.into(),
+                context: vec!["unrelated".into()],
+                ..Default::default()
+            };
+            translate(&req, |prompt, timeout| {
+                assert_eq!(prompt, expected);
+                assert_eq!(timeout, MAIN_TIMEOUT);
+                Ok("done".into())
+            })
+            .unwrap();
+        }
+    }
 
     #[test]
     fn half_hour_expansion_preserves_other_words_starting_with_ban() {

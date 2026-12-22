@@ -1,7 +1,9 @@
 //! Hy-MT3 prompt construction. Only the translation copy of the text is rewritten.
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::Request;
 use super::amounts::{expand_review_amounts, normalize_indian_amounts};
-use super::{Request, quoted};
+use super::quoted;
 use regex::{Captures, Regex, RegexSet};
 use std::{borrow::Cow, sync::LazyLock};
 
@@ -88,7 +90,7 @@ fn replace_if(
     }
 }
 
-const PROCEDURAL_TERMS: &[(&str, &str)] = &[
+pub(crate) const PROCEDURAL_TERMS: &[(&str, &str)] = &[
     ("a seconder", "재청하실 분"),
     ("happy to move", "제가 발의하겠습니다"),
     ("all in favour", "찬성하시는 분"),
@@ -142,8 +144,19 @@ mod meeting;
 mod software;
 
 fn meeting_source(text: &str, context: &[&str]) -> (String, String) {
+    let (source, procedure) = clarify(text, context);
+    let hint = if procedure {
+        meeting_hint(&source)
+    } else {
+        String::new()
+    };
+    (source, hint)
+}
+
+// Share the disambiguated speech with translators that have no prompt or glossary.
+pub(crate) fn clarify(text: &str, context: &[&str]) -> (String, bool) {
     if quoted(text) {
-        return (text.to_owned(), String::new());
+        return (text.to_owned(), false);
     }
     let mut source = text.to_owned();
     clock::clarify(&mut source, context);
@@ -241,7 +254,7 @@ fn meeting_source(text: &str, context: &[&str]) -> (String, String) {
         )
     );
     if !procedure.is_match(&turns) {
-        return (source, String::new());
+        return (source, false);
     }
     if rx!(
         i,
@@ -313,8 +326,7 @@ fn meeting_source(text: &str, context: &[&str]) -> (String, String) {
         clause_end,
         "stop the live broadcast",
     );
-    let hint = meeting_hint(&source);
-    (source, hint)
+    (source, true)
 }
 
 fn automatic_terms(text: &str, context: &[&str]) -> Vec<(&'static str, &'static str)> {
@@ -438,6 +450,7 @@ fn repeated_bilingual_lead(text: &str, context: &[&str]) -> bool {
         && rx!(r"\b[A-Za-z]+(?: [a-z]+){2,}\b").is_match(text)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn hy_prompt(request: &Request) -> Result<(String, String), String> {
     let raw = request.text.as_str();
     if raw.len() > 6000 || raw.trim_matches(whitespace).is_empty() {
@@ -976,6 +989,40 @@ mod tests {
         assert!(prompt.contains("Copy the signed amount"));
         assert!(prompt.contains("host = "));
         assert!(source.ends_with("-1,500,000 USD."));
+    }
+
+    #[test]
+    fn scheduled_releases_keep_the_noun_distinct_from_an_emphatic_verb() {
+        let term = "release = 릴리스";
+        for text in [
+            "We should not do a release on the new schedule.",
+            "The build is ready. Can we cut a release on Friday?",
+            "The schedule is uncertain. We should not do release on Friday.",
+        ] {
+            for retry in [false, true] {
+                let (prompt, _) = hy_prompt(&json!({"text":text,"script_review":retry})).unwrap();
+                assert!(prompt.contains(term), "{text}");
+            }
+            let (prompt, _) = hy_prompt(&json!({
+                "text":text,"terminology":[["release","공개"]]
+            }))
+            .unwrap();
+            assert!(!prompt.contains(term));
+        }
+        for text in [
+            "The schedule calls for release on bail.",
+            "We should not release the schedule.",
+            "The press release is on schedule.",
+            "We do release on schedule.",
+            "We do release on Friday if the build is ready.",
+            "Please schedule a release of the funds.",
+            "We should do a release on the new schedule for the film.",
+        ] {
+            assert!(
+                !automatic_terms(text, &[]).contains(&("release", "릴리스")),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -328,6 +328,9 @@
     "split": "development",
     "reference": "auto_captions",
     "pcm_sha256": "52e32ac37ceef8f4c8c8c701063347c095696e5a50048af64dc2c7a348cf5ab1",
+    "review_target": [
+      "(?<![0-9.,])(?:369|390|39(?:\\.5)?)\\s*억"
+    ],
     "checks": [
       [
         "budget",

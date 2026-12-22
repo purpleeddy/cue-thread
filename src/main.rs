@@ -4,6 +4,7 @@ mod captions;
 mod capture;
 mod catalog;
 mod chooser;
+mod chrome;
 #[cfg(all(test, feature = "private-cli", target_os = "macos"))]
 #[path = "tests/cli_trial.rs"]
 mod cli_trial;
@@ -31,10 +32,13 @@ mod recognition;
 mod recognizer;
 #[cfg(target_os = "macos")]
 mod recording;
+#[cfg(target_os = "macos")]
+mod repetition;
 mod runtime_process;
 mod sentences;
 mod session_store;
 mod setup;
+mod share;
 mod speaker_engine;
 mod speakers;
 mod storage;
@@ -87,6 +91,7 @@ enum Request {
     Start,
     Stop,
     CancelToHome,
+    ShareChrome,
     ToggleSystem,
     ToggleMicrophone,
     SelectTranslation(chooser::Selection),
@@ -170,12 +175,16 @@ enum Request {
         token: String,
     },
     AnalyzeDevice,
+    ClearPerformance,
     RevealModels,
     ChooseModelFolder {
         parent: String,
     },
     RestoreModelFolder,
     ClearModels {
+        token: String,
+    },
+    ClearPartials {
         token: String,
     },
     OpenPermissions,
@@ -240,6 +249,7 @@ impl Request {
                 return Some(("remove_current", id, Some(token)));
             }
             Self::ClearModels { token } => ("clear", token),
+            Self::ClearPartials { token } => ("clear_partials", token),
             _ => return None,
         };
         Some((action, id, None))
@@ -249,6 +259,8 @@ impl Request {
 enum Event {
     #[cfg(all(feature = "private-cli", target_os = "macos"))]
     LiveWake,
+    Chrome(chrome::Incoming, SyncSender<()>),
+    ChromeWindowClosed,
     Ui(Request),
     Audio {
         session: u64,
@@ -292,7 +304,7 @@ enum Event {
     #[cfg(all(feature = "private-cli", target_os = "macos"))]
     TranslationProviders(private_providers::Inventory),
     InstallUpdate(serde_json::Value),
-    TransferFinished(serde_json::Value),
+    TransferFinished(serde_json::Value, Option<serde_json::Value>),
     SetupFinished(Result<serde_json::Value, String>, (bool, bool)),
     Library(session_store::Change),
     SourceEof {
@@ -309,9 +321,81 @@ struct ModelView {
     hy: bool,
     qwen: bool,
     installing: bool,
+    changing_pair: bool,
+    retest_required: bool,
+    unsupported: bool,
+    #[serde(skip)]
+    advice_invalid: bool,
     #[serde(flatten)]
     details: serde_json::Value,
     message: String,
+}
+
+impl ModelView {
+    fn refresh_downloads(&mut self, mut scan: serde_json::Value) {
+        for key in ["free_bytes", "partials"] {
+            self.details[key] = scan[key].take();
+        }
+        if let (Some(profiles), Some(fresh)) = (
+            self.details["profiles"].as_array_mut(),
+            scan["profiles"].as_array_mut(),
+        ) {
+            // The same catalog order is used for every scan. A shared file
+            // changes the remaining size of every pair that uses it.
+            for (p, next) in profiles.iter_mut().zip(fresh) {
+                if p["id"] == next["id"] {
+                    for key in [
+                        "partial_bytes",
+                        "download_bytes",
+                        "required_bytes",
+                        "stage_required_bytes",
+                    ] {
+                        p[key] = next[key].take();
+                    }
+                }
+            }
+        }
+    }
+
+    fn begin_setup(&mut self, action: &str, id: &str) {
+        // Worker progress can change the displayed action to "verify".
+        // Retain the original intent until SetupFinished.
+        self.changing_pair = id != "speaker" && matches!(action, "install" | "resume" | "activate");
+    }
+
+    // A new target, input mix or quick pick can arrive before a scan returns.
+    // Preserve inventory and ongoing transfers, but never show advice for the old route.
+    fn invalidate_advice(&mut self) {
+        let Some(data) = self.details.as_object_mut() else {
+            return;
+        };
+        if data.remove("context").is_none() {
+            return;
+        }
+        self.advice_invalid = true;
+        for key in ["recommended", "trial", "trial_reason", "reason", "assessed"] {
+            data.remove(key);
+        }
+        if let Some(job) = data
+            .get_mut("job")
+            .and_then(serde_json::Value::as_object_mut)
+            && job.remove("measurement").is_some()
+        {
+            job.remove("message");
+            self.message.clear();
+        }
+        if let Some(profiles) = data
+            .get_mut("profiles")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for p in profiles
+                .iter_mut()
+                .filter_map(serde_json::Value::as_object_mut)
+            {
+                setup::clear_advice(p);
+            }
+        }
+    }
 }
 
 // Work is the frequent variant. Keep it inline to avoid allocating on every preview.
@@ -429,6 +513,8 @@ impl LibraryState {
 }
 
 struct App {
+    chrome: Option<&'static str>,
+    sharing: share::Sharing,
     pipeline: Pipeline,
     setup: setup::Manager,
     model_probe: Models,
@@ -445,7 +531,18 @@ fn interface() -> String {
     include_str!("../ui/index.html")
         .replace("<!--__CUE_VERSION__-->", env!("CARGO_PKG_VERSION"))
         .replace("/*__CUE_TOKENS__*/", include_str!("../ui/tokens.css"))
-        .replace("/*__CUE_STYLE__*/", include_str!("../ui/style.css"))
+        .replace(
+            "/*__CUE_STYLE__*/",
+            concat!(
+                include_str!("../ui/controls.css"),
+                "\n",
+                include_str!("../ui/welcome.css"),
+                "\n",
+                include_str!("../ui/caption-render.css"),
+                "\n",
+                include_str!("../ui/style.css")
+            ),
+        )
         .replace(
             "<!--__CUE_SPEAKER_AVATARS__-->",
             include_str!("../ui/speaker-avatars.svg"),
@@ -461,6 +558,10 @@ fn interface() -> String {
                 "\n",
                 include_str!("../ui/translation-picker.js"),
                 "\n",
+                include_str!("../ui/welcome.js"),
+                "\n",
+                include_str!("../ui/caption-render.js"),
+                "\n",
                 include_str!("../ui/app.js"),
             ),
         )
@@ -472,6 +573,10 @@ fn main() {
         .and_then(|arg| arg.into_string().ok())
         .as_deref()
     {
+        Some("--chrome-host") => return chrome::run(std::env::args().nth(2)),
+        Some(origin) if origin.starts_with("chrome-extension://") => {
+            return chrome::run(Some(origin.to_owned()));
+        }
         Some("--model-store") => runtime_process::run_worker(inventory::store::worker),
         Some("--microphone-gate" | "--speaker-worker") => {
             runtime_process::run_worker(speaker_engine::worker)
@@ -486,7 +591,13 @@ fn main() {
             let result = arguments
                 .next()
                 .ok_or("Provide the installed model profile ID.".to_owned())
-                .and_then(|id| setup::check_installed(&id, command == "--activate-installed"));
+                .and_then(|id| {
+                    setup::check_installed(
+                        &id,
+                        command == "--activate-installed",
+                        arguments.collect(),
+                    )
+                });
             match result {
                 Ok(job) => println!("{job}"),
                 Err(e) => {
@@ -511,7 +622,7 @@ fn main() {
             return;
         }
         Some("--model-report") => {
-            match setup::report() {
+            match setup::report(arguments.collect()) {
                 Ok(report) => println!("{report}"),
                 Err(e) => {
                     eprintln!("{e}");
@@ -626,14 +737,9 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
         app.library.recovery = session_store::recoverable();
     }
     app.library.show = true;
-    app.setup.launch(
-        "scan",
-        String::new(),
-        None,
-        events.clone(),
-        app.model_probe.worker_models(),
-    );
+    app.launch_setup("scan", String::new(), None, &events);
     let mut last_ui = Instant::now() - TICK;
+    let mut usage = setup::performance::Tracker::default();
     loop {
         let wait = if app.dirty || app.library.playing() || app.pipeline.phase.session_active() {
             frame_wait(
@@ -657,15 +763,17 @@ fn event_loop(inbox: Receiver<Event>, events: Sender<Event>) {
             app.handle(event, &events, now);
         }
         let _ = app.pump(now);
+        app.dirty |= app.sharing.tick(&app.pipeline);
+        let context = app.performance_context();
+        if let Some(observation) = usage.observe(&app.pipeline, context) {
+            app.setup.pending = Some(observation);
+        }
+        if app.needs_performance_scan(context) {
+            app.launch_setup("scan", String::new(), None, &events);
+        }
         if let Some(id) = app.setup.next_transfer(&app.pipeline, now, &events) {
             app.model_view.installing = true;
-            app.setup.launch(
-                "resume_download",
-                id,
-                None,
-                events.clone(),
-                app.model_probe.worker_models(),
-            );
+            app.launch_setup("resume_download", id, None, &events);
         }
         if app.window_ready
             && app.dirty
@@ -767,6 +875,8 @@ impl App {
         model_probe: Models,
     ) -> Self {
         Self {
+            chrome: None,
+            sharing: share::Sharing::default(),
             pipeline: Pipeline::new(active, asr, translator, speaker_jobs, capture),
             setup: setup::Manager::default(),
             model_probe,
@@ -790,6 +900,73 @@ impl App {
         }
         self.dirty |= std::mem::take(&mut self.pipeline.changed);
         dispatch
+    }
+
+    fn performance_context(&self) -> setup::performance::Context {
+        let settings = self
+            .language
+            .as_ref()
+            .map(|l| l.settings)
+            .unwrap_or_default();
+        setup::performance::Context {
+            target: settings.target,
+            recognition: settings.recognition,
+            inputs: self
+                .pipeline
+                .inputs
+                .iter()
+                .filter(|lane| lane.enabled)
+                .count()
+                .max(1) as u8,
+            speaker: self.model_view.details["speaker"] == true,
+        }
+    }
+
+    fn route_changed(&self) -> bool {
+        let current = self.performance_context();
+        current.target != self.setup.context.target
+            || current.recognition != self.setup.context.recognition
+    }
+
+    // A transfer can hold the worker slot before the new direction's scan
+    // starts. Keep pause/cancel available while guarding only session start.
+    fn route_check_pending(&self) -> bool {
+        self.setup.scanning() || (self.setup.busy && self.route_changed())
+    }
+
+    fn launch_setup(
+        &mut self,
+        action: &'static str,
+        id: String,
+        token: Option<String>,
+        events: &Sender<Event>,
+    ) {
+        if !self.setup.busy {
+            let context = self.performance_context();
+            if !self.setup.matches(context, &self.pipeline.chooser) {
+                self.model_view.invalidate_advice();
+            }
+            self.setup.bind(context, &self.pipeline.chooser);
+            self.model_view.advice_invalid = false;
+            self.model_view.begin_setup(action, &id);
+            self.setup.launch(
+                action,
+                id,
+                token,
+                events.clone(),
+                self.model_probe.worker_models(),
+            );
+        }
+    }
+
+    fn needs_performance_scan(&mut self, context: setup::performance::Context) -> bool {
+        let stale = !self.setup.matches(context, &self.pipeline.chooser);
+        if stale {
+            self.model_view.invalidate_advice();
+        }
+        !self.setup.busy
+            && !self.pipeline.phase.session_active()
+            && (stale || self.model_view.advice_invalid || self.setup.pending.is_some())
     }
 
     fn can_save(&self) -> bool {
@@ -822,6 +999,8 @@ impl App {
     fn clear_model_issue(&mut self) {
         if self.model_view.hy
             && self.model_view.qwen
+            && !self.model_view.unsupported
+            && !self.model_view.retest_required
             && matches!(self.pipeline.capture_issue, Some(("models", _)))
         {
             self.pipeline.phase = Phase::Idle;
@@ -840,7 +1019,11 @@ impl App {
         if !catalog::allows(action, id) {
             return;
         }
-        let profile = if action == "clear" { "" } else { id };
+        let profile = if matches!(action, "clear" | "clear_partials") {
+            ""
+        } else {
+            id
+        };
         if action == "pause" || (action == "cancel" && self.setup.busy) {
             self.setup.interrupt(id, action == "cancel");
         } else if self.setup.busy {
@@ -872,7 +1055,7 @@ impl App {
             self.model_view.details["job"] = serde_json::json!({
                 "id":profile, "stage":stage, "action":intent, "message":"모델 파일 확인 중"
             });
-            self.setup.launch(
+            self.launch_setup(
                 if action == "resume" && intent == "trial" {
                     "resume_trial"
                 } else {
@@ -880,8 +1063,7 @@ impl App {
                 },
                 id.into(),
                 removal_token.map(str::to_owned),
-                events.clone(),
-                self.model_probe.worker_models(),
+                events,
             );
         }
         self.dirty = true;
@@ -930,7 +1112,10 @@ impl App {
             }
             Event::Ui(Request::SetLanguage(settings)) => {
                 if let Some(pref) = &mut self.language {
-                    pref.update(settings, self.pipeline.phase.session_active());
+                    pref.update(
+                        settings,
+                        self.pipeline.phase.session_active() || self.model_view.changing_pair,
+                    );
                     #[cfg(feature = "private-cli")]
                     if pref.settings.target == recognition::Language::En {
                         self.pipeline.chooser.external.reset_session();
@@ -939,6 +1124,7 @@ impl App {
             }
             Event::Ui(Request::SetBilingual { enabled }) => {
                 if !self.pipeline.phase.session_active()
+                    && !self.model_view.changing_pair
                     && let Some(language) = &mut self.language
                 {
                     language.save(enabled);
@@ -1142,6 +1328,7 @@ impl App {
                 .chooser
                 .external
                 .handle(reply, &mut self.pipeline.captions),
+            Event::Ui(Request::ShareChrome) => self.sharing.toggle(&self.pipeline, now),
             Event::Ui(Request::ToggleSystem) => {
                 self.pipeline.toggle_input(InputSource::System, now)
             }
@@ -1178,13 +1365,7 @@ impl App {
             }
             Event::Ui(Request::Refresh) => {
                 if !self.pipeline.phase.session_active() && !self.setup.busy {
-                    self.setup.launch(
-                        "scan",
-                        String::new(),
-                        None,
-                        events.clone(),
-                        self.model_probe.worker_models(),
-                    );
+                    self.launch_setup("scan", String::new(), None, events);
                 }
                 self.pipeline.retry_translations();
                 self.clear_model_issue();
@@ -1199,13 +1380,7 @@ impl App {
                     };
                     self.model_view.installing = true;
                     self.model_view.details["job"] = serde_json::json!({"stage":"moving","action":"move","message":"모델 파일을 복사하고 확인합니다."});
-                    self.setup.launch(
-                        "move",
-                        parent,
-                        None,
-                        events.clone(),
-                        self.model_probe.worker_models(),
-                    );
+                    self.launch_setup("move", parent, None, events);
                 }
             }
             Event::Ui(Request::RevealModels) => {
@@ -1221,23 +1396,26 @@ impl App {
             Event::Ui(Request::OpenMicrophonePermissions) => {
                 platform::open_microphone_permissions()
             }
-            Event::Ui(Request::AnalyzeDevice) if !self.setup.busy => {
-                self.setup.launch(
-                    "scan",
-                    String::new(),
-                    None,
-                    events.clone(),
-                    self.model_probe.worker_models(),
-                );
+            Event::Ui(Request::ClearPerformance)
+                if !self.setup.busy && !self.pipeline.phase.session_active() =>
+            {
+                self.launch_setup("clear_performance", String::new(), None, events);
             }
-            Event::TransferFinished(job) => {
+            Event::Ui(Request::AnalyzeDevice) if !self.setup.busy => {
+                self.launch_setup("scan", String::new(), None, events);
+            }
+            Event::TransferFinished(job, storage) => {
                 self.setup.finish_transfer(&job);
+                if let Some(scan) = storage {
+                    self.model_view.refresh_downloads(scan);
+                }
                 self.model_view.details["job"] = job;
             }
             Event::InstallUpdate(job) => self.model_view.details["job"] = job,
             Event::SetupFinished(result, ready) => {
                 self.setup.busy = false;
                 self.model_view.installing = false;
+                self.model_view.changing_pair = false;
                 // Trial setup can fail before acquiring the operation lock or
                 // probing either engine. No selection was changed in that case.
                 if let Err(message) = &result
@@ -1259,9 +1437,31 @@ impl App {
                         if details["job"]["action"] == "move" {
                             self.model_probe.refresh_root();
                         }
+                        // A stale failure must not reset a saved quick pick.
+                        // The event loop immediately scans the current route.
+                        if self.route_changed() {
+                            self.dirty = true;
+                            return;
+                        }
+                        self.setup.context.speaker = details["speaker"] == true;
                         self.pipeline.chooser.inventory(&details);
+                        let pick = self.pipeline.chooser.local_profile();
+                        let current =
+                            pick.unwrap_or_else(|| details["active"].as_str().unwrap_or_default());
+                        let rejected = details["profiles"]
+                            .as_array()
+                            .filter(|_| pick.is_none() && !current.is_empty())
+                            .and_then(|profiles| profiles.iter().find(|p| p["id"] == current));
+                        self.model_view.retest_required = rejected
+                            .is_some_and(|p| p["failed"] == true || p["needs_review"] == true);
+                        self.model_view.unsupported =
+                            rejected.is_some_and(|p| p["suitability"] == "unsupported");
+                        if details["assessed"] == current {
+                            self.setup.bind(self.setup.context, &self.pipeline.chooser);
+                        }
                         self.pipeline.chooser.sync_comparison(&mut details);
                         self.model_view.details = details;
+                        self.model_view.advice_invalid = false;
                     }
                     Err(message) => {
                         if models::model_root().is_err() {
@@ -1297,7 +1497,7 @@ impl App {
     }
 
     fn start(&mut self, now: Instant) {
-        if self.model_view.installing {
+        if self.model_view.installing || self.route_check_pending() {
             self.pipeline.status = "모델 작업을 마친 뒤 번역을 시작하세요.".into();
             return;
         }
@@ -1320,9 +1520,19 @@ impl App {
             self.pipeline.status = "시스템 소리나 마이크를 켜세요.".into();
             return;
         }
-        if !self.model_view.hy || !self.model_view.qwen {
+        if self.model_view.unsupported
+            || self.model_view.retest_required
+            || !self.model_view.hy
+            || !self.model_view.qwen
+        {
             self.pipeline.phase = Phase::Error;
-            let message = "상단의 모델 버튼을 눌러 설치 상태를 확인하세요.";
+            let message = if self.model_view.unsupported {
+                "다음 번역을 시작하려면 다른 구성을 선택하세요."
+            } else if self.model_view.retest_required {
+                "현재 구성을 다시 검사하거나 다른 구성을 선택하세요."
+            } else {
+                "상단의 모델 버튼을 눌러 설치 상태를 확인하세요."
+            };
             self.pipeline.status = message.into();
             self.pipeline.capture_issue = Some(("models", message.into()));
             return;
@@ -1434,13 +1644,19 @@ impl App {
                     .map(|message| ("retry_translation", message))
             })
             .or_else(|| {
-                (self.pipeline.phase == Phase::Stopped
-                    && self.pipeline.sustained_lag
-                    && !self.pipeline.stop_timed_out)
-                    .then_some((
+                if self.pipeline.phase != Phase::Stopped || self.pipeline.stop_timed_out {
+                    return None;
+                }
+                self.pipeline.lag_warning().map(|stage| {
+                    (
                         "lag",
-                        "인식 대기가 길어졌습니다. 다음 번역에 사용할 모델을 비교해 보세요.",
-                    ))
+                        if stage == "recognition" {
+                            "인식 대기가 길어졌습니다. 다음 번역에 사용할 모델을 비교해 보세요."
+                        } else {
+                            "최근 사용 시 번역이 늦었습니다."
+                        },
+                    )
+                })
             })
             .unwrap_or(("", ""));
         let (caption_data, history, phase, elapsed_ms) =
@@ -1469,6 +1685,8 @@ impl App {
                 )
             };
         let mut snapshot = serde_json::json!({
+            "chrome": self.chrome,
+            "chrome_share": self.chrome.is_none().then(|| self.sharing.state(&self.pipeline)).flatten(),
             "phase": phase,
             "status": self.pipeline.status,
             "action": action,
@@ -1494,12 +1712,15 @@ impl App {
         // of serializing all of its caption strings through json! again.
         snapshot["models"]["scanning"] =
             (self.setup.scanning() && !self.model_view.installing).into();
+        snapshot["models"]["route_pending"] = self.route_check_pending().into();
         #[cfg(target_os = "macos")]
         {
-            snapshot["library"]["audio"] = self.library.audio.view(
-                !self.library.recovery.is_empty(),
-                self.library.recording_default,
-            );
+            if self.chrome.is_none() {
+                snapshot["library"]["audio"] = self.library.audio.view(
+                    !self.library.recovery.is_empty(),
+                    self.library.recording_default,
+                );
+            }
         }
         snapshot["captions"] = caption_data;
         snapshot["history"] = history;

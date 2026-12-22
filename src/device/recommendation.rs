@@ -1,6 +1,6 @@
 //! Rank runnable pairs independently of the four slots in the setup carousel.
 //! A recommendation is advice only. Changing the installed default is a setup action.
-use super::Device;
+use super::{CpuBudget, Device};
 use crate::catalog;
 use serde_json::Value;
 
@@ -9,9 +9,28 @@ const FIRST_MARGIN_MS: u64 = 3_600;
 const FINAL_MARGIN_MS: u64 = 1_600;
 
 pub(super) fn tight_recognition(sample: &Value) -> bool {
-    sample["asr_ratio"]
-        .as_f64()
-        .is_some_and(|ratio| ratio >= ASR_MARGIN)
+    sample["usage_warning"] == "recognition"
+        || sample["final_asr_ms"]
+            .as_u64()
+            .is_some_and(|ms| ms >= FINAL_MARGIN_MS)
+        || sample["source_ms"]
+            .as_u64()
+            .is_some_and(|ms| ms >= FIRST_MARGIN_MS)
+        || sample["asr_ratio"]
+            .as_f64()
+            .is_some_and(|ratio| ratio >= ASR_MARGIN)
+}
+
+// If the first translatable phrase was late, a smaller translator may not help.
+pub(super) fn delayed_input(sample: &Value) -> bool {
+    sample["request_ms"]
+        .as_u64()
+        .is_some_and(|ms| ms >= FIRST_MARGIN_MS)
+        && !tight_recognition(sample)
+        && sample["usage_warning"] != "translation"
+        && sample["final_ms"]
+            .as_u64()
+            .is_none_or(|ms| ms < FINAL_MARGIN_MS)
 }
 
 // Compare related Qwen checkpoints only within the same runtime. In particular
@@ -36,17 +55,27 @@ fn translator_bytes(p: &Value) -> Option<u64> {
 pub(super) fn related_warning(candidate: &Value, profiles: &[Value]) -> Option<&'static str> {
     // A completed test of this exact pair is stronger evidence than an estimate
     // from its neighbors. Do not overwrite its own diagnosis.
-    if !candidate["slow"].is_null() || candidate["failed"] == true {
+    if (!candidate["slow"].is_null() && candidate["evidence"] != "estimated")
+        || candidate["failed"] == true
+        || candidate["needs_review"] == true
+    {
         return None;
     }
     for sample in profiles {
-        if sample["id"] == candidate["id"] || !same_or_larger_recognizer(candidate, sample) {
+        if sample["id"] == candidate["id"]
+            || sample["needs_review"] == true
+            || !same_or_larger_recognizer(candidate, sample)
+        {
             continue;
         }
         if tight_recognition(sample) {
+            if sample["usage_warning"] == "recognition" {
+                return Some("비슷한 구성에서 음성 인식이 자주 늦었어요.");
+            }
             return Some("내장 음성 검사에서 음성 인식이 느려 이 구성도 자막이 밀릴 수 있어요.");
         }
-        if (Device::limited_sample(sample) || sample["failed"] == true)
+        if !delayed_input(sample)
+            && (Device::limited_sample(sample) || sample["failed"] == true)
             && let (Some(from), Some(to)) = (translator_bytes(sample), translator_bytes(candidate))
             && to >= from
         {
@@ -92,6 +121,7 @@ impl Device {
     // Keep 20% of the paced sample budget for longer turns and other applications.
     pub(crate) fn limited_sample(sample: &Value) -> bool {
         sample["slow"] == true
+            || sample["usage_warning"].is_string()
             || tight_recognition(sample)
             || sample["final_ms"]
                 .as_u64()
@@ -105,7 +135,7 @@ impl Device {
         for i in 0..profiles.len() {
             if matches!(
                 profiles[i]["suitability"].as_str(),
-                Some("unsupported" | "possible_lag")
+                Some("unsupported" | "possible_lag" | "content_warning")
             ) {
                 continue;
             }
@@ -141,6 +171,8 @@ impl Device {
                     return false;
                 };
                 if p["available"] != true
+                    || p["needs_review"] == true
+                    || (id != active && p["load_warning"].is_string())
                     || !catalog::is_profile(id)
                     || (recovery && id == active)
                     || (!catalog::PRESETS.contains(&id) && !measured(p))
@@ -168,11 +200,42 @@ impl Device {
             })
             .collect();
         let find = |id: &str| eligible.iter().copied().find(|p| p["id"] == id);
-        let proven = eligible
-            .iter()
-            .copied()
-            .filter(|p| measured(p))
-            .min_by_key(|p| p["final_ms"].as_u64().unwrap_or(u64::MAX));
+        // Compare inactive direct pairs with one fixed reference. A faster
+        // final result must not cost a full display tick on the first text.
+        let preferred =
+            |p: &Value| p["id"] == active || catalog::PRESETS.iter().any(|id| p["id"] == *id);
+        let timing = |p: &Value| {
+            (
+                p["final_ms"].as_u64().unwrap_or(u64::MAX),
+                p["first_ms"].as_u64().unwrap_or(u64::MAX),
+            )
+        };
+        let tested = eligible.iter().copied().filter(|p| measured(p));
+        let reference = tested.clone().filter(|p| preferred(p)).map(timing).min();
+        let tick = crate::TICK.as_millis() as u64;
+        let tested = tested.filter(|p| {
+            preferred(p)
+                || reference.is_none_or(|(end, first)| {
+                    let (end_ms, first_ms) = timing(p);
+                    end.saturating_sub(end_ms) >= tick && first_ms.saturating_sub(first) < tick
+                })
+        });
+        // A short check cannot establish sustained throughput. Prefer the active
+        // pair when repeated meetings and a verified sample agree that it fits.
+        if let Some(p) = tested
+            .clone()
+            .filter(|p| p["evidence"] == "usage" && p["load_warning"].is_null())
+            .max_by_key(|p| {
+                let tier = catalog::PRESETS.iter().position(|id| p["id"] == *id);
+                (p["id"] == active, tier, std::cmp::Reverse(timing(p)))
+            })
+        {
+            return (
+                p["id"].as_str().unwrap_or_default().into(),
+                "최근 번역에서 지연이 반복되지 않았어요.".into(),
+            );
+        }
+        let proven = tested.min_by_key(|p| timing(p));
         if recovery {
             if let Some(p) = proven {
                 return (
@@ -201,10 +264,16 @@ impl Device {
                 // If a complete local sample identifies a bottleneck, change
                 // one stage. A measured alternative above can still win.
                 let Some(source) = current.filter(|p| {
-                    p["final_ms"].is_u64() && p["asr_ratio"].is_number() && Self::limited_sample(p)
+                    p["usage_warning"].is_string()
+                        || (p["final_ms"].is_u64()
+                            && p["asr_ratio"].is_number()
+                            && Self::limited_sample(p))
                 }) else {
                     return true;
                 };
+                if delayed_input(source) {
+                    return false;
+                }
                 if tight_recognition(source) {
                     return source["hy"] == candidate["hy"]
                         && source["qwen"] != candidate["qwen"]
@@ -253,11 +322,13 @@ impl Device {
             none("실행 가능한 구성을 설치할 디스크 여유 공간이 부족합니다.")
         } else if recovery {
             none("다른 앱을 닫은 뒤 성능을 다시 측정하세요.")
-        } else if self.cpu_only && self.cpu_observed() && self.cores < 4 {
-            none("CPU 여유가 부족합니다. 다른 앱을 닫고 기기를 다시 분석하세요.")
-        } else if self.available > 0
-            && self.available < (if self.cpu_only { 7 } else { 3 }) * super::GIB
-        {
+        } else if self.cpu_only && !self.cpu_observed() {
+            none("기기 성능 정보가 부족합니다. 기기를 다시 분석하세요.")
+        } else if self.cpu_only && self.cores < CpuBudget::LIGHT.cores {
+            none("사용 가능한 CPU 코어가 4개 미만이라 자동 추천을 보류합니다.")
+        } else if self.cpu_only && self.available < CpuBudget::LIGHT.estimated {
+            none("기본 구성에 필요한 메모리가 부족합니다. 다른 앱을 닫고 다시 분석하세요.")
+        } else if !self.cpu_only && (1..3 * super::GIB).contains(&self.available) {
             none("사용 가능한 메모리가 부족합니다. 다른 앱을 닫고 기기를 다시 분석하세요.")
         } else {
             none("기기 성능과 메모리 여유를 확인한 뒤 다시 분석하세요.")

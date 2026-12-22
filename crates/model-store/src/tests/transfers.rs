@@ -182,14 +182,48 @@ fn space_checked_before_transfer_and_while_staging() {
             .contains("저장 공간")
     );
     assert!(f.calls.borrow().is_empty() && !f.root.join("partial").exists());
-    f.free.set(512 * CHUNK as u64);
+    let stage_required = status["stage_required_bytes"].as_u64().unwrap();
+    assert_eq!(stage_required, required - RESERVE + STAGE_RESERVE);
+    f.free.set(stage_required - 1);
     assert!(
         f.run("stage", "light")
             .unwrap_err()
             .message()
             .contains("저장 공간")
     );
+    assert!(f.calls.borrow().is_empty() && !f.root.join("partial").exists());
+
+    // Space can disappear after the preflight and before the first write.
+    f.free.set(stage_required);
+    let error = f
+        .execute(&f.root, f.request("stage", "light"), |_| {
+            f.free.set(STAGE_RESERVE);
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(error.message().contains("저장 공간"));
+    assert_eq!(f.calls.take(), [("qwen06".into(), 0)]);
+    assert_eq!(files::size(&f.partial("qwen06")).unwrap(), 0);
     assert!(!f.file("qwen06").exists());
+}
+
+#[test]
+fn staging_only_reserves_extra_space_for_bytes_still_needed() {
+    let f = Fixture::new();
+    f.install("light");
+    f.calls.take();
+    write(&f.partial("hy18q8"), b"hy");
+    let status = f.status("balanced");
+    assert_eq!(status["download_bytes"], 4);
+    assert_eq!(status["stage_required_bytes"], STAGE_RESERVE + 4);
+    f.free.set(STAGE_RESERVE + 4);
+    let scan = f.run("stage", "balanced").unwrap();
+    assert_eq!(profile(&scan, "balanced")["stage_required_bytes"], RESERVE);
+    f.free.set(RESERVE);
+    f.run("stage", "balanced").unwrap();
+    let scan = f.run("download", "balanced").unwrap();
+    assert_eq!(profile(&scan, "balanced")["stage_required_bytes"], 0);
+    assert_eq!(f.calls.take(), [("hy18q8".into(), 2)]);
 }
 
 #[test]

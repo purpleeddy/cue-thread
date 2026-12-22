@@ -93,6 +93,18 @@ pub(crate) const PRESETS: [&str; 6] = [
     "maximum",
 ];
 
+pub(crate) fn recognizer_kind(key: &str) -> &'static str {
+    if catalog()
+        .ok()
+        .and_then(|data| data["components"][key]["files"].as_array())
+        .is_some_and(|files| files.iter().any(|f| f["path"] == "model.bin"))
+    {
+        "whisper"
+    } else {
+        "qwen"
+    }
+}
+
 pub(crate) fn component_bytes(key: &str) -> Option<u64> {
     file_bytes(&catalog().ok()?["components"][key])
 }
@@ -109,6 +121,13 @@ fn file_bytes(component: &Value) -> Option<u64> {
 // ARM64 Mac peaked within 200 MiB of the pinned sizes for both checkpoints.
 // Allow 1 GiB for expansion, longer turns and temporary buffers provisionally.
 // Download and disk accounting use file sizes alone.
+pub(crate) fn runtime_reserve(asr: &str) -> u64 {
+    match asr {
+        "qwen06cpu" | "qwen17cpu" => 1 << 30,
+        _ => 0,
+    }
+}
+
 pub(crate) fn runtime_bytes(data: &Value, id: &str) -> Option<u64> {
     let p = data["profiles"]
         .as_array()?
@@ -116,12 +135,8 @@ pub(crate) fn runtime_bytes(data: &Value, id: &str) -> Option<u64> {
         .find(|p| p["id"] == id)?;
     let asr = p["qwen"].as_str()?;
     let components = &data["components"];
-    let reserve = match asr {
-        "qwen06cpu" | "qwen17cpu" => 1 << 30,
-        _ => 0,
-    };
     file_bytes(&components[asr])?
-        .checked_add(reserve)?
+        .checked_add(runtime_reserve(asr))?
         .checked_add(file_bytes(&components[p["hy"].as_str()?])?)
 }
 
@@ -135,7 +150,7 @@ pub(crate) fn is_removal_token(token: &str) -> bool {
 
 pub(crate) fn allows(action: &str, id: &str) -> bool {
     match action {
-        "clear" => is_removal_token(id),
+        "clear" | "clear_partials" => is_removal_token(id),
         "activate" | "benchmark" | "trial" | "download" | "remove_current" => is_profile(id),
         "install" | "resume" | "pause" | "cancel" | "remove" | "verify" => {
             id == "speaker" || is_profile(id)

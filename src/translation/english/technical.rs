@@ -322,15 +322,69 @@ pub(in crate::translation) fn prepare(source: &str) -> Cow<'_, str> {
     if source.contains("사전적 정의") && !has(&["정의역", "정의감"]) {
         replace("사전적 정의", "dictionary definition");
     }
-    if has(&["인프라", "트래픽", "서버", "클러스터", "이중화"]) {
+    if has(&["상태 검사", "점검 시간", "운영 환경"])
+        && !crate::models::quoted(source)
+        && !has(&[
+            "환자",
+            "검진",
+            "진료",
+            "의사",
+            "직원",
+            "공장",
+            "항공기",
+            "차량",
+        ])
+    {
+        static SERVICE: LazyLock<Regex> = LazyLock::new(|| {
+            let host = r"(?:서버|클러스터|게이트웨이|프록시|로드 밸런서|데이터베이스|컨테이너|API|TCP|쿠버네티스|마이크로서비스|메시지 브로커)";
+            Regex::new(&format!(
+                r"{host}[의는은에가이를을]? (?:(?:정기|오늘|[0-9]+분마다) )?$|^(?:의 |에서(?:만)? |에 | 동안 | 전에 | 말고도 |를 통과하는 )(?:[가-힣A-Za-z]+ )?{host}"
+            )).unwrap()
+        });
+        let linked = |phrase: &str| {
+            source.split_once(phrase).is_some_and(|(before, after)| {
+                !after.contains(phrase)
+                    && (SERVICE.is_match(before)
+                        || (matches!(before, "" | "이 " | "그 ") && SERVICE.is_match(after)))
+            })
+        };
+        if linked("상태 검사") && !source.contains("상태 검사기") {
+            replace("상태 검사", "health check");
+        }
+        if linked("점검 시간") && !source.contains("점검 시간표") {
+            replace("점검 시간", "maintenance window");
+        }
+        static DEPLOY: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"운영 환경(?:에|으로|에서) (?:바로 |직접 )?(?:배포|롤백)").unwrap()
+        });
+        if (linked("운영 환경") || DEPLOY.is_match(source))
+            && !has(&["개발 서버", "테스트 서버", "운영 체제"])
+            && source.matches("운영 환경").count() == 1
+        {
+            replace("운영 환경", "production environment");
+        }
+    }
+    if has(&["인프라", "트래픽", "트랙픽", "서버", "클러스터", "이중화"]) {
         replace("액티브 액티브", "Active-Active");
         replace("액티브-액티브", "Active-Active");
         replace("클라우드 플레어", "Cloudflare");
         replace("클라우드 프론트", "CloudFront");
+        // A compressed pronunciation alone is weak evidence for a product.
+        if has(&["라우팅", "트래픽", "트랙픽", "이중화"])
+            && has(&["운영", "구성", "전환", "분산"])
+            && !crate::models::quoted(source)
+        {
+            replace("트랙픽", "트래픽");
+            replace("액티백티브", "Active-Active");
+            replace("클라우드 플레오", "Cloudflare");
+        }
     }
     if has(&["인프라", "네트워크", "쿠버네티스"]) {
         replace("서비스 매시", "service mesh");
         replace("서비스 메시 ", "service mesh ");
+        if has(&["네트워크", "쿠버네티스"]) && !crate::models::quoted(source) {
+            replace("서비스맷으로", "service mesh로");
+        }
     }
     if has(&["모니터링", "오류", "트레이싱", "네트워크", "지표"])
         && !has(&[
@@ -344,6 +398,11 @@ pub(in crate::translation) fn prepare(source: &str) -> Cow<'_, str> {
     {
         replace("메트릭", "metrics");
         replace("매트릭", "metrics");
+        if has(&["상관관계", "모니터링", "트레이싱"]) && !crate::models::quoted(source)
+        {
+            replace("매트리과", "metrics와");
+            replace("메트리과", "metrics와");
+        }
     }
     if has(&["빌드", "CPU", "서버", "스레드", "프로세서"]) {
         replace("아이들 상태", "idle 상태");
@@ -354,6 +413,7 @@ pub(in crate::translation) fn prepare(source: &str) -> Cow<'_, str> {
         "장애를 공지",
         "장애를 복구",
         "장애의 여파",
+        "장애의 여판은",
         "서버 장애",
         "서비스 장애",
     ]) && !has(&[
@@ -372,6 +432,12 @@ pub(in crate::translation) fn prepare(source: &str) -> Cow<'_, str> {
         replace("장애 대응 훈련", "incident response training");
         replace("장애 대응 모의훈련", "incident response drill");
         replace("장애의 여파", "outage의 여파");
+        if has(&["대응", "복구", "의사결정", "의사 결정", "운영"])
+            && has(&["커지", "커질", "커집", "작아", "줄어"])
+            && !crate::models::quoted(source)
+        {
+            replace("장애의 여판은", "outage의 여파는");
+        }
         replace("장애를 공지", "outage를 공지");
         replace("장애를 복구", "outage를 복구");
         replace("서버 장애", "서버 outage");

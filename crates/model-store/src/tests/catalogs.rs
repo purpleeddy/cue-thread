@@ -267,6 +267,7 @@ fn only_explicit_transfer_jobs_can_construct_a_downloader() {
         "import",
         "verify",
         "clear",
+        "clear_partials",
         "remove",
         "remove_current",
         "cancel",

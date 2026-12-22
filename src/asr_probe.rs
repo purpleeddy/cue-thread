@@ -85,6 +85,15 @@ fn one_edit(a: &str, b: &str) -> bool {
     a[n + usize::from(a.len() == b.len())..] == b[n + 1..]
 }
 
+// Preserve these markers in the raw transcript and count them before a
+// scorer normalizes away punctuation and other non-alphanumeric symbols.
+fn mark_replacements(item: &mut serde_json::Value, text: &str, field: &str) {
+    let count = text.matches(char::REPLACEMENT_CHARACTER).count();
+    if count != 0 {
+        item[field] = serde_json::json!(count);
+    }
+}
+
 pub fn run(mut args: Vec<String>) -> Result<(), String> {
     use crate::recognition::RecognitionMode;
     let english = crate::eval_replay::target_arg(&mut args)?;
@@ -98,7 +107,7 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
     models.set_english_captions(english);
     models.set_bilingual_recognition(recognition == RecognitionMode::Auto);
     models.set_korean_recognition(recognition == RecognitionMode::Ko);
-    if !models.capabilities().1 {
+    if checkpoint.is_none() && !models.capabilities().1 {
         return Err("Install a speech recognition model before running the probe.".into());
     }
     for line in io::stdin().lock().lines() {
@@ -169,10 +178,12 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
             let signal = &pcm[a.max(0) as usize * 16..(b.max(0) as usize * 16).min(pcm.len())];
             let score = risk.score(signal, &clip.terms);
             let mut item = serde_json::json!({"start_ms":a,"end_ms":b,"text":text,"risk":score});
+            mark_replacements(&mut item, &text, "replacement_chars");
             if score >= 2 && !signal.is_empty() && signal.len() <= 6 * 16000 {
                 let t = Instant::now();
                 let check = models.recognize(signal)?;
                 item["verify_ms"] = serde_json::json!(t.elapsed().as_millis());
+                mark_replacements(&mut item, &check, "candidate_replacement_chars");
                 item["candidate"] = serde_json::json!(check);
             }
             results.push(item);
@@ -189,6 +200,21 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn raw_and_verification_replacement_counts_are_independent() {
+        let mut item = serde_json::json!({});
+        mark_replacements(&mut item, "good", "replacement_chars");
+        assert_eq!(item, serde_json::json!({}));
+        mark_replacements(&mut item, "앞�뒤", "replacement_chars");
+        mark_replacements(&mut item, "a�b�c", "candidate_replacement_chars");
+        assert_eq!(
+            item,
+            serde_json::json!({
+                "replacement_chars": 1, "candidate_replacement_chars": 2
+            })
+        );
+    }
+
     #[test]
     fn edits_and_numbers_are_separate() {
         let mut r = Risk::default();

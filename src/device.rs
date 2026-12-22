@@ -24,6 +24,8 @@ pub(crate) struct Device {
     cpu_ns: u64,
 }
 
+pub(crate) const CONTENT_WARNING: &str =
+    "샘플의 숫자나 핵심 표현을 확인하지 못했습니다. 다른 구성과 비교해 보세요.";
 const GIB: u64 = 1 << 30;
 
 mod recommendation;
@@ -37,11 +39,18 @@ struct CpuBudget {
 }
 
 impl CpuBudget {
+    const LIGHT: Self = Self {
+        minimum: 5 * GIB,
+        measured: 7 * GIB,
+        estimated: 7 * GIB,
+        cores: 4,
+    };
+
     fn for_profile(id: &str) -> Option<Self> {
         // Total RAM required to run, free RAM after a successful test, free RAM
         // before a test, and physical cores. A 6 GiB limit throttled even Q4.
         let (minimum, measured, estimated, cores) = match id {
-            "light" => (5, 7, 7, 4),
+            "light" => return Some(Self::LIGHT),
             "balanced" => (6, 8, 9, 6),
             "efficient" => (11, 12, 13, 8),
             "accurate" => (12, 13, 15, 10),
@@ -414,6 +423,12 @@ impl Device {
     pub fn assess_profile(&self, profile: &mut Value) {
         let id = profile["id"].as_str().unwrap_or_default();
         let (grade, reason) = self.suitability(id, profile);
+        let (grade, reason) = match (grade, profile["usage_warning"].as_str()) {
+            ("unsupported", _) => (grade, reason),
+            (_, Some("recognition")) => ("possible_lag", "최근 사용 시 음성 인식이 늦었습니다."),
+            (_, Some("translation")) => ("possible_lag", "최근 사용 시 번역이 늦었습니다."),
+            _ => (grade, reason),
+        };
         // An earlier successful measurement and current load are separate
         // observations. A warning must disappear on the next healthy scan.
         let warning = if grade != "measured_good" || self.cpu_only {
@@ -456,12 +471,25 @@ impl Device {
         if let Some(issue) = self.metal_issue() {
             return issue;
         }
+        if measured["needs_review"] == true {
+            return (
+                "unknown",
+                "샘플 번역을 확인하지 못했습니다. 다시 검사해 주세요.",
+            );
+        }
+        if measured["content_warning"] == true {
+            return ("content_warning", CONTENT_WARNING);
+        }
         if measured["failed"] == true {
             return (
                 "unknown",
                 "최근 실행 검사에 실패했습니다. 설치를 확인한 뒤 성능을 다시 측정하세요.",
             );
         }
+        // A clean single-input check cannot relax the requirements for a
+        // second audio stream or speaker identification without live evidence.
+        let supporting_only =
+            measured["evidence"] == "estimated" && !Self::limited_sample(measured);
         if !catalog::PRESETS.contains(&id) {
             let Some(bytes) = catalog::footprint(id) else {
                 return ("unknown", "모델 정보를 확인하세요.");
@@ -469,7 +497,7 @@ impl Device {
             if self.total > 0 && bytes > self.total {
                 return ("unsupported", "이 구성은 기기 메모리보다 큽니다.");
             }
-            if measured["slow"].is_null() {
+            if supporting_only || measured["slow"].is_null() {
                 if let Some(warning) = self.resource_warning() {
                     return ("possible_lag", warning);
                 }
@@ -497,7 +525,10 @@ impl Device {
                 "기기 성능 정보가 부족합니다. 기기를 다시 분석하세요.",
             );
         }
-        if let (Some(slow), Some(_)) = (measured["slow"].as_bool(), measured["final_ms"].as_u64()) {
+        if !supporting_only
+            && let (Some(slow), Some(_)) =
+                (measured["slow"].as_bool(), measured["final_ms"].as_u64())
+        {
             return if slow {
                 (
                     "possible_lag",

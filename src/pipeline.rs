@@ -2,11 +2,13 @@
 #[cfg(all(feature = "private-cli", target_os = "macos"))]
 mod direct;
 mod drain;
+mod pacing;
+pub(crate) use pacing::Usage;
 pub(crate) mod ptt;
 
 use crate::{
     Event, TranslationCommand,
-    captions::{AudioEvent, Captions},
+    captions::{AudioEvent, Captions, PreviewPolicy},
     capture::Capture,
     live::{self, AsrCommand, AsrEvent, AudioFeed, InputSource},
     sentences::{Piece, SentenceAssembler},
@@ -176,9 +178,9 @@ pub(super) struct Pipeline {
     pub(super) speaker_timeline: bool,
     pub(super) speaker_corroboration: bool,
     coalesce_previews: bool,
+    pub(super) preview_policy: PreviewPolicy,
     pcm_wakeups: bool,
-    lag_started: Option<Instant>,
-    pub(super) sustained_lag: bool,
+    pacing: pacing::Pacing,
     pub(super) translation_warm: bool,
     pub(super) translating: Option<u64>,
     pub(super) started_at: Option<Instant>,
@@ -223,10 +225,10 @@ impl Pipeline {
             speaker_timeline: speaker_engine::timeline_models().is_some(),
             speaker_corroboration: crate::experiments::OPTIONS.speaker.as_deref()
                 == Some("corroborate"),
+            preview_policy: PreviewPolicy::Adaptive,
             coalesce_previews: crate::experiments::OPTIONS.previews.as_deref() != Some("immediate"),
             pcm_wakeups: live::pcm_wakeups_enabled(),
-            lag_started: None,
-            sustained_lag: false,
+            pacing: pacing::Pacing::default(),
             translation_warm: false,
             translating: None,
             started_at: None,
@@ -386,6 +388,7 @@ impl Pipeline {
                     return;
                 }
                 if let Some(work) = work {
+                    self.pacing.returned();
                     self.captions.translated(&work, result);
                 } else {
                     self.translation_warm = result.is_ok();
@@ -414,6 +417,8 @@ impl Pipeline {
             Event::SpeakerUnavailable { session, error }
                 if self.phase.processes_audio() && session == self.session =>
             {
+                // The worker skips all remaining requests for this session.
+                self.captions.cancel_pending_speakers();
                 self.speaker_notice = error;
             }
             Event::SpeakerTimeline {
@@ -537,8 +542,7 @@ impl Pipeline {
             self.chooser.external.reset_session();
         }
         self.chooser.start();
-        self.lag_started = None;
-        self.sustained_lag = false;
+        self.pacing = pacing::Pacing::default();
         self.session += 1;
         self.active.store(self.session, Ordering::Release);
         self.captions = Captions::default();
@@ -828,6 +832,17 @@ impl Pipeline {
         .into();
     }
 
+    pub(super) fn usage(&self, inputs: u8) -> Option<Usage> {
+        if self.capture_issue.is_some() || !self.speaker_notice.is_empty() {
+            return None;
+        }
+        self.pacing.usage(self.captions.translated_duration(inputs))
+    }
+
+    pub(super) fn lag_warning(&self) -> Option<&'static str> {
+        self.pacing.warning
+    }
+
     pub(super) fn input_lag_ms(&self) -> i64 {
         self.inputs
             .iter()
@@ -844,14 +859,11 @@ impl Pipeline {
             self.pump_direct(now);
             return None;
         }
-        if self.phase == Phase::Live && !self.sustained_lag {
-            if self.input_lag_ms() > ASR_BACKLOG_MS {
-                self.sustained_lag = now
-                    .saturating_duration_since(*self.lag_started.get_or_insert(now))
-                    >= Duration::from_secs(10);
-            } else {
-                self.lag_started = None;
-            }
+        if self.phase == Phase::Live {
+            self.pacing
+                .observe(now, self.input_lag_ms() > ASR_BACKLOG_MS, || {
+                    self.captions.final_waiting()
+                });
         }
         let microphone = &mut self.inputs[InputSource::Microphone.index()];
         if microphone.state == InputPhase::Active
@@ -910,9 +922,12 @@ impl Pipeline {
                     .as_ref()
                     .is_none_or(|feed| feed.processing_lag_ms() <= ASR_BACKLOG_MS)
         });
-        let work = self
-            .captions
-            .next_for_inputs(now, previews, self.coalesce_previews)?;
+        let work = self.captions.next_for_inputs(
+            now,
+            previews,
+            self.coalesce_previews,
+            self.pacing.policy(self.preview_policy),
+        )?;
         let dispatched = TranslationDispatch {
             id: work.id,
             revision: work.revision,
@@ -938,6 +953,7 @@ impl Pipeline {
             return None;
         }
         self.translating = Some(self.session);
+        self.pacing.dispatched(now);
         self.changed = true;
         Some(dispatched)
     }

@@ -78,6 +78,19 @@ const captionModels = (() => {
   }
 
   function removalPlan(models, id) {
+    if (id === 'partials') {
+      const { keys, bytes, token } = models.partials || {};
+      if (!keys?.length || !bytes || !token) return null;
+      const profiles = [...models.profiles, models.speaker_profile].filter(Boolean);
+      const files = new Map(profiles.flatMap(parts).map(p => [p.id, p]));
+      const components = keys.map(key => files.get(key));
+      if (components.some(p => !p)) return null;
+      return {
+        id, keys, components, bytes, token, command: 'clear_partials',
+        title: uiText('미완료 다운로드를 삭제할까요?'), confirm: uiText('삭제'),
+        info: uiText('설치한 모델은 유지됩니다. 삭제한 파일은 다음에 처음부터 다시 받아야 합니다.')
+      };
+    }
     const bulk = id === null;
     const speaker = id === 'speaker';
     const profile = speaker ? models.speaker_profile : models.profiles.find(p => p.id === id);
@@ -161,8 +174,8 @@ const captionModels = (() => {
         : phase === 'live' ? 'download_models' : 'install_models';
       const downloading = command === 'download_models';
       const changedPair = asr && translator(current) !== translator(p);
-      const warning = p.load_warning || (quick ? quick.warning : p.suitability === 'possible_lag' &&
-        (p.suitability_reason || uiText('자막이 늦어질 수 있습니다.')));
+      const warning = p.load_warning || (p.content_warning && p.suitability_reason) ||
+        (quick ? quick.warning : p.suitability === 'possible_lag' && (p.suitability_reason || uiText('자막이 늦어질 수 있습니다.')));
       let blocked = '';
       if (!selected) {
         if (!supported(p)) blocked = p.failed ? uiText('확인 필요') : uiText('사용 불가');
@@ -185,7 +198,7 @@ const captionModels = (() => {
       return {
         id: quick ? quick.id : 'profile:' + p.id,
         provider: 'local', profile: p.id, command, selected, blocked, detail, load_warning: p.load_warning,
-        name: asr ? p.asr : p.translation, preset: quick?.preset || p.name, warning,
+        name: asr ? p.asr : p.translation, preset: quick?.preset || p.name, warning, content_warning: p.content_warning,
         confirm: consequences.join('\n'),
         action: downloading ? uiText('미리 받기') : needsFiles ? uiText('설치 후 사용') : uiText('이 모델 사용')
       };

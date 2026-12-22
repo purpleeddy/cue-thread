@@ -6,6 +6,7 @@ mod catalog;
 mod files;
 mod install;
 mod inventory;
+mod partials;
 mod removal;
 mod tokens;
 mod transfer;
@@ -23,6 +24,7 @@ use transfer::{Downloader, Https};
 
 const CHUNK: usize = 1024 * 1024;
 const RESERVE: u64 = 64 * CHUNK as u64;
+const STAGE_RESERVE: u64 = 512 * CHUNK as u64;
 const INVALID: &str = "모델 버전을 확인할 수 없습니다. 앱을 업데이트하거나 다른 모델을 선택하세요.";
 const BAD_SELECTION: &str = "모델 선택 정보를 확인할 수 없습니다.";
 const STALE: &str = "모델 목록이 변경되었습니다. 삭제할 파일을 다시 확인하세요.";
@@ -139,7 +141,7 @@ impl Context<'_> {
         let id = request.id;
         match request.action {
             "scan" => return Store::open(root, &catalog, self)?.scan(),
-            "import" | "clear" => (),
+            "import" | "clear" | "clear_partials" => (),
             "install" | "stage" | "trial" | "download" | "remove" | "remove_current" | "cancel"
             | "verify" => {
                 catalog.profile(id)?;
@@ -153,6 +155,7 @@ impl Context<'_> {
         match request.action {
             "import" => store.import(&Store::open(Path::new(id), &catalog, self)?)?,
             "clear" => store.clear(id)?,
+            "clear_partials" => store.clear_partials(id)?,
             "remove" | "remove_current" => store.remove(
                 catalog.profile(id)?,
                 request.action == "remove_current",

@@ -25,7 +25,7 @@ use super::{CHANGED, CHUNK, Error, INVALID, Result, catalog::Entry, check};
 const BAD_PATH: &str = "모델 파일 경로를 확인하세요.";
 const LINK: &str = "모델 경로에 심볼릭 링크가 있습니다.";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub(super) struct Info {
     pub size: u64,
     pub device: u64,

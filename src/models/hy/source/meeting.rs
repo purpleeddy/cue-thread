@@ -6,6 +6,9 @@ pub(super) fn terms<'a>(text: &'a str, out: &mut Vec<(&'a str, &'static str)>) {
     if quoted(text) {
         return;
     }
+    if super::conversation::absence_notice().is_match(text) {
+        out.push(("apologies", "불참 의사"));
+    }
     if let Some(hint) = permission(text) {
         out.push(hint);
     }

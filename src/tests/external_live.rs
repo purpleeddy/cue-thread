@@ -53,7 +53,7 @@ fn manual_then_automatic() {
         Arc::new(Silent),
         Models::new(),
     );
-    app.model_view.details = crate::setup::report().unwrap();
+    app.model_view.details = crate::setup::report(Vec::new()).unwrap();
     app.pipeline.chooser.inventory(&app.model_view.details);
     assert!(
         !app.pipeline.chooser.view()["local"]

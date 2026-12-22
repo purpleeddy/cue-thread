@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn reference_input_binds_exact_utf8_without_recording_prompt_text() {
+    let source = "공유 15";
+    let input = reference_input(source, &TranslationDiagnostics::default());
+    assert_eq!(
+        input["source_sha256"],
+        "dd3f607babc39e9d0aa0fb69d6e5acce358bb4b17abcc3a48143aef9c2970961"
+    );
+    assert_eq!(input["source_fingerprint"], fingerprint(source));
+    assert!(!input.to_string().contains(source));
+}
+
+#[test]
 fn translation_trace_distinguishes_initial_and_corrective_context() {
     let context = [ContextTurn {
         english: "Return the parcel to the front desk.".into(),

@@ -84,6 +84,16 @@ impl Decoder for Whisper {
     type State = ();
 
     fn decode(&mut self, audio: &[f32]) -> Result<String> {
+        self.decode_window(audio)?.ok_or(DECODE_ERROR)
+    }
+
+    fn preview(&mut self, audio: &[f32], _: &mut ()) -> Result<Option<String>> {
+        self.decode_window(audio)
+    }
+}
+
+impl Whisper {
+    fn decode_window(&mut self, audio: &[f32]) -> Result<Option<String>> {
         if audio.is_empty() || audio.len() > MAX_SAMPLES {
             return Err(INPUT_ERROR);
         }
@@ -103,10 +113,71 @@ impl Decoder for Whisper {
         if code != 0 {
             return Err(DECODE_ERROR);
         }
-        CStr::from_bytes_until_nul(&out)
-            .ok()
-            .and_then(|s| s.to_str().ok())
-            .map(|s| s.trim().to_owned())
-            .ok_or(DECODE_ERROR)
+        window_text(&out)
+    }
+}
+
+fn window_text(out: &[u8]) -> Result<Option<String>> {
+    let result = CStr::from_bytes_until_nul(out).map_err(|_| DECODE_ERROR)?;
+    match result.to_str() {
+        Ok(text) => Ok(Some(text.trim().to_owned())),
+        // A provisional token sequence can stop partway through a UTF-8
+        // character. Its prefix can also contain a repetition loop. Wait
+        // for the next full window instead of publishing a partial string.
+        Err(error) if error.error_len().is_none() => Ok(None),
+        Err(_) => {
+            // Byte-token models can also emit an orphan inside otherwise
+            // readable speech. Retain the visible replacement character
+            // used by Qwen, but only for one isolated interior fragment.
+            let text = result.to_string_lossy();
+            let (before, after) = text
+                .split_once(char::REPLACEMENT_CHARACTER)
+                .ok_or(DECODE_ERROR)?;
+            if after.contains(char::REPLACEMENT_CHARACTER)
+                || !before.chars().any(char::is_alphanumeric)
+                || !after.chars().any(char::is_alphanumeric)
+            {
+                return Err(DECODE_ERROR);
+            }
+            Ok(Some(text.trim().to_owned()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_incomplete_trailing_utf8_can_defer_a_preview() {
+        assert_eq!(window_text(b" good \0").unwrap().as_deref(), Some("good"));
+        assert_eq!(window_text(b"\0").unwrap().as_deref(), Some(""));
+        assert_eq!(window_text(b" prefix\xe5\xa6\0"), Ok(None));
+        assert_eq!(window_text(b" prefix\xe5\xa6!\0"), Err(DECODE_ERROR));
+        assert_eq!(window_text(b"\xff\0"), Err(DECODE_ERROR));
+        assert_eq!(window_text(b"no terminator"), Err(DECODE_ERROR));
+    }
+
+    #[test]
+    fn one_interior_fragment_is_visible_but_corrupt_output_fails_closed() {
+        let mut bytes = " 수면".as_bytes().to_vec();
+        bytes.push(0xeb);
+        bytes.extend_from_slice("期間 동안\0".as_bytes());
+        assert_eq!(
+            window_text(&bytes).unwrap().as_deref(),
+            Some("수면\u{fffd}期間 동안")
+        );
+        assert_eq!(
+            window_text(b"a\xe5\xa6b\0").unwrap().as_deref(),
+            Some("a\u{fffd}b")
+        );
+        for invalid in [
+            b"\xffhello\0".as_slice(),
+            b"word\xff\0",
+            b"a\xffb\xffc\0",
+            b"!\xff?\0",
+        ] {
+            assert_eq!(window_text(invalid), Err(DECODE_ERROR));
+        }
     }
 }

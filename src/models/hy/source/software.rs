@@ -85,6 +85,39 @@ pub(super) fn clarify(source: &mut String, context: &[&str]) {
 }
 
 pub(super) fn terms(text: &str, turns: &str, out: &mut Vec<(&'static str, &'static str)>) {
+    // Speech recognition can drop the article after a modal. Bare
+    // "we do release on schedule" still uses release as a verb.
+    if rx!(
+        i,
+        concat!(
+            r"\b(?:(?:cut|do) (?:a|the|our)|(?:should|could|can|will|must) (?:not )?do) ",
+            r"release (?:on|in|before|after|by)\b"
+        )
+    )
+    .is_match(text)
+        && rx!(
+            i,
+            r"\b(?:schedule|build|software|version|deployment|patch)\b"
+        )
+        .is_match(text)
+        && !rx!(
+            i,
+            r"\b(?:press|bail|custody|funds|prison|medical|legal|film|album|music)\b"
+        )
+        .is_match(turns)
+    {
+        out.push(("release", "릴리스"));
+    }
+    if rx!(i, r"\bforms? of estimation\b").is_match(text)
+        && rx!(i, r"\bteams?\b").is_match(text)
+        && !rx!(
+            i,
+            r"\b(?:budgets?|costs?|prices?|financ\w*|expenses?|revenue)\b"
+        )
+        .is_match(turns)
+    {
+        out.push(("estimation", "추정"));
+    }
     // A non-deprecation warning is still a warning. Keep its qualifier
     // together so the model doesn't negate the notification itself.
     if rx!(i, r"\bdeprecation warnings?\b").is_match(text)
@@ -209,6 +242,21 @@ mod tests {
             meeting_source("The picture froze.", &["Can you hear me?"]).0,
             "The video froze."
         );
+    }
+
+    #[test]
+    fn team_estimation_does_not_imply_a_budget() {
+        let pair = ("estimation", "추정");
+        let text = "Some teams do lightweight forms of estimation.";
+        assert!(automatic_terms(text, &[]).contains(&pair));
+        for line in [
+            "In my estimation, the team is ready.",
+            "The finance team uses a form of estimation.",
+            "The team uses a form of estimation for the budget.",
+            "Our team does cost estimation.",
+        ] {
+            assert!(!automatic_terms(line, &[]).contains(&pair));
+        }
     }
 
     #[test]

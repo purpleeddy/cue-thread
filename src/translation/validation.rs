@@ -419,7 +419,7 @@ pub(super) fn review_with_glossary(
     }
     let units: &[(bool, &[&str])] = &[
         (
-            word("ms") || word("millisecond") || word("milliseconds"),
+            word("millisecond") || word("milliseconds") || (word("ms") && milliseconds(english)),
             &["밀리초", "ms"],
         ),
         (
@@ -443,6 +443,20 @@ pub(super) fn review_with_glossary(
         return Some(Review::MissingNegation);
     }
     None
+}
+
+// Lowercasing turns a speaker's title into a unit. Check each occurrence
+// separately so "Ms. Chen measured 20 ms" still requires a duration.
+fn milliseconds(text: &str) -> bool {
+    static MS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bms\b").unwrap());
+    MS.find_iter(text).any(|m| {
+        let after = &text[m.end()..];
+        let name = after.strip_prefix('.').unwrap_or(after);
+        m.as_str() != "Ms"
+            || text[..m.start()].trim_end().ends_with(char::is_numeric)
+            || !name.starts_with(char::is_whitespace)
+            || !name.trim_start().starts_with(char::is_uppercase)
+    })
 }
 
 fn small_cardinal(word: &str) -> Option<usize> {
@@ -674,12 +688,33 @@ fn copied_passages(source_lower: &str, translated: &str, context: &[ContextTurn]
         })
         .map(|turn| compact(&turn.korean))
         .collect();
-    if multiline
-        && previous
+    if multiline {
+        if previous
             .iter()
             .any(|prior| after_match(&text, prior, 15).is_some())
-    {
-        return true;
+        {
+            return true;
+        }
+        // A paraphrased extra paragraph can copy both a reference number
+        // and a phrase from the same turn. Neither alone establishes a leak.
+        if text.bytes().any(|b| b.is_ascii_digit())
+            && !source_lower.chars().any(char::is_numeric)
+            && !source_lower
+                .split(|c: char| !c.is_alphabetic())
+                .any(cardinal)
+        {
+            let numbers = |c: char| !c.is_ascii_digit();
+            for line in text.lines() {
+                for id in line.split(numbers).filter(|s| s.len() >= 3) {
+                    if previous.iter().any(|prior| {
+                        prior.split(numbers).any(|n| n == id)
+                            && after_match(line, prior, 8).is_some()
+                    }) {
+                        return true;
+                    }
+                }
+            }
+        }
     }
     // Match both turns in order, without counting the same text twice.
     // Two common polite endings of six syllables each are not enough.
@@ -814,10 +849,7 @@ fn copied_amount(source: &str, translated: &str, context: &[ContextTurn]) -> boo
         .filter(|(value, unit)| {
             // A phrase such as "free admission" can legitimately become 0 won.
             value.bytes().any(|ch| matches!(ch, b'1'..=b'9'))
-                && matches!(
-                    unit,
-                    Some(Unit::Dollar | Unit::Euro | Unit::Pound | Unit::Won | Unit::Yen)
-                )
+                && unit.as_ref().is_some_and(Unit::is_currency)
         })
         .collect();
     if amounts.is_empty() {

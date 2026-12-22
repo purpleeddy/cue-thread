@@ -1,6 +1,58 @@
 use super::*;
 
 #[test]
+fn abandoned_downloads_are_counted_once_and_clear_only_confirmed_files() {
+    let f = Fixture::new();
+    f.install("accurate");
+    f.reply("hy18q4", b"hy", None);
+    assert!(f.run("install", "light").is_err());
+    write(&f.partial("speaker"), b"sp");
+    write(&f.root.join("partial/speaker/notes"), b"keep");
+    let scan = f.scan();
+    let parts = &scan["partials"];
+    assert_eq!(profile(&scan, "light")["partial_bytes"], 8);
+    assert_eq!(profile(&scan, "wsmall_hy18q4")["partial_bytes"], 2);
+    assert_eq!(parts["bytes"], 10);
+    assert_eq!(parts["keys"], json!(["hy18q4", "qwen06", "speaker"]));
+    let token = parts["token"].as_str().unwrap();
+    assert_eq!(token.len(), 64);
+    assert!(f.run("clear_partials", "").is_err());
+    assert!(f.run("clear", token).is_err());
+    write(&f.root.join("pending.json"), br#"{"id":"light"}"#);
+    assert!(f.run("clear_partials", token).is_err());
+    fs::remove_file(f.root.join("pending.json")).unwrap();
+    write(&f.partial("hy18q4"), b"hy1");
+    assert!(f.run("clear_partials", token).is_err());
+    assert_eq!(fs::read(f.partial("speaker")).unwrap(), b"sp");
+    let replacement = f.scan();
+    let token = replacement["partials"]["token"].as_str().unwrap();
+    let result = f.run("clear_partials", token).unwrap();
+    assert!(result["partials"].is_null());
+    assert_eq!(profile(&result, "light")["partial_bytes"], 0);
+    assert_eq!(
+        fs::read(f.root.join("partial/speaker/notes")).unwrap(),
+        b"keep"
+    );
+    f.run("verify", "accurate").unwrap();
+}
+
+#[test]
+fn interrupted_repairs_are_not_discarded_as_downloads() {
+    let f = Fixture::new();
+    write(&f.partial("qwen06"), b"qwen06");
+    write(&f.partial("hy18q4"), b"hy");
+    let scan = f.scan();
+    let token = scan["partials"]["token"].as_str().unwrap();
+    write(
+        &f.root.join("components/.qwen06.previous/qwen06.bin"),
+        b"qwen06",
+    );
+    assert!(f.run("clear_partials", token).is_err());
+    assert_eq!(fs::read(f.partial("hy18q4")).unwrap(), b"hy");
+    assert_eq!(fs::read(f.partial("qwen06")).unwrap(), b"qwen06");
+}
+
+#[test]
 fn new_pairs_reuse_downloads_and_keep_shared_files() {
     let f = Fixture::new();
     let scan = f.install("turbo_hy7iq2");
@@ -34,6 +86,20 @@ fn pre_receipt_7b_ownership_survives_a_new_explicit_pairing() {
         f.run("verify", old).unwrap();
         f.remove("remove", old, &[]).unwrap();
     }
+}
+
+#[test]
+fn importing_a_shared_translator_preserves_the_destinations_older_pair() {
+    let source = Fixture::new();
+    source.install("turbo_hy7q4");
+    let dest = Fixture::new();
+    dest.install("advanced");
+    fs::remove_file(dest.root.join(".advanced.installed")).unwrap();
+
+    dest.run("import", source.root.to_str().unwrap()).unwrap();
+    dest.remove("remove", "turbo_hy7q4", &[]).unwrap();
+    dest.run("verify", "advanced").unwrap();
+    source.run("verify", "turbo_hy7q4").unwrap();
 }
 
 #[test]

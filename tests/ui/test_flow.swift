@@ -112,7 +112,7 @@ let html = try source("index.html")
   .replacingOccurrences(of: "/*__CUE_TOKENS__*/", with: source("tokens.css"))
   .replacingOccurrences(
     of: "/*__CUE_STYLE__*/",
-    with: source("style.css")
+    with: source("controls.css") + "\n" + source("welcome.css") + "\n" + source("caption-render.css") + "\n" + source("style.css")
       + "\n*, *::before, *::after { transition: none !important; animation: none !important; }"
   )
   .replacingOccurrences(of: "<!--__CUE_SPEAKER_AVATARS__-->", with: source("speaker-avatars.svg"))
@@ -121,7 +121,7 @@ let html = try source("index.html")
     with: mock + "\n" + source("locale.js") + "\n" + source("shortcuts.js") + "\n"
       + source("caption-models.js") + "\n"
       + source("translation-picker.js") + "\n"
-      + source("app.js"))
+      + source("welcome.js") + "\n" + source("caption-render.js") + "\n" + source("app.js"))
 
 @MainActor
 final class FlowTest: NSObject, WKNavigationDelegate {
@@ -879,6 +879,29 @@ final class FlowTest: NSObject, WKNavigationDelegate {
           const settings={target:'ko',recognition:'en',locale:'ko',supported:true,show_original:true};
           const modern=(props={},data={})=>cueReceive({phase:'idle',models:{hy:true,qwen:true},
             language:{...settings,...props},...data});
+          modern({}, {models:{hy:true,qwen:true,installing:true,changing_pair:true,job:{stage:'verifying',action:'verify'}}});
+          const lockedCount=sent.length;
+          document.querySelector('[data-target=en]').click();
+          if(sent.length!==lockedCount || !el('speech-language').disabled ||
+             !el('route-notice').textContent.includes('모델 작업') ||
+             el('app-locale').disabled || el('caption-display').disabled) return 'route during activation';
+          modern({}, {models:{hy:true,qwen:true,installing:true,job:{stage:'testing',action:'trial'}}});
+          if(document.querySelector('[data-target=en]').disabled || el('speech-language').disabled) return 'independent trial';
+          const record=el('record-button');
+          const startState=(models={},phase='idle')=>modern({}, {
+            phase,models:{hy:true,qwen:true,...models},inputs:{system:{enabled:true}}
+          });
+          for (const pending of [{scanning:true},{route_pending:true}]) {
+            startState(pending);
+            if (!record.disabled) return 'start on stale direction';
+            startState(pending,'live');
+            if (record.disabled) return 'stop during scan';
+          }
+          startState({unsupported:true});
+          if (!record.classList.contains('needs-model') || el('empty-title').textContent!=='모델을 선택하세요')
+            return 'unsupported installed default';
+          startState();
+          if (record.disabled || record.classList.contains('needs-model')) return 'ready after direction check';
           modern();
           const groups=()=>Array.from(document.querySelectorAll('#settings-dialog .settings-group,#permissions-title'),h=>h.textContent).join(',');
           if (groups()!=='일반,번역,녹음,오디오 권한,고급' ||
@@ -908,6 +931,7 @@ final class FlowTest: NSObject, WKNavigationDelegate {
           document.querySelector('[data-target=en]').click();
           if (sent.at(-1).type!=='set_language' || sent.at(-1).target!=='en' ||
               sent.at(-1).recognition!=='auto' || sent.at(-1).show_original || sent.at(-1).locale!=='system') return 'target request';
+          if (!record.disabled) return 'start before route acknowledgement';
           const output={target:'en', recognition:'auto'};
           modern(output);
           if (el('source-language').textContent!=='영어로 번역' ||

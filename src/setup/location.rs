@@ -66,7 +66,7 @@ fn destination(parent: &str, home: &Path) -> Result<(PathBuf, Value)> {
     Ok((root.clone(), json!({"root":root,"id":id})))
 }
 
-pub(super) fn change(parent: &str, signal: &AtomicU64) -> Result<()> {
+pub(super) fn change(parent: &str, signal: &AtomicU64, context: Context) -> Result<()> {
     if std::env::var_os("CUETHREAD_MODEL_HOME").is_some()
         || std::env::var_os("CUETHREAD_SPEAKER_HOME").is_some()
     {
@@ -122,14 +122,14 @@ pub(super) fn change(parent: &str, signal: &AtomicU64) -> Result<()> {
     if !active.is_empty() {
         store::run(&target, "verify", active, || false, |_| {})?;
         let mut candidate = Models::for_candidate(&target, &scan["paths"][active])?;
-        benchmark(&mut candidate)?;
+        benchmark::run(&mut candidate, context)?;
     } else if state["active"].is_object() {
         return Err("사용 중인 모델을 복사할 수 없습니다.".into());
     }
     if scan["speaker"]["installed"] == true {
         store::run(&target, "verify", "speaker", || false, |_| {})?;
         crate::speaker_engine::SpeakerEngine::open_at(target.clone())?
-            .embed(&samples()[..32000])?;
+            .embed(&benchmark::pcm(&SAMPLE[..64000]))?;
     }
     if signal.load(Ordering::Acquire) != 0
         || (!parent.is_empty() && marker(&target).as_deref() != locator["id"].as_str())
@@ -187,12 +187,12 @@ mod tests {
 
         // A same-named user directory must never be adopted or modified.
         fs::create_dir(&store).unwrap();
-        let conflict = change(parent.to_str().unwrap(), &signal).unwrap_err();
+        let conflict = change(parent.to_str().unwrap(), &signal, Context::default()).unwrap_err();
         assert!(conflict.contains(FILE_MANAGER) && conflict.contains("CueThread Models"));
         fs::remove_dir(&store).unwrap();
         assert!(!home.join("model-location.json").exists());
 
-        change(parent.to_str().unwrap(), &signal).unwrap();
+        change(parent.to_str().unwrap(), &signal, Context::default()).unwrap();
         assert_eq!(configured().unwrap(), store);
         assert_eq!(setup_selection(&store).unwrap()["active"], false);
         let id = marker(&store).unwrap();
@@ -200,16 +200,16 @@ mod tests {
         fs::write(&unrelated, b"keep").unwrap();
         let pending = store.join("pending.json");
         fs::write(&pending, br#"{"id":"light","action":"download"}"#).unwrap();
-        assert!(change("", &signal).is_err());
+        assert!(change("", &signal, Context::default()).is_err());
         assert_eq!(configured().unwrap(), store);
         assert_eq!(read_json(&pending)["id"], "light");
         fs::remove_file(pending).unwrap();
 
-        change("", &signal).unwrap();
+        change("", &signal, Context::default()).unwrap();
         assert_eq!(configured().unwrap(), default);
         assert_eq!(fs::read(&unrelated).unwrap(), b"keep");
         assert!(!default.join("notes.txt").exists());
-        change(store.to_str().unwrap(), &signal).unwrap();
+        change(store.to_str().unwrap(), &signal, Context::default()).unwrap();
         assert_eq!(configured().unwrap(), store);
         assert_eq!(marker(&store).unwrap(), id);
 
@@ -219,7 +219,7 @@ mod tests {
         fs::create_dir(&store).unwrap();
         fs::write(store.join(MARKER), br#"{"id":"other"}"#).unwrap();
         assert!(configured().is_err());
-        change("", &signal).unwrap();
+        change("", &signal, Context::default()).unwrap();
         assert_eq!(configured().unwrap(), default);
         assert_eq!(marker(&store).as_deref(), Some("other"));
         assert!(!store.join("selection.json").exists());

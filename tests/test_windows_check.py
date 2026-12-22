@@ -14,7 +14,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "support" / "Check-CueThread.ps1"
 @unittest.skipUnless(os.name == "posix" and shutil.which("pwsh"), "requires pwsh and POSIX mock")
 class DiagnosticTests(unittest.TestCase):
     def probe(self, stage, *, active="light", window=0, model=0, error="", trial="",
-              folder=True, malformed=False, **profile):
+              folder=True, malformed=False, tiers=None, **profile):
         with tempfile.TemporaryDirectory() as root:
             exe = Path(root) / "Programs/CueThread/CueThread.exe"
             exe.parent.mkdir(parents=True)
@@ -33,6 +33,8 @@ esac
             scan = dict(active=active, trial=trial, model_folder="private", clear_token="private",
                         model_folder_available=folder, profiles=[row, {"id": "secret"},
                                                                 {"id": "wsmall_hy18q4"}])
+            if tiers is not None:
+                scan["tiers"] = tiers
             result = subprocess.run(
                 ["pwsh", "-NoProfile", "-NonInteractive", "-Command",
                  "function Get-Process { }; & $env:CHECK_SCRIPT"],
@@ -46,6 +48,15 @@ esac
                 self.assertNotIn(key, result.stdout)
             self.assertEqual((exe.parent / "called").read_text().splitlines(),
                              ["--check-window"] + ([] if window else ["--model-report"]))
+            return json.loads(result.stdout)
+
+    def test_compared_whisper_is_distinct_from_an_eligible_trial(self):
+        small = "wsmall_hy18q4"
+        for tiers, expected in [(None, None), (["light", "secret"], False), ([small, "light"], True)]:
+            data = self.probe("no_active_install", active="", tiers=tiers)["models"]
+            row = next(p for p in data["profiles"] if p["id"] == small)
+            self.assertIs(row["in_comparison"], expected)
+            self.assertEqual(data["summary"]["trial"], "")
 
     def test_failure_stage_and_privacy(self):
         self.probe("check_webview2", window=1, error="WebView2 private")
@@ -58,6 +69,9 @@ esac
 
     def test_old_and_current_measurements(self):
         self.probe("previous_model_test_failed", failed=True, slow=True)
+        self.probe("sample_translation_unverified", needs_review=True, limited=True)
+        self.probe("sample_content_warning", content_warning=True, slow=False)
+        self.probe("previous_sessions_delayed", usage_warning="recognition", suitability="possible_lag")
         self.probe("previous_model_test_slow", slow=True, first_ms=None)
         self.probe("previous_model_test_limited", limited=True, first_ms=3650)
         self.probe("needs_builtin_test", first_ms=None)

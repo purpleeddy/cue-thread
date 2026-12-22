@@ -119,6 +119,10 @@
         <span id="audio-detail"></span>
         <button type="button" id="stop-audio" class="session-trash-button" hidden>녹음만 중지</button>
       </div>
+      <div id="chrome-sharing" hidden>
+        <span id="chrome-share-detail" role="status"></span>
+        <button id="chrome-share" type="button" class="library-secondary" aria-describedby="chrome-share-detail"></button>
+      </div>
       <div id="archive-actions" class="archive-actions" hidden>
         <button id="reveal-session" class="library-secondary" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18"/></svg><span id="reveal-session-label">폴더 보기</span></button>
         <button id="trash-audio" class="session-trash-button" type="button" hidden>녹음만 삭제</button>
@@ -146,45 +150,7 @@
       <div id="transcript-scroll" class="transcript-scroll" role="region" aria-label="번역 대화" data-testid="transcript-scroll">
         <section id="empty-state" class="empty-state" aria-label="번역 시작 안내">
           <div class="empty-copy">
-            <svg class="welcome-wave" viewBox="0 0 480 144" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round">
-              <defs>
-                <linearGradient id="wave-blue" gradientUnits="userSpaceOnUse" x1="0" x2="198">
-                  <stop stop-color="var(--wave-azure)" stop-opacity="0"/>
-                  <stop offset=".15" stop-color="var(--wave-sky)"/>
-                  <stop offset=".44" stop-color="var(--mark-sky)"/>
-                  <stop offset=".72" stop-color="var(--wave-azure)"/>
-                  <stop offset="1" stop-color="var(--wave-azure)" stop-opacity="0"/>
-                </linearGradient>
-                <linearGradient id="wave-purple" gradientUnits="userSpaceOnUse" x1="0" x2="198">
-                  <stop stop-color="var(--mark-tail-end)" stop-opacity="0"/>
-                  <stop offset=".15" stop-color="var(--wave-orchid)"/>
-                  <stop offset=".52" stop-color="var(--wave-violet)"/>
-                  <stop offset=".77" stop-color="var(--wave-iris)"/>
-                  <stop offset="1" stop-color="var(--mark-tail-end)" stop-opacity="0"/>
-                </linearGradient>
-                <linearGradient id="wave-loop" gradientUnits="userSpaceOnUse" x1="0" y1="-32" x2="-5" y2="31">
-                  <stop stop-color="var(--wave-sky)"/>
-                  <stop offset=".34" stop-color="var(--wave-azure)"/>
-                  <stop offset=".65" stop-color="var(--wave-violet)"/>
-                  <stop offset="1" stop-color="var(--wave-orchid)"/>
-                </linearGradient>
-              </defs>
-              <g transform="translate(240 82)">
-                <path id="wave-dust" stroke="var(--signal-indigo)" opacity=".36" stroke-width=".7"/>
-                <use href="#wave-art" class="wave-glow"/>
-                <g id="wave-art" stroke-width=".48">
-                  <g id="wave-input" transform="translate(-42 0) scale(-1 1)" stroke="url(#wave-blue)"></g>
-                  <g id="wave-output" transform="translate(42 0)" stroke="url(#wave-purple)"></g>
-                  <g id="wave-mark" stroke="url(#wave-loop)">
-                    <g transform="translate(24 -12)" stroke="var(--wave-violet)" stroke-width=".8">
-                      <circle r="6" stroke="var(--wave-orchid)"/>
-                      <circle r="4.5"/>
-                      <circle r="3" opacity=".75"/>
-                    </g>
-                  </g>
-                </g>
-              </g>
-            </svg>
+            <svg class="welcome-wave" viewBox="0 0 480 144" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round"></svg>
             <h1 id="empty-title">실시간 번역</h1>
             <p id="empty-instruction">번역할 영어 영상이나 회의 소리를 재생하세요.</p>
             <button id="suggest-model" class="text-button" type="button" hidden></button>
@@ -492,13 +458,17 @@
   <dialog id="models-dialog" class="settings-dialog" aria-labelledby="models-heading">
     <div class="dialog-heading"><h2 id="models-heading" tabindex="-1" autofocus>모델 설치 및 관리</h2><button id="close-models" class="icon-button" type="button" aria-label="모델 창 닫기"><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button></div>
     <section class="settings-section models-section" aria-label="음성 인식과 번역, 화자 구분">
-      <div class="section-heading"><span id="setup-device" class="setup-device"></span><button id="analyze-device" class="text-button" type="button">기기 다시 분석</button></div>
+      <div class="section-heading"><span id="setup-device" class="setup-device"></span><button id="analyze-device" class="text-button" type="button">다시 분석</button></div>
       <div id="model-modes" role="group" aria-label="모델 선택 및 관리" hidden>
         <button id="model-presets" type="button" aria-pressed="true">추천 구성</button>
         <button id="model-custom" type="button" aria-pressed="false">직접 선택</button>
         <button id="model-installed" type="button" aria-pressed="false">설치 관리</button>
       </div>
       <div id="model-customize" hidden>
+        <div class="model-filters">
+          <input type="search" id="model-search" placeholder="모델 이름 검색" aria-label="모델 이름 검색" aria-controls="model-asr model-mt">
+          <button id="model-installed-filter" type="button" aria-pressed="false" aria-controls="model-asr model-mt">설치된 구성만</button>
+        </div>
         <label>음성 인식<select id="model-asr"></select></label>
         <label>번역<select id="model-mt" aria-describedby="model-pair"></select></label>
         <p id="model-pair" role="status"></p>
@@ -507,7 +477,32 @@
           <p id="custom-reason"></p>
         </div>
       </div>
-      <div id="setup-models"></div>
+      <div id="setup-models" class="setup-card">
+        <div class="setup-title" role="status"></div>
+        <div class="setup-description"></div>
+        <div class="model-picker" aria-live="polite" aria-atomic="true" hidden>
+          <h3 class="model-heading" tabindex="-1"><strong></strong><span class="model-tag"></span></h3>
+          <p class="model-reason"></p>
+          <p class="model-load-warning"></p>
+          <div id="preset-models" role="group" aria-label="이 구성에 포함된 모델"></div>
+        </div>
+        <div class="setup-space" id="setup-space"></div>
+        <div class="setup-progress" hidden>
+          <progress aria-label="다운로드 진행률"></progress>
+          <div class="setup-transfer"></div>
+        </div>
+        <div class="setup-message" id="setup-message" role="status"></div>
+        <div class="setup-actions">
+          <button class="install-button" id="install-models" data-testid="install-models" type="button" aria-describedby="setup-space setup-message"></button>
+          <button class="download-only" type="button" hidden>다운로드만</button>
+          <button class="text-button setup-cancel" type="button" hidden>설치 취소</button>
+        </div>
+        <button class="text-button model-other" type="button" hidden>다른 모델 보기</button>
+        <details id="model-compare" hidden>
+          <summary>다른 구성 비교<span id="compare-current"></span></summary>
+          <div id="model-options" role="group" aria-label="구성별 실행 상태"></div>
+        </details>
+      </div>
       <div id="speaker-setup"></div>
       <div id="model-library" hidden>
         <div class="section-heading"><h3 id="installed-total"></h3><button class="text-button" id="reveal-models" type="button">모델 폴더 보기 ↗</button></div>
@@ -538,6 +533,11 @@
         <button id="browse-models" class="text-button" type="button" hidden>추천 구성 보기</button>
         <button id="clear-models" class="text-button remove-model" type="button" hidden>음성 인식·번역 모델 삭제</button>
         <p id="clear-reason" class="model-message"></p>
+        <button id="clear-partials" class="text-button remove-model" type="button" hidden></button>
+        <div id="performance-history" hidden>
+          <button id="clear-performance" class="text-button" type="button" aria-describedby="performance-note">성능 기록 지우기</button>
+          <p id="performance-note" class="model-message">성능 통계만 지웁니다. 설치한 모델과 현재 선택은 유지됩니다.</p>
+        </div>
       </div>
       <details id="model-details">
         <summary id="model-summary">모델 상세 정보</summary>
@@ -669,34 +669,6 @@
     <svg data-icon="audio" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 10v1m4-5v8m4-11v14m4-10v6m4-4v2"/></svg>
     <svg data-icon="captions" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h7"/></svg>
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6h17M9 6V3.5h6V6M6 6l1 13a2 2 0 0 0 2 1.5h6a2 2 0 0 0 2-1.5l1-13m-8 4v6m4-6v6"/></svg>
-  </template>
-  <template id="model-setup">
-    <div class="setup-card">
-      <div class="setup-title" role="status"></div>
-      <div class="setup-description"></div>
-      <div class="model-picker" hidden>
-        <span class="model-announcement" role="status" aria-atomic="true"></span>
-        <div class="model-track" tabindex="0" role="group" aria-label="모델 선택, 좌우 방향키로 변경" aria-keyshortcuts="ArrowLeft ArrowRight"></div>
-        <div class="model-nav">
-          <button type="button" class="model-prev" aria-label="이전 단계"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg></button>
-          <button type="button" class="model-next" aria-label="다음 단계"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button>
-        </div>
-        <div class="model-options" role="group" aria-label="구성별 실행 상태"><span class="model-highlight" aria-hidden="true"></span></div>
-        <div id="preset-models" role="group" aria-label="이 구성에 포함된 모델"></div>
-      </div>
-      <div class="setup-space"></div>
-      <div class="setup-progress" hidden>
-        <progress aria-label="다운로드 진행률"></progress>
-        <div class="setup-transfer"></div>
-      </div>
-      <div class="setup-message" role="status"></div>
-      <div class="setup-actions">
-        <button class="install-button" type="button"></button>
-        <button class="download-only" type="button" hidden>다운로드만</button>
-        <button class="text-button setup-cancel" type="button" hidden>설치 취소</button>
-      </div>
-      <button class="text-button model-other" type="button" hidden>다른 모델 보기</button>
-    </div>
   </template>
   <script>/*__CUE_SCRIPT__*/</script>
 </body>

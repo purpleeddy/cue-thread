@@ -114,6 +114,7 @@ pub(crate) fn parse(raw: &str) -> Option<Action> {
             }
         }
         "install_models"
+        | "trial_models"
         | "download_models"
         | "pause_install"
         | "resume_install"
@@ -123,13 +124,14 @@ pub(crate) fn parse(raw: &str) -> Option<Action> {
         | "activate_profile"
         | "remove_profile"
         | "remove_current_profile"
-        | "clear_models" => {
-            if action != "clear_models" {
+        | "clear_models"
+        | "clear_partials" => {
+            if !matches!(action, "clear_models" | "clear_partials") {
                 out["id"] = string("id").filter(|s| model_id(s))?.into();
             }
             if matches!(
                 action,
-                "remove_profile" | "remove_current_profile" | "clear_models"
+                "remove_profile" | "remove_current_profile" | "clear_models" | "clear_partials"
             ) {
                 let token = string("token")?;
                 if token.len() != 64
@@ -184,6 +186,7 @@ pub(crate) fn parse(raw: &str) -> Option<Action> {
         "ready"
         | "start"
         | "stop"
+        | "share_chrome"
         | "retry_system"
         | "retry_microphone"
         | "cancel_to_home"
@@ -194,6 +197,7 @@ pub(crate) fn parse(raw: &str) -> Option<Action> {
         | "pause_caption_follow"
         | "show_latest_captions"
         | "analyze_device"
+        | "clear_performance"
         | "reveal_models"
         | "restore_model_folder"
         | "open_permissions"

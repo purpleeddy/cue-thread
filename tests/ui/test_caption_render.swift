@@ -14,13 +14,13 @@ func source(_ name: String) throws -> String {
 }
 let page = try source("index.html")
   .replacingOccurrences(of: "/*__CUE_TOKENS__*/", with: source("tokens.css"))
-  .replacingOccurrences(of: "/*__CUE_STYLE__*/", with: source("style.css"))
+  .replacingOccurrences(of: "/*__CUE_STYLE__*/", with: source("controls.css") + "\n" + source("welcome.css") + "\n" + source("caption-render.css") + "\n" + source("style.css"))
   .replacingOccurrences(of: "<!--__CUE_SPEAKER_AVATARS__-->", with: source("speaker-avatars.svg"))
   .replacingOccurrences(
     of: "/*__CUE_SCRIPT__*/",
     with: source("locale.js") + "\n" + source("shortcuts.js") + "\n" + source("caption-models.js")
       + "\n"
-      + source("translation-picker.js") + "\n" + source("app.js"))
+      + source("translation-picker.js") + "\n" + source("welcome.js") + "\n" + source("caption-render.js") + "\n" + source("app.js"))
 
 @MainActor
 final class RenderTest: NSObject, WKNavigationDelegate {

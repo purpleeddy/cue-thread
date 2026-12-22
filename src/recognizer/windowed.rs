@@ -13,15 +13,21 @@ pub(super) trait Decoder {
     fn update(&mut self, audio: &[f32], _state: &mut Self::State) -> Result<String> {
         self.decode(audio)
     }
+
+    /// None withholds an incomplete preview. A final must always use a
+    /// strict decode, including when it arrives without any more audio.
+    fn preview(&mut self, audio: &[f32], state: &mut Self::State) -> Result<Option<String>> {
+        self.update(audio, state).map(Some)
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), feature = "model-lab"))]
 struct Cpu {
     model: std::sync::Arc<cue_qwen_cpu::Recognizer>,
     language: Option<&'static str>,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), feature = "model-lab"))]
 impl Decoder for Cpu {
     type State = Option<cue_qwen_cpu::Utterance>;
 
@@ -39,7 +45,7 @@ impl Decoder for Cpu {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), feature = "model-lab"))]
 pub(super) fn cpu(root: &std::path::Path, automatic: bool) -> Result<Box<dyn Recognizer>> {
     let model = cue_qwen_cpu::Recognizer::load(root).map_err(|_| super::LOAD_ERROR)?;
     Ok(Box::new(Windowed::new(Cpu {
@@ -57,7 +63,7 @@ struct Lane<S> {
     pcm: Vec<f32>,
     pending: usize,
     interval: usize,
-    text: String,
+    text: Option<String>,
 }
 
 pub(super) struct Windowed<D: Decoder> {
@@ -88,7 +94,7 @@ impl<D: Decoder> Recognizer for Windowed<D> {
             pcm: Vec::new(),
             pending: 0,
             interval: RATE,
-            text: String::new(),
+            text: None,
         });
         Ok(())
     }
@@ -113,23 +119,27 @@ impl<D: Decoder> Recognizer for Windowed<D> {
         // full decode on obsolete intermediate text. Keep the normal
         // interval on the other lane and flush even an empty final packet.
         let threshold = if behind { MAX_INTERVAL } else { lane.interval };
-        let decode = lane.pending >= threshold || (finish && lane.pending > 0);
+        let decode = lane.pending >= threshold
+            || (finish && !lane.pcm.is_empty() && (lane.pending > 0 || lane.text.is_none()));
         if decode {
             let begin = Instant::now();
-            let text = if finish && lane.pending == lane.pcm.len() {
+            let text = if !finish {
+                self.decoder.preview(&lane.pcm, &mut lane.state)?
+            } else if lane.pending == lane.pcm.len() {
                 // No prefix to reuse, and no follow-up that could use a cache.
-                self.decoder.decode(&lane.pcm)?
+                Some(self.decoder.decode(&lane.pcm)?)
             } else {
-                self.decoder.update(&lane.pcm, &mut lane.state)?
+                Some(self.decoder.update(&lane.pcm, &mut lane.state)?)
             };
-            lane.text = text.trim().to_owned();
+            lane.text = text.map(|s| s.trim().to_owned());
             lane.interval = interval(begin.elapsed().as_secs_f64());
             lane.pending = 0;
         }
+        let text = lane.text.as_deref().unwrap_or_default();
         let result = Transcript {
-            rejected: finish && lane.text.is_empty(),
-            text: lane.text.clone(),
-            chunks: usize::from(decode),
+            rejected: finish && text.is_empty(),
+            text: text.to_owned(),
+            chunks: usize::from(decode && lane.text.is_some()),
             pending: lane.pending,
             windowed: true,
             ..Default::default()
@@ -213,6 +223,43 @@ mod tests {
                 .text,
             "0"
         );
+    }
+
+    #[test]
+    fn incomplete_preview_keeps_audio_and_never_becomes_a_final() {
+        struct Partial;
+        impl Decoder for Partial {
+            type State = ();
+            fn decode(&mut self, audio: &[f32]) -> Result<String> {
+                if audio.len() == 2 * RATE {
+                    return Err(super::super::DECODE_ERROR);
+                }
+                Ok(audio.len().to_string())
+            }
+            fn preview(&mut self, audio: &[f32], _: &mut ()) -> Result<Option<String>> {
+                if audio.len() == 2 * RATE {
+                    return Ok(None);
+                }
+                self.decode(audio).map(Some)
+            }
+        }
+        let mut engine = Windowed::new(Partial);
+        for channel in [0, 1] {
+            engine.start(channel, "", false).unwrap();
+            let first = engine.append(channel, &[0.; RATE], false, false).unwrap();
+            assert_eq!(first.text, RATE.to_string());
+            let incomplete = engine.append(channel, &[0.; RATE], false, false).unwrap();
+            assert_eq!(incomplete.chunks, 0);
+            assert!(!incomplete.rejected && incomplete.text.is_empty());
+        }
+        assert_eq!(
+            engine.append(0, &[], true, false).err(),
+            Some(super::super::DECODE_ERROR)
+        );
+        assert_eq!(engine.append(0, &[], true, false).err(), Some(STREAM_ERROR));
+        let closed = engine.append(1, &[0.], true, false).unwrap();
+        assert_eq!(closed.text, (2 * RATE + 1).to_string());
+        assert_eq!(closed.pending, 0);
     }
 
     #[test]

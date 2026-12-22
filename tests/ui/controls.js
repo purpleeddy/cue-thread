@@ -466,6 +466,8 @@
     if (!el('translation-menu').open || !el('component-list').hidden || document.activeElement !== el('view-asr'))
       return 'inline dismissal lost focus';
     click('manage-profiles');
+    if (el('model-compare').open || el('model-compare').hidden) return 'unexpected comparison visibility';
+    el('model-compare').querySelector('summary').click();
     document.querySelector('.model-option[data-id=light]').click();
     click('model-custom');
     if (el('model-mt').value!=='light' || !el('custom-name').innerText.includes('현재 선택')
@@ -495,13 +497,13 @@
     close();
     use(choices[1],{models:{...models,recommended:'light'}});
     click('models-button'); click('manage-profiles');
-    if (!document.querySelector('.model-slide.selected[data-id=light] .model-tag').innerText.includes('예상 추천')
+    if (!document.querySelector('.model-picker[data-id=light] .model-tag').innerText.includes('사양 기반')
         || document.querySelector('.model-option[aria-current=true]')?.dataset.id!=='balanced'
         || el('models-role').textContent !== '균형 있게') return 'recommendation overrode user';
     close();
     use(choices[1], {models:{...models,recommended:'',reason:'메모리 압력이 높습니다.'}});
     click('models-button'); click('manage-profiles');
-    if (document.querySelector('.model-slide.selected')?.dataset.id!=='balanced' ||
+    if (document.querySelector('.model-picker')?.dataset.id!=='balanced' ||
         document.querySelector('.model-option.recommended') || !el('install-models').hidden)
       return 'no recommendation should keep the current pair in view';
     close();
@@ -511,6 +513,8 @@
     use(choices[2], {models:{...models,profiles:[...profiles.slice(0,2),...more,profiles[2]],
       tiers:['light','balanced','efficient','accurate']}});
     click('models-button'); click('manage-profiles');
+    if (!el('compare-current').innerText.includes('직접 선택')) return 'missing current selection';
+    el('model-compare').querySelector('summary').click();
     const visibleIds = [...document.querySelectorAll('.model-option:not([hidden])')].map(el=>el.dataset.id);
     if (visibleIds.length!==4 || !visibleIds.includes('light') || !visibleIds.includes('balanced')
         || document.querySelector('.model-option[aria-current=true]')?.dataset.id!=='custom'
@@ -1573,7 +1577,7 @@
     if (document.querySelectorAll('.translation-choice').length!==3 || !el('translation-providers').hidden) return 'deduplication';
     if (el('model-destinations').querySelectorAll('button').length !== 1) return 'competing management links';
     click('manage-profiles');
-    if (!el('models-dialog').open || el('setup-models').hidden || !el('setup-models').querySelector('.model-slide.selected[data-id="balanced"]')) return 'recommended carousel';
+    if (!el('models-dialog').open || el('setup-models').hidden || !el('setup-models').querySelector('.model-picker[data-id="balanced"]')) return 'recommended setup';
     click('model-installed');
     if (el('model-library').hidden || messages().length) return 'install management unavailable';
     close();

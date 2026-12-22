@@ -46,11 +46,12 @@ let mock = """
     required_bytes: [2426312258, 2986408546, 4443493815, 3883397527][i],
     reason:['저장 공간과 메모리 사용을 줄입니다.', '0.6B로 음성을 인식하고 1.8B 8비트 모델로 번역합니다.',
             '1.7B로 음성을 인식하고 1.8B 8비트 모델로 번역합니다.', '1.7B로 음성을 인식하고 1.8B 4비트 모델로 번역합니다.'][i],
-    suitability: ['measured_good', 'estimated_good', 'possible_lag', 'unknown'][i],
+    suitability: ['measured_good', 'estimated_good', 'possible_lag', 'estimated_good'][i],
     suitability_reason: ['실측 결과가 좋습니다.', '이 Mac의 성능에 잘 맞을 것으로 예상합니다.',
       '긴 문장을 인식할 때 번역이 늦어질 수 있습니다.', '아직 측정한 결과가 없습니다.'][i],
     installed: false, available: true, partial_bytes: 0, removal_token:removalToken
   }));
+  for (const p of profiles) p.stage_required_bytes=p.download_bytes+536870912;
   window.model = {
     tiers: ['light','balanced','efficient','accurate'],
     profiles, active: '', recommended: 'balanced', free_bytes: 48300000000,
@@ -62,7 +63,7 @@ let mock = """
   window.el = id => document.getElementById(id);
   window.refresh = (phase='idle') => cueReceive({phase, models:model});
   window.picker = selector => el('setup-models').querySelector(selector);
-  window.selected = id => picker('.model-slide.selected')?.dataset.id === id;
+  window.selected = id => picker('.model-picker')?.dataset.id === id;
   window.presetMatches = id => {
     const profile=model.profiles.find(p=>p?.id===id), list=el('preset-models');
     if (!profile || !list?.offsetHeight || el('model-summary').innerText!=='모델 상세 정보' ||
@@ -74,6 +75,14 @@ let mock = """
         row.scrollWidth<=row.clientWidth+1 && value.scrollWidth<=value.clientWidth+1;
     });
   };
+  window.compare = id => {
+    const section=el('model-compare');
+    if (section.hidden) throw Error('No alternatives to compare');
+    if (!section.open) section.querySelector('summary').click();
+    const option=picker('.model-option[data-id='+id+']');
+    if (!option?.offsetHeight) throw Error('Missing comparison for '+id);
+    option.click();
+  };
   window.optionIds = () => [...el('setup-models').querySelectorAll('.model-option')].map(o=>o.dataset.id);
   window.fullCatalog = (stored = ['qwen06','hy18q4','hy18q8']) => {
     model.profiles = catalog.profiles.map((p,i) => {
@@ -84,6 +93,7 @@ let mock = """
       return {...p, preset:i<6, available:true, asr_installed, mt_installed, asr_bytes, mt_bytes,
         installed, installed_bytes:asr_bytes+mt_bytes,
         download_bytes, required_bytes:download_bytes ? download_bytes+67108864 : 0,
+        stage_required_bytes:download_bytes ? download_bytes+536870912 : 0,
         suitability:'unknown', suitability_reason:'내장 음성으로 번역 속도를 확인하세요.',
         removable:installed, removal_parts:installed?[p.hy]:[], removal_bytes:installed?mt_bytes:0,
         removal_token:installed?removalToken:''};
@@ -237,46 +247,33 @@ let mock = """
     refresh(); el('models-button').click();
   };
   window.steadyMatches = (warning=true) => {
-    const option=picker('.model-option.recommended'), slide=picker('.model-slide.selected');
-    const tag=slide.querySelector('.model-tag').innerText, copy=slide.querySelector('.model-copy');
-    const note=copy.querySelector('.model-load-warning'), announcement=picker('.model-announcement');
-    return optionIds().join()==='light,balanced,accurate,advanced' && option?.dataset.id==='accurate' &&
-      option.getAttribute('aria-current')==='true' && option.getAttribute('aria-describedby')===announcement.id &&
+    const option=picker('.model-option.recommended'), summary=picker('.model-picker');
+    const tag=summary.querySelector('.model-tag').innerText, copy=summary.querySelector('.model-reason');
+    const note=summary.querySelector('.model-load-warning');
+    return optionIds().join()==='light,balanced,accurate' && option?.dataset.id==='accurate' &&
+      option.getAttribute('aria-current')==='true' && summary.getAttribute('aria-live')==='polite' &&
       option.dataset.fit===(warning?'possible_lag':'measured_good') &&
-      option.querySelector('.model-fit').innerText===(warning?'여유 적음':'실행 확인') &&
-      selected('accurate') && presetMatches('accurate') && slide.querySelector('strong').innerText==='정확도 우선' &&
-      tag.includes('추천') && tag.includes('현재 선택') && !picker('.model-next').disabled && el('install-models').hidden &&
-      copy.innerText.includes('548 ms') && announcement.textContent.includes('548 ms') &&
-      (warning ? note?.offsetHeight>0 && note.offsetWidth>0 && note.innerText.includes('메모리') && announcement.textContent.includes('메모리') :
-        !note?.textContent && copy.innerText===model.reason && !announcement.textContent.includes('메모리'));
+      option.querySelector('.model-fit').textContent===(warning?'여유 적음':'샘플 번역 지연 548 ms') &&
+      selected('accurate') && presetMatches('accurate') && summary.querySelector('strong').innerText==='정확도 우선' &&
+      tag.includes('샘플 검사') && tag.includes('현재 선택') && el('install-models').hidden &&
+      copy.innerText===model.reason && copy.innerText.includes('548 ms') &&
+      (warning ? note?.offsetHeight>0 && note.offsetWidth>0 && note.innerText.includes('메모리') : !note?.textContent);
   };
   window.browse = () => {
-    const get = selector => picker(selector);
-    const click = selector => get(selector).click();
     const count = sent.length, active = model.active;
-    const optionTop = () => get('.model-options').getBoundingClientRect().top;
-    const initialTop = optionTop();
-    if (optionIds().join() !== 'light,balanced,efficient,accurate') return 'option order';
-    if (!selected('balanced') || !presetMatches('balanced')) return 'initial recommendation';
-    click('.model-option[data-id=light]');
-    if (!selected('light') || !presetMatches('light')) return 'left neighbor';
-    click('.model-next');
-    if (!selected('balanced')) return 'next';
-    click('.model-option[data-id=efficient]');
-    if (!selected('efficient')) return 'right neighbor';
-    click('.model-prev');
-    if (!selected('balanced')) return 'previous';
-    click('.model-option[data-id=accurate]');
-    if (Math.abs(initialTop-optionTop())>1) return 'picker moved when install button changed';
+    const section=el('model-compare');
+    const current=model.active && model.hy && model.qwen ? model.active : '';
+    const expected = current ? ['light','balanced'] : ['balanced','light'];
+    const ids=optionIds();
+    if (ids.length>3+Number(!!current) || !expected.every(id=>ids.includes(id)) || ids.includes('accurate')) return 'unexpected comparisons '+ids;
+    if (!selected('balanced') || !presetMatches('balanced') || section.open || section.hidden ||
+        picker('.model-option').offsetHeight || picker('.model-picker').hidden) return 'initial recommendation';
+    compare('light');
+    if (!selected('light') || !presetMatches('light') || section.open || document.activeElement!==picker('.model-heading'))
+      return 'comparison did not return to the selected models';
     refresh();
-    if (!selected('accurate') || !presetMatches('accurate')) return 'option selection lost on refresh';
-    const key = key => get('.model-track').dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
-    get('.model-track').focus({preventScroll:true});
-    key('ArrowLeft');
-    if (!selected('efficient') || !presetMatches('efficient')) return 'left key';
-    key('ArrowRight');
-    if (!selected('accurate')) return 'right key';
-    click('.model-option.recommended');
+    if (!selected('light') || !presetMatches('light')) return 'option selection lost on refresh';
+    compare('balanced');
     if (!selected('balanced') || !presetMatches('balanced')) return 'return to recommendation';
     if (sent.length!==count || model.active!==active) return 'browsing changed active model or sent a command';
     return 'ok';
@@ -286,10 +283,10 @@ let mock = """
 let html = try source("index.html")
   .replacingOccurrences(of: "<!--__CUE_VERSION__-->", with: "1.2.3")
   .replacingOccurrences(of: "/*__CUE_TOKENS__*/", with: source("tokens.css"))
-  // Measure final card positions synchronously, even when system motion effects are enabled.
   .replacingOccurrences(
     of: "/*__CUE_STYLE__*/",
-    with: source("style.css") + "\n.model-slide, .model-highlight { transition: none !important; }"
+    with: source("controls.css") + "\n" + source("welcome.css") + "\n"
+      + source("caption-render.css") + "\n" + source("style.css")
   )
   .replacingOccurrences(of: "<!--__CUE_SPEAKER_AVATARS__-->", with: source("speaker-avatars.svg"))
   .replacingOccurrences(
@@ -297,7 +294,7 @@ let html = try source("index.html")
     with: mock + "\n" + source("locale.js") + "\n" + source("shortcuts.js") + "\n"
       + source("caption-models.js") + "\n"
       + source("translation-picker.js") + "\n"
-      + source("app.js"))
+      + source("welcome.js") + "\n" + source("caption-render.js") + "\n" + source("app.js"))
 
 // Both the real WKWebView and the in-process fallback use the same UI, fixtures and assertions.
 @MainActor
@@ -325,7 +322,7 @@ func inspectLayout(
       "high-alternative",
       """
           el('models-dialog').scrollTop=0;
-          picker('.model-next').click()
+          compare('accurate')
       """, "#close-models, #analyze-device, #install-models"
     ),
     (
@@ -335,11 +332,11 @@ func inspectLayout(
           model.reason='메모리 압력이 높습니다. 메모리를 많이 쓰는 앱을 닫고 다시 분석하세요.';
           model.profiles.forEach(p=>Object.assign(p,{suitability:'possible_lag',suitability_reason:model.reason}));
           refresh();
-      """, "#analyze-device, #install-models, .model-slide.selected .model-copy"
+      """, "#analyze-device, .model-picker .model-reason"
     ),
     (
       "steady", "steadyRecommendation()",
-      ".model-slide.selected .model-tag, .model-slide.selected .model-load-warning, #preset-models"
+      ".model-picker .model-tag, .model-picker .model-load-warning, #preset-models"
     ),
     (
       "setup",
@@ -358,8 +355,8 @@ func inspectLayout(
     ),
     (
       "alternative",
-      "el('record-button').click(); picker('.model-option[data-id=accurate]').click()",
-      "#install-models, #setup-models .model-option.recommended, #models-heading"
+      "el('record-button').click(); compare('light')",
+      "#install-models, #model-compare summary, #models-heading"
     ),
     (
       "details",
@@ -370,7 +367,7 @@ func inspectLayout(
       "download",
       """
           el('model-details').open=false; el('models-dialog').scrollTop=0;
-          picker('.model-option.recommended').click();
+          compare(model.recommended);
           el('install-models').click();
           if (!last('install_models','balanced')) return 'expected balanced installation';
           sent.pop();
@@ -495,14 +492,14 @@ func inspectLayout(
       """
           model.active='qwen17lite_hy7q8';model.tiers=['light','balanced','efficient',model.active];
           refresh();el('model-presets').click();
-          picker('.model-option[data-id=qwen17lite_hy7q8]').click()
-      """, "#close-models, .model-slide.selected strong, .model-option.direct"
+          compare('qwen17lite_hy7q8')
+      """, "#close-models, .model-picker strong, #model-compare summary"
     ),
     (
       "profiles",
       """
           model.active='balanced';standardTiers();el('model-presets').click();
-          picker('.model-option[data-id=light]').click();
+          compare('light');
           el('model-details').open=true; el('model-details').scrollIntoView({block:'start'})
       """, "#close-models, #model-details summary, #profile-list section"
     ),
@@ -510,7 +507,7 @@ func inspectLayout(
       "speaker",
       """
           fullCatalog(); el('model-presets').click();
-          picker('.model-option[data-id=balanced]').click()
+          compare('balanced')
       """,
       "#close-models, #preset-models, #speaker-label, #speaker-info, #speaker-size, #install-speaker"
     ),
@@ -605,68 +602,58 @@ func inspectLayout(
             const dialog=el('models-dialog').open ? el('models-dialog') : el('settings-dialog');
             const screen='\(screen)';
             if (screen==='pressure' && (picker('.model-option.recommended') ||
-                picker('.model-slide.selected .model-tag').innerText.includes('추천') ||
-                picker('.model-slide.selected .model-copy').innerText!==model.reason ||
-                el('install-models').innerText.includes('추천') || el('analyze-device').disabled))
+                !picker('.model-picker strong').innerText.includes('보류') ||
+                picker('.model-picker .model-reason').innerText!==model.reason ||
+                !el('install-models').hidden || !el('model-compare').hidden || el('analyze-device').disabled))
               return 'stale or missing pressure guidance';
             if (['setup','models','alternative','high-recommended','high-alternative','direct-comparison','steady'].includes(screen)) {
-              const choice=picker('.model-slide.selected').dataset.id;
+              const choice=picker('.model-picker').dataset.id;
               const parts=el('preset-models').getBoundingClientRect();
               if (!presetMatches(choice) || parts.top<0 || parts.bottom>innerHeight)
                 return 'missing or clipped preset models '+choice;
               if (screen==='setup' && dialog.scrollHeight>dialog.clientHeight+1)
                 return 'first-run height '+dialog.scrollHeight+' exceeds '+dialog.clientHeight;
-              if (screen==='setup' && el('install-models').innerText!=='추천 구성 설치') return 'first-run install label';
+              if (screen==='setup' && el('install-models').innerText!=='설치 후 속도 확인') return 'first-run install label';
               const header=el('setup-device');
               if (!header.textContent.startsWith(model.device_overview) ||
                   !header.textContent.includes('디스크 여유') ||
                   header.offsetHeight>Math.ceil(2 * parseFloat(getComputedStyle(header).lineHeight)))
                 return 'device header overflow';
               if (screen.startsWith('high-')) {
-                const id=screen==='high-recommended' ? 'advanced' : 'maximum';
-                if (optionIds().join()!==model.tiers.join() || !selected(id) ||
-                    picker('.model-slide.selected strong').innerText!==model.profiles.find(p=>p.id===id).name)
+                const id=screen==='high-recommended' ? 'advanced' : 'accurate';
+                if (optionIds().join()!=='advanced,light,accurate' || !selected(id) ||
+                    picker('.model-picker strong').innerText!==model.profiles.find(p=>p.id===id).name)
                   return 'wrong 7B model';
               } else if (screen==='steady') {
                 if (!steadyMatches()) return 'measured recommendation or load warning lost';
-                const track=picker('.model-track').getBoundingClientRect();
-                const copy=picker('.model-slide.selected .model-copy');
-                const rect=copy.getBoundingClientRect();
-                if (rect.top<track.top-1 || rect.bottom>track.bottom+1 || copy.scrollHeight>copy.clientHeight+1)
-                  return 'clipped recommendation or load warning';
               } else if (screen==='direct-comparison') {
-                if (!selected(model.active) || !picker('.model-slide.selected .model-tag').innerText.includes('현재 선택'))
+                if (!selected(model.active) || !picker('.model-picker .model-tag').innerText.includes('현재 선택'))
                   return 'custom comparison identity';
               } else if (screen!=='alternative') {
                 const result=browse();
                 if (result!=='ok') return result;
-              } else if (!selected('accurate')) return 'alternative';
-              const track=picker('.model-track').getBoundingClientRect();
-              const card=picker('.model-slide.selected').getBoundingClientRect();
-              if (!card.width || !card.height || card.left<0 || card.right>innerWidth || card.top<0 || card.bottom>innerHeight ||
-                  Math.abs(card.left+card.right-track.left-track.right)>2) return 'selected card '+JSON.stringify(card);
-              const options=[...el('setup-models').querySelectorAll('.model-option')];
-              let edge=track.left;
+              } else if (!selected('light')) return 'alternative';
+              const card=picker('.model-picker').getBoundingClientRect();
+              if (!card.width || !card.height || card.left<0 || card.right>innerWidth || card.top<0 || card.bottom>innerHeight)
+                return 'selected models '+JSON.stringify(card);
+              const comparison=el('model-compare');
+              if (comparison.hidden || comparison.open || picker('.model-option').offsetHeight) return 'comparison should start collapsed';
+              comparison.querySelector('summary').click();
+              const options=[...el('model-options').children];
+              const current=options.filter(o=>o.getAttribute('aria-current')==='true');
+              if (current.length>1 || options.length>3+current.length || options.filter(o=>o.getAttribute('aria-pressed')==='true').length!==1)
+                return 'wrong number of alternatives or selected rows';
               for (const option of options) {
                 const rect=option.getBoundingClientRect();
                 const profile=model.profiles.find(p=>p.id===option.dataset.id);
-                // WebKit versions serialize pre-line breaks differently in innerText.
-                // Check the exact label here and its rendered bounds separately below.
-                const expectedName = profile.preset === false ? profile.name.replace(' · ', '\\n') : profile.name;
-                const actualName = option.querySelector('strong').textContent;
-                if (actualName !== expectedName)
-                  return 'wrong name '+profile.id+' '+JSON.stringify({expectedName,actualName});
-                if(rect.left<edge-1 || rect.right>track.right+1 || rect.width<80 || option.scrollWidth>option.clientWidth ||
-                   option.scrollHeight>option.clientHeight) return 'model control clipped '+option.dataset.id;
-                edge=rect.right;
+                if (!option.innerText.includes(profile.name) || !option.innerText.includes(profile.asr) ||
+                    !option.innerText.includes(profile.translation) || !option.querySelector('.model-fit').innerText)
+                  return 'missing model information '+profile.id;
+                if (rect.left<card.left-1 || rect.right>card.right+1 || rect.height<36 || option.scrollWidth>option.clientWidth+1 ||
+                    option.scrollHeight>option.clientHeight+1) return 'comparison clipped '+profile.id;
               }
-              const chosen=options.find(o=>o.getAttribute('aria-pressed')==='true');
-              const highlight=picker('.model-highlight').getBoundingClientRect();
-              // Legacy WebView rounds the transform's reference width to whole CSS pixels per step.
-              const tolerance=Math.max(1,options.indexOf(chosen)*0.5);
-              if(!chosen || Math.abs(chosen.getBoundingClientRect().left-highlight.left)>tolerance ||
-                 chosen.dataset.id!==picker('.model-slide.selected').dataset.id)
-                return 'selection mismatch';
+              if (picker('.model-option[aria-pressed=true]').dataset.id!==picker('.model-picker').dataset.id) return 'selection mismatch';
+              comparison.querySelector('summary').click();
             }
             const actions=el('header-actions').getBoundingClientRect();
             if (actions.right > innerWidth || actions.left <= document.querySelector('.brand').getBoundingClientRect().right)
@@ -748,7 +735,7 @@ func inspectLayout(
                 label.remove();
               }
             }
-            if (screen==='details' && (!dialog.open || !selected('accurate') || !presetMatches('accurate') || !el('model-details').open))
+            if (screen==='details' && (!dialog.open || !selected('light') || !presetMatches('light') || !el('model-details').open))
               return 'details did not follow selection';
             if (['manual','installed','download','paused','error'].includes(screen) && el('preset-models').offsetHeight)
               return 'stale preset model pair';
@@ -874,25 +861,21 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """, "initial")
     check(
       """
-      const track = picker('.model-track');
-      const pointer = (type,x) => track.dispatchEvent(new PointerEvent(type,{pointerId:1,button:0,clientX:x}));
-      pointer('pointerdown',160); pointer('pointermove',90); pointer('pointerup',90);
-      selected('efficient') && sent.length===1
+      const summary=picker('.model-picker');
+      summary.dispatchEvent(new WheelEvent('wheel',{deltaX:100,cancelable:true}));
+      summary.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+      selected('balanced') && sent.length===1 && !el('model-compare').open &&
+      el('install-models').innerText==='설치 후 속도 확인' && picker('.setup-message').innerText.includes('영어')
       """)
     check(
       """
-      for(let i=0;i<3;i++) track.dispatchEvent(new WheelEvent('wheel',{deltaX:-50,cancelable:true}));
-      selected('balanced') && sent.length===1
-      """)
-    check(
-      """
-      picker('.model-option[data-id=accurate]').click();
+      el('model-custom').click(); change('model-asr','qwen17'); change('model-mt','accurate');
       el('install-models').click();
-      sent.length===1 && selected('accurate') && !!picker('.setup-message.warning')?.innerText
+      sent.length===1 && el('model-mt').value==='accurate' && !!picker('.setup-message.warning')?.innerText
       """, "lag-warning")
     check("el('install-models').click(); sent.length===2 && last('install_models','accurate')")
     check(
-      "refresh(); picker('.model-option.recommended').click(); selected('balanced')"
+      "refresh(); el('model-presets').click(); selected('balanced')"
     )
     check(
       """
@@ -956,7 +939,7 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
     check(
       """
       model.job={}; refresh();
-      picker('.model-option[data-id=efficient]').click();
+      compare('efficient');
       model.free_bytes=model.speaker_profile.required_bytes; refresh();
       speakerSetup(false) && !speakerAction.disabled && el('install-models').disabled
       """)
@@ -1002,7 +985,7 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
     check(
       """
       model.job={}; setSpeaker(false); refresh();
-      picker('.model-option[data-id=efficient]').click();
+      compare('efficient');
       const beforeSwitch=sent.length;
       speakerAction.click();
       model.job={id:'speaker',stage:'error',action:'install',message:'저장 오류'};
@@ -1024,8 +1007,8 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """
       model.job={}; model.recommended=''; refresh();
       const trialStart=sent.length;
-      const candidate=selected('efficient') && picker('.model-slide.selected .model-tag').innerText==='검사 후보' &&
-        picker('.model-slide.selected .model-reason').innerText.includes('메모리') &&
+      const candidate=selected('efficient') && picker('.model-picker .model-tag').innerText==='검사 후보' &&
+        picker('.model-picker .model-reason').innerText.includes('메모리') &&
         !captionInstall.hidden && captionInstall.innerText==='다운로드 후 검사';
       captionInstall.click();
       candidate && sent.length===trialStart+1 && last('trial_models','efficient')
@@ -1060,6 +1043,26 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check(
       """
+      model.trial=''; profiles[3].suitability='unknown'; profiles[3].needs_review=true;
+      model.job={id:'efficient',stage:'ready',action:'benchmark',measurement:{needs_review:true,limited:true}};refresh();
+      const requiresRetest=captionInstall.dataset.command==='benchmark_models' &&
+        !captionInstall.disabled && !captionInstall.hidden;
+      delete profiles[3].needs_review;
+      requiresRetest && sent.length===trialStart+2
+      """)
+    check(
+      """
+      profiles[3].suitability='content_warning'; profiles[3].content_warning=true;
+      profiles[3].suitability_reason='샘플의 숫자나 핵심 표현을 확인하지 못했습니다. 다른 구성과 비교해 보세요.';
+      model.job={id:'efficient',stage:'ready',action:'benchmark',measurement:{content_warning:true,limited:false}};refresh();
+      const contentReview=captionInstall.dataset.command==='activate_profile' &&
+        !captionInstall.disabled && !captionInstall.hidden &&
+        picker('.model-reason').innerText.includes('핵심 표현');
+      delete profiles[3].content_warning; delete profiles[3].suitability_reason;
+      contentReview && sent.length===trialStart+2
+      """)
+    check(
+      """
       profiles[3].suitability='unknown'; model.trial='efficient';
       model.job={id:'efficient',stage:'error',action:'activate'}; refresh();
       const safeRetry=captionInstall.dataset.command==='benchmark_models';
@@ -1086,10 +1089,28 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check(
       """
+      const pausedSpace = (id, action, required, amount) => {
+        model.free_bytes=required-1;
+        model.job={id,stage:'paused',action,received:100,total:500}; refresh();
+        if (!captionInstall.disabled || scanTrial.disabled || !picker('.setup-space').innerText.includes(amount)) return false;
+        scanTrial.click();
+        if (!last('analyze_device') || !scanTrial.disabled) return false;
+        model.free_bytes=required; refresh();
+        const count=sent.length;
+        captionInstall.click();
+        return sent.length===count+1 && last('resume_install',id);
+      };
+      pausedSpace('speaker','install',model.speaker_profile.required_bytes,'93.64 MB') &&
+        pausedSpace('efficient','install',profiles[3].required_bytes,'3.88 GB') &&
+        pausedSpace('efficient','download',profiles[3].stage_required_bytes,'4.35 GB')
+      """)
+    check(
+      """
+      model.free_bytes=48300000000;
       model.job={id:'efficient',stage:'error',action:'trial'}; refresh();
       picker('.model-other').click();
       const noDefault=captionInstall.hidden && captionInstall.disabled;
-      picker('.model-option[data-id=light]').click();
+      compare('light');
       noDefault && !captionInstall.hidden && captionInstall.dataset.command==='install_models'
       """)
     check(
@@ -1103,7 +1124,7 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       "model.profiles=[]; refresh(); el('analyze-device').click(); speakerHidden() && last('analyze_device')"
     )
     check(
-      "model.profiles=profiles; model.free_bytes=1; refresh(); el('install-models').disabled && el('setup-models').innerText.includes('공간 부족')"
+      "model.profiles=profiles; model.free_bytes=1; refresh(); el('install-models').disabled && el('setup-models').innerText.includes('디스크 공간이 부족') && el('setup-device').innerText.includes('1 B')"
     )
     check(
       """
@@ -1117,7 +1138,21 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       model.recommended='light'; refresh();
       !el('suggest-model').hidden && el('suggest-model').innerText.includes('가볍게') && !sent.some(p=>p.type==='start')
       """)
+    check(
+      """
+      model.job.measurement={content_warning:true,limited:false,slow:false}; refresh();
+      !el('suggest-model').hidden && el('empty-title').textContent==='샘플 내용 확인 필요' &&
+        el('empty-instruction').textContent.includes('핵심 표현')
+      """)
     check("model.job={}; model.recommended='balanced';refresh();el('suggest-model').hidden")
+    check(
+      """
+      model.retest_required=true;refresh();
+      const rejected=el('empty-title').textContent==='샘플 번역 확인 필요' &&
+        el('empty-instruction').textContent.includes('다시 검사');
+      model.retest_required=false;refresh();
+      rejected && !sent.some(p=>p.type==='start')
+      """)
     check(
       """
       el('settings-button').click(); el('theme').value='light'; el('theme').dispatchEvent(new Event('change'));
@@ -1136,9 +1171,9 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       model.job={stage:'ready',id:'balanced',message:'샘플 번역을 마쳤습니다.',measurement:{slow:false,limited:false}};
       refresh();
       const currentSummary=picker('.setup-message').innerText;
-      picker('.model-option[data-id=light]').click();
+      compare('light');
       const otherSummary=picker('.setup-message').innerText;
-      picker('.model-option[data-id=balanced]').click();
+      compare('balanced');
       el('model-installed').click();
       const librarySummary=el('installed-message').innerText;
       model.job={stage:'ready',id:'balanced',message:'자막이 밀릴 수 있습니다.',measurement:{limited:true}};
@@ -1156,13 +1191,12 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check(
       """
-      model.recommended='accurate'; refresh(); picker('.model-option[data-id=accurate]').click();
-      selected('accurate') && picker('.model-next').disabled &&
-      picker('.model-announcement').textContent.includes(model.profiles[2].suitability_reason)
+      model.recommended='accurate'; refresh();
+      !picker('.model-option.recommended') && !optionIds().includes('accurate') && selected('balanced')
       """)
     check(
       """
-      picker('.model-option[data-id=efficient]').click();
+      compare('light');
       model.job={stage:'error',id:'balanced',action:'verify',message:'검증 오류'}; refresh();
       picker('.setup-message').innerText.includes('검증 오류') && picker('.model-picker').hidden
       """)
@@ -1238,13 +1272,13 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
     check(
       """
       setSpeaker(false); model.job={}; refresh(); el('model-presets').click();
-      picker('.model-option.recommended').click(); el('model-details').open=true;
+      compare(model.recommended); el('model-details').open=true;
       browse()==='ok' && el('profile-list').querySelectorAll('section').length===1 &&
       !document.querySelector('#profile-list button[aria-label$=" 삭제"]')
       """)
     check(
       """
-      picker('.model-option[data-id=light]').click();
+      compare('light');
       el('profile-list').innerText.includes('이전 구성') && !document.querySelector('#profile-list button[aria-label$=" 삭제"]')
       """, "profiles")
     check("el('install-models').click(); last('activate_profile','light')")
@@ -1316,23 +1350,23 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       cueReceive({phase:'idle',models:model,language:{target:'en',recognition:'auto',locale:'en',
         show_original:false,supported:true}});
       const englishFits=[...document.querySelectorAll('.model-option[data-id]')].filter(o=>!o.hidden);
-      const translatedFits=englishFits.length>0 && englishFits.every(o=>
+      const translatedFits=picker('.setup-message').innerText.includes('Korean audio') && englishFits.length>0 && englishFits.every(o=>
         !/[가-힣]/.test(o.querySelector('.model-fit').textContent) &&
-        !/원활|확인 필요|자막 지연 가능|실행 불가/.test(o.getAttribute('aria-label')));
+        !/원활|확인 필요|자막 지연 가능|실행 불가/.test(o.textContent));
       refresh();
-      translatedFits && optionIds().join()===model.tiers.join() && selected('advanced') &&
+      translatedFits && optionIds().join()==='advanced,maximum' && selected('advanced') &&
       presetMatches('advanced') && el('preset-models').innerText.includes('Hy-MT3 7B Q4_K_M')
       """)
     check(
       """
-      picker('.model-track').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
-      selected('maximum') && picker('.model-next').disabled &&
+      compare('maximum');
+      selected('maximum') && el('model-compare').open===false &&
       presetMatches('maximum') && el('preset-models').innerText.includes('Hy-MT3 7B Q8_0')
       """)
     check(
       """
       standardTiers();
-      optionIds().join()===model.tiers.join() && selected('balanced') &&
+      optionIds().join()==='balanced,light' && selected('balanced') &&
       !el('profile-list').querySelector('button[data-id=maximum]')
       """)
     check(
@@ -1346,8 +1380,8 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
     check(
       """
       el('model-presets').click();
-      picker('.model-option.recommended').click();
-      optionIds().join()===model.tiers.join() && selected('advanced') &&
+      compare(model.recommended);
+      optionIds().join()==='advanced,maximum' && selected('advanced') &&
       el('profile-list').querySelectorAll('section').length===1 && sent.length===beforeBrowse
       """)
     check(
@@ -1362,17 +1396,17 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
     check("el('install-models').click(); last('resume_install','maximum')")
     check(
       """
-      const future={...profiles[0], id:'future_v2-3', name:'새 구성', description:'카탈로그 설명', installed:false};
+      const future={...profiles[0], id:'future_v2-3', name:'새 구성', suitability_reason:'', description:'카탈로그 설명', installed:false};
       model.job={};
       model.profiles=[null,{id:'../file'},{id:'speaker'},future,{...future,name:'중복'},...profiles];
       model.tiers=['speaker','../file','missing','future_v2-3','future_v2-3','efficient','balanced','accurate'];
       model.recommended='future_v2-3';
       model.reason='';
       refresh(); el('model-presets').click();
-      optionIds().join()==='future_v2-3,efficient,balanced,accurate' &&
+      optionIds().join()==='future_v2-3,balanced' &&
       selected('future_v2-3') &&
-      picker('.model-slide.selected strong').textContent==='새 구성' &&
-      picker('.model-slide.selected .model-copy').textContent==='카탈로그 설명'
+      picker('.model-picker strong').textContent==='새 구성' &&
+      picker('.model-picker .model-reason').textContent==='카탈로그 설명'
       """)
     check("el('install-models').click(); last('install_models','future_v2-3')")
     check(
@@ -1382,10 +1416,10 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check(
       """
-      picker('.model-prev').click();
-      const cleanNeighbor=selected('balanced') && !picker('.model-slide.selected .model-copy').innerText.includes('메모리') &&
-        !picker('.model-announcement').textContent.includes('메모리');
-      picker('.model-option.recommended').click();
+      compare('balanced');
+      const cleanNeighbor=selected('balanced') && !picker('.model-picker .model-reason').innerText.includes('메모리') &&
+        !picker('.model-load-warning').textContent;
+      compare(model.recommended);
       el('model-custom').click();
       cleanNeighbor && el('model-mt').value==='accurate' && el('custom-reason').offsetHeight &&
       el('custom-reason').innerText.includes('메모리')
@@ -1402,10 +1436,11 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check(
       """
-      picker('.model-next').click();
+      const lagNotPromoted=!optionIds().includes('advanced');
+      el('model-custom').click(); change('model-asr','qwen17'); change('model-mt','advanced');
       el('install-models').click();
-      selected('advanced') && picker('.model-next').disabled && !!picker('.setup-message.warning') &&
-      sent.length===countBeforeComparison && picker('.model-option.recommended').dataset.id==='accurate'
+      lagNotPromoted && el('model-mt').value==='advanced' && !!picker('.setup-message.warning') &&
+      sent.length===countBeforeComparison
       """)
     check(
       """
@@ -1419,15 +1454,28 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       sent.length===beforeCustom && el('model-mt').value==='maximum' &&
       !picker('.download-only').hidden && !picker('.download-only').disabled
       """)
-    check("picker('.download-only').click(); last('download_models','maximum')")
     check(
       """
+      const maximumCost=model.profiles.find(p=>p.id==='maximum');
+      model.free_bytes=maximumCost.stage_required_bytes-1; refresh();
+      const foregroundOnly=!captionInstall.disabled && picker('.download-only').disabled &&
+        picker('.setup-space').querySelectorAll('strong').length===3;
+      picker('.download-only').click();
+      model.free_bytes++; refresh(); picker('.download-only').click();
+      foregroundOnly && sent.length===beforeCustom+1 && last('download_models','maximum')
+      """)
+    check(
+      """
+      model.free_bytes--;
       model.job={id:'maximum',stage:'error',action:'download',message:'연결 오류'}; refresh();
+      const blockedRetry=captionInstall.disabled && captionInstall.dataset.command==='download_models' &&
+        picker('.setup-space').innerText.includes('다운로드만');
+      model.free_bytes=48300000000; refresh();
       picker('.model-other').click();
       el('model-installed').click();
       if (manage('light').getAttribute('aria-expanded')!=='true') manage('light').click();
       command('activate_profile').click();
-      last('activate_profile','light')
+      blockedRetry && last('activate_profile','light')
       """)
     check(
       """
@@ -1640,7 +1688,7 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check(
       """
-      el('model-presets').click(); picker('.model-option[data-id=light]').click();
+      el('model-presets').click(); compare('light');
       presetMatches('light') && el('install-models').dataset.id==='light' && !el('model-details').open &&
       el('preset-models').querySelector('[data-role=asr] .component-size').innerText==='1.01 GB' &&
       el('preset-models').querySelector('[data-role=mt] .component-state').innerText==='설치됨' &&
@@ -1738,6 +1786,27 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check(
       """
+      refresh();
+      const unfinished=el('clear-partials'), beforeCleanup=sent.length;
+      const totalBefore=el('installed-total').innerText;
+      const absent=unfinished.hidden;
+      model.partials={keys:['wsmall','hy7iq2'],bytes:320000000,token:'c'.repeat(64)};
+      refresh('live');
+      const cannotClearLive=unfinished.disabled;
+      refresh(); unfinished.click();
+      const previewOk=el('remove-dialog').open && el('remove-title').innerText.includes('미완료') &&
+        el('remove-components').querySelectorAll('[data-action=remove]').length===2 &&
+        el('remove-space').innerText.includes('320 MB') && el('installed-total').innerText===totalBefore;
+      model.partials.token='d'.repeat(64); refresh(); confirmRemove();
+      const staleCleanupRejected=sent.length===beforeCleanup;
+      unfinished.click(); confirmRemove();
+      const sentCleanup=sent.length===beforeCleanup+1 && last('clear_partials') &&
+        sent.at(-1).token===model.partials.token && !('id' in sent.at(-1));
+      delete model.partials; refresh();
+      absent && cannotClearLive && previewOk && staleCleanupRejected && sentCleanup && unfinished.hidden
+      """)
+    check(
+      """
       model.active='';model.hy=model.qwen=false;setSpeaker(true);fullCatalog([]);
       const onlySpeaker=el('installed-total').innerText==='설치된 모델 1개 · 26.53 MB' && el('clear-models').hidden &&
         !speakerStatus.hidden && speakerIdentity() && components().length===0 && installedRows().length===0;
@@ -1758,13 +1827,14 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """
       model.active=turbo;model.hy=model.qwen=true; el('models-dialog').close();
       fullCatalog(['qwen06','hy18q4','hy18q8','turbo']); el('models-button').click();
-      !el('model-customize').hidden && paired()===turbo && el('install-models').hidden &&
+      selected('balanced') && picker('.model-option[aria-current=true]').dataset.id===turbo &&
+      el('compare-current').innerText.includes(p(turbo).name) && !el('install-models').hidden &&
       el('use-asr-terms').disabled && !el('term-fields').disabled && !el('add-term').disabled
       """)
     check(
       """
       el('model-presets').click();
-      optionIds().join()===model.tiers.join() && !optionIds().includes(turbo) &&
+      optionIds().join()==='balanced,light,'+turbo && picker('.model-option[aria-current=true]').dataset.id===turbo &&
       el('profile-list').querySelectorAll('section').length===1
       """)
     check(
@@ -1791,9 +1861,13 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       el('settings-dialog').close(); model.job={}; refresh('live'); el('models-button').click();
       el('model-custom').click(); change('model-asr','turbo');
       const beforeDownload=sent.length;
+      model.free_bytes=p(turbo).stage_required_bytes-1; refresh('live');
+      const liveBlocked=picker('.download-only').disabled && picker('.setup-space').innerText.includes('다운로드만') &&
+        !picker('.setup-space').innerText.includes('설치에 필요한');
+      model.free_bytes=48300000000; refresh('live');
       el('install-models').click(); el('install-speaker').click(); el('analyze-device').click();
       picker('.download-only').click();
-      el('models-dialog').open && el('choose-model-folder').disabled && el('restore-model-folder').disabled &&
+      liveBlocked && el('models-dialog').open && el('choose-model-folder').disabled && el('restore-model-folder').disabled &&
       sent.length===beforeDownload+1 && last('download_models',turbo)
       """)
     check(
@@ -1804,12 +1878,17 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check(
       """
-      model.job.stage='paused';model.job.message='자동 정지';refresh('live');el('install-models').click();
-      last('resume_install',turbo) && picker('.setup-message').innerText.includes('자동 정지')
+      model.job.stage='paused'; model.job.auto_pause=true; model.job.message='자동 정지';
+      refresh('live'); el('install-models').click(); delete model.job.auto_pause;
+      last('resume_install',turbo) && picker('.setup-message').innerText.includes('자동 정지') &&
+        !picker('.setup-space').innerText && !el('setup-device').innerText.includes('디스크 여유')
       """)
     check(
       """
-      refresh('live'); picker('.setup-cancel').click(); last('cancel_install',turbo)
+      model.job.staged=true; refresh('live');
+      const awaitingVerification=captionInstall.hidden && !picker('.setup-space').innerText && scanTrial.disabled;
+      picker('.setup-cancel').click(); delete model.job.staged;
+      awaitingVerification && last('cancel_install',turbo)
       """)
     check(
       """
@@ -1837,8 +1916,23 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       """)
     check(
       """
+      model.installing=false;
+      const slowPair=model.profiles.find(p=>p.id===turbo);
+      slowPair.suitability='possible_lag';
+      model.job={id:turbo,stage:'ready',action:'activate',measurement:{limited:true,slow:false},
+        message:'자막이 밀릴 수 있어 기존 구성을 유지했습니다.'};refresh();
+      const countBeforeWarning=sent.length;
+      el('install-models').click();
+      const retained=model.active==='balanced' && sent.length===countBeforeWarning &&
+        el('models-dialog').open && picker('.setup-message').classList.contains('warning');
+      el('install-models').click();
+      delete slowPair.suitability;
+      retained && sent.length===countBeforeWarning+1 && last('activate_profile',turbo)
+      """)
+    check(
+      """
       model.installing=false;model.active=turbo;
-      model.job={id:turbo,stage:'ready',action:'activate'};refresh();
+      model.job={id:turbo,stage:'ready',action:'activate',reused_measurement:true,measurement:{limited:true}};refresh();
       !el('models-dialog').open && !el('models-button').disabled && !el('model-asr').disabled
       """)
     check(
@@ -1848,6 +1942,140 @@ class SetupTest: NSObject, WebFrameLoadDelegate {
       model.job={id:'balanced',stage:'error',action:'activate',message:'모델 파일 오류'};refresh();
       el('models-dialog').open && el('setup-models').innerText.includes('모델 파일 오류') &&
         !el('install-models').disabled && model.active===turbo
+      """)
+    check(
+      """
+      el('close-models').click();
+      const compactId='wsmall_hy18q4', compactStart=sent.length;
+      Object.assign(model,{active:'',previous:'',recommended:'',trial:'',memory_saver:compactId,
+        tiers:[compactId,'light','balanced'],hy:false,qwen:false,job:{},free_bytes:64e9});
+      fullCatalog([]);
+      const compactProfile=model.profiles.find(p=>p.id===compactId);
+      compactProfile.suitability='possible_lag';
+      refresh(); el('models-button').click();
+      const firstOption=()=>picker('.model-option[data-id='+compactId+']');
+      !selected(compactId) && !el('model-compare').hidden && !el('model-compare').open &&
+        firstOption().querySelector('strong').textContent.includes('Whisper Small') &&
+        firstOption().textContent.includes(compactProfile.name) &&
+        picker('.model-picker .model-tag').innerText==='' && !el('preset-models').offsetHeight &&
+        captionInstall.hidden && captionInstall.disabled && sent.length===compactStart
+      """)
+    check(
+      """
+      compare(compactId); captionInstall.click();
+      const cautioned=sent.length===compactStart && picker('.setup-message').classList.contains('warning');
+      model.free_bytes=1; refresh();
+      const blocked=captionInstall.disabled;
+      el('close-models').click(); model.free_bytes=64e9;
+      model.trial=compactId; model.trial_reason='memory'; compactProfile.suitability='unknown';
+      refresh(); el('models-button').click();
+      const trialLabel=firstOption().querySelector('.model-fit').textContent;
+      captionInstall.click();
+      cautioned && blocked && trialLabel==='검사 후보' && sent.length===compactStart+1 &&
+        last('trial_models',compactId)
+      """)
+    check(
+      """
+      model.trial='';model.tiers=[compactId,'light','wsmall_hy18q8'];
+      model.profiles.find(p=>p.id==='wsmall_hy18q8').suitability='estimated_good';refresh();
+      firstOption().querySelector('strong').textContent.includes('Q4') &&
+        picker('.model-option[data-id=wsmall_hy18q8] strong').textContent.includes('Q8')
+      """)
+    check(
+      """
+      const qSearch=el('model-search'), qInstalled=el('model-installed-filter'), qStart=sent.length;
+      const searchModels=term=>{qSearch.value=term;qSearch.dispatchEvent(new Event('input'))};
+      Object.assign(model,{active:'balanced',hy:true,qwen:true,job:{},recommended:'balanced',
+        memory_saver:'',tiers:['light','balanced','accurate','efficient','maximum'],reason:''});
+      fullCatalog(['qwen06','hy18q4','hy18q8','turbo']);
+      if (!el('models-dialog').open) el('models-button').click();
+      el('model-custom').click();searchModels('wHisper Q8_0');
+      const onlyWhisper=[...el('model-asr').options].map(o=>o.value).sort().join()==='turbo,wsmall';
+      searchModels('small 1.8B q8_0');
+      onlyWhisper && el('model-asr').options.length===1 && el('model-asr').value==='wsmall' &&
+      el('model-mt').options.length===1 && captionInstall.dataset.id==='wsmall_hy18q8' && sent.length===qStart
+      """)
+    check(
+      """
+      qInstalled.click(); captionInstall.click(); picker('.download-only').click();
+      const noMatch=el('model-asr').disabled && el('model-mt').disabled && el('model-details').hidden &&
+        el('model-pair').innerText.includes('일치하는 구성이 없습니다') && !el('setup-space').innerText &&
+        captionInstall.hidden && captionInstall.disabled && qInstalled.getAttribute('aria-pressed')==='true';
+      searchModels('');change('model-asr','turbo');
+      const savedPairs=[...el('model-mt').options].map(o=>o.value).sort().join();
+      noMatch && savedPairs==='turbo_hy18q4,turbo_hy18q8' &&
+      el('model-mt').value==='turbo_hy18q8' && sent.length===qStart
+      """)
+    check(
+      """
+      qInstalled.click();searchModels('');
+      const compact=p('wsmall_hy18q4');
+      p('wsmall_hy18q8').suitability='unsupported';refresh();
+      change('model-asr','wsmall');
+      const validAlternative=el('model-mt').value===compact.id && !captionInstall.disabled;
+      change('model-mt','wsmall_hy18q8');captionInstall.click();picker('.download-only').click();
+      validAlternative && captionInstall.disabled && picker('.download-only').disabled && sent.length===qStart
+      """)
+    check(
+      """
+      el('model-presets').click();
+      const choiceModel=p('balanced');
+      Object.assign(choiceModel, {evidence:'usage', recognizer_kind:'qwen'});
+      for(const id of ['accurate','efficient','maximum']) p(id).suitability='estimated_good';
+      model.usage_history=true; refresh();
+      const recommended=selected('balanced') && picker('.model-tag').innerText.includes('실제 사용') &&
+        optionIds().join()==='light,accurate,efficient,balanced' && !el('compare-current').innerText;
+      choiceModel.usage_warning='recognition';model.recommended='light'; refresh();
+      const current=el('compare-current').innerText.includes('균형 있게');
+      compare('balanced');
+      const recognition=picker('.model-load-warning').innerText.includes('음성 인식');
+      choiceModel.usage_warning='translation';refresh();
+      recommended && current && recognition && picker('.model-load-warning').innerText.includes('번역') &&
+      !picker('.model-load-warning').innerText.includes('음성 인식') && sent.length===qStart
+      """)
+    check(
+      """
+      el('model-installed').click();
+      const clearHistory=el('clear-performance');
+      const hasNote=clearHistory.offsetHeight && !clearHistory.disabled &&
+        el(clearHistory.getAttribute('aria-describedby')).innerText.includes('설치한 모델과 현재 선택은 유지');
+      refresh('live'); clearHistory.click();
+      const safe=clearHistory.disabled && sent.length===qStart;
+      model.scanning=true;refresh();clearHistory.click();
+      const locked=clearHistory.disabled && sent.length===qStart;
+      model.scanning=false;refresh();clearHistory.click();clearHistory.click();
+      hasNote && safe && locked && sent.length===qStart+1 && JSON.stringify(sent.at(-1))==='{"type":"clear_performance"}'
+      """)
+    check(
+      """
+      model.usage_history=false;choiceModel.usage_warning=null;refresh();
+      clearHistory.click();
+      !clearHistory.offsetHeight && clearHistory.disabled && sent.length===qStart+1 &&
+      primaryPair('balanced') && el('model-installed').getAttribute('aria-pressed')==='true'
+      """)
+    check(
+      """
+      // Restoring the default uses the same confirmation as a quick switch.
+      fullCatalog();
+      const restoreStart=sent.length;
+      model.active='balanced'; model.recommended='light'; model.job={stage:'idle'};
+      const restorePair=id=>model.profiles.find(p=>p.id===id);
+      for(const id of ['light','balanced']) Object.assign(restorePair(id),{installed:true,available:true});
+      Object.assign(restorePair('balanced'), {content_warning:true,suitability:'content_warning',
+        suitability_reason:'샘플의 숫자나 핵심 표현을 확인하지 못했습니다. 다른 구성과 비교해 보세요.'});
+      cueReceive({phase:'idle',models:model,translations:{
+        items:['hy18q4','hy18q8'].map(id=>({provider:'local',id:'local:'+id,name:id})),
+        local_profile:'light',selected:'local:hy18q4',local:'local:hy18q4',default_local:'local:hy18q8'
+      }});
+      el('model-installed').click();
+      const baseRow=()=>manage('balanced').closest('.installed-row');
+      if(manage('balanced').getAttribute('aria-expanded')!=='true') manage('balanced').click();
+      const useDefault=()=>baseRow().querySelector('[data-command="activate_profile"]');
+      useDefault().click();
+      const confirmsContent=sent.length===restoreStart && baseRow().querySelector('.warning').innerText.includes('표현');
+      useDefault().click();
+      confirmsContent && sent.length===restoreStart+1 && last('select_translation','local:hy18q8') &&
+        sent.at(-1).confirmed===true
       """)
     print("Model setup checks passed")
     exit(0)

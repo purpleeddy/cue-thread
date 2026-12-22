@@ -248,6 +248,10 @@ impl External {
         self.approved.clear();
     }
 
+    pub(super) fn selected(&self) -> bool {
+        self.selected.is_some()
+    }
+
     pub(crate) fn reviewing(&self) -> bool {
         self.pending.as_ref().is_some_and(|job| job.line.is_some())
     }

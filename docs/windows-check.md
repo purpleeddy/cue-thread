@@ -29,6 +29,9 @@
 | `model_scan_failed` | 모델 목록을 읽지 못했습니다. 설치 상태나 모델 저장 위치, 접근 권한을 확인하세요. |
 | `model_folder_unavailable` | 모델 저장 폴더와 접근 권한을 확인하세요. |
 | `trial_available` | 기본 추천이 없지만 검사 후보가 있습니다. 앱에서 속도를 검사한 뒤 적용 여부를 결정하세요. |
+| `sample_content_warning` | 샘플의 숫자나 핵심 표현을 확인하지 못했습니다. 다른 구성과 비교하세요. |
+| `sample_translation_unverified` | 샘플에서 번역 언어나 내용을 확인하지 못했습니다. 설치 관리에서 다시 측정하세요. |
+| `previous_sessions_delayed` | 최근 사용 중 지연이 반복됐습니다. `usage_warning`이 `recognition`이면 음성 인식을, `translation`이면 번역을 더 가벼운 모델로 바꿔 비교하세요. |
 | `previous_model_test_limited` | 이전 검사에서 처리 여유가 적었습니다. 검사 후보가 있으면 비교하세요. |
 | `check_current_resources` | 이전에 검사했더라도 지금은 권장 조건을 확인할 수 없습니다. 다른 작업을 줄이고 기기를 다시 분석하세요. |
 | `no_active_install` | 선택한 모델 구성이 없거나 아직 설치되지 않았습니다. |
@@ -46,3 +49,11 @@
 
 이 스크립트의 출력 분기는 PowerShell 7과 모의 앱으로 검증했습니다.
 Windows 실기와 이전 앱 버전에서는 아직 확인하지 않았습니다.
+
+## Whisper Small이 보이지 않을 때
+
+**직접 선택 → 음성 인식**에서 **Whisper Small Q5_1**을 찾으세요. 번역 모델은 **Hy-MT3 1.8B Q4_K_M**이 가장 작습니다. 두 모델을 모두 처음 받으면 약 1.54 GB를 다운로드합니다.
+
+진단 결과의 `models.profiles`에서 `wsmall_hy18q4` 항목을 확인하세요. `in_comparison`이 `true`이면 진단 시점의 비교 목록에 포함된 상태입니다. `false`이면 직접 선택에서 찾을 수 있습니다. `null`이면 해당 앱 버전에서 목록을 확인할 수 없습니다. `models.summary.trial`이 `wsmall_hy18q4`일 때만 이 조합이 검사 후보입니다. 앱을 다시 실행하면 메모리 여유나 CPU 부하가 달라질 수 있습니다.
+
+0.1.2 배포본에서는 **다운로드 후 검사**를 눌러도 아무 반응이 없을 수 있습니다. 개발 빌드에서 수정했습니다. 검사 후에는 **이 구성 사용**을 눌러야 기본 구성이 바뀝니다.

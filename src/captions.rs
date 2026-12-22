@@ -21,6 +21,31 @@ use crate::{
     },
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PreviewPolicy {
+    #[default]
+    Baseline,
+    Adaptive,
+    Responsive,
+    Conservative,
+}
+
+impl PreviewPolicy {
+    fn refresh(self, growing_korean: bool) -> Duration {
+        let interval = match self {
+            Self::Baseline | Self::Adaptive => PREVIEW_INTERVAL,
+            Self::Responsive => Duration::from_millis(350),
+            Self::Conservative => UPDATE_INTERVAL,
+        };
+        if growing_korean {
+            interval * 2
+        } else {
+            interval
+        }
+    }
+}
+
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(550);
 const PREVIEW_GROWTH_WORDS: usize = 7;
 const LONG_DRAFT_WORDS: usize = 5;
@@ -59,6 +84,54 @@ pub enum CaptionStatus {
     Final,
     Uncertain,
     Untranslated,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MirroredCaption {
+    pub id: String,
+    pub revision: u64,
+    pub source_text: String,
+    pub target_text: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub r#final: bool,
+    pub speaker_profile: Option<Profile>,
+    #[serde(default)]
+    pub clear_translation: bool,
+}
+
+#[derive(PartialEq)]
+pub(crate) struct CaptionSnapshot<T, P> {
+    pub id: u64,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub source: T,
+    pub target: T,
+    pub speaker: Option<P>,
+    pub microphone: bool,
+    pub clear_translation: bool,
+    pub done: bool,
+}
+
+impl<T, P> CaptionSnapshot<T, P> {
+    pub fn map<'a, U, Q>(
+        &'a self,
+        text: impl Fn(&'a T) -> U,
+        profile: impl Fn(&'a P) -> Q,
+    ) -> CaptionSnapshot<U, Q> {
+        CaptionSnapshot {
+            id: self.id,
+            start_ms: self.start_ms,
+            end_ms: self.end_ms,
+            source: text(&self.source),
+            target: text(&self.target),
+            speaker: self.speaker.as_ref().map(profile),
+            microphone: self.microphone,
+            clear_translation: self.clear_translation,
+            done: self.done,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -785,6 +858,70 @@ impl Captions {
         }
     }
 
+    pub(crate) fn recent(
+        &self,
+        since: Option<i64>,
+    ) -> impl Iterator<Item = CaptionSnapshot<&str, &Profile>> {
+        self.entries
+            .iter()
+            .rev()
+            .take(HISTORY_PAGE)
+            .filter(move |caption| since.is_none_or(|ms| caption.onset_ms >= ms))
+            .rev()
+            .map(|caption| CaptionSnapshot {
+                id: caption.id,
+                start_ms: caption.start_ms,
+                end_ms: caption.end_ms,
+                source: caption
+                    .display_source
+                    .as_deref()
+                    .unwrap_or(&caption.english),
+                target: &caption.korean,
+                speaker: caption.speaker.as_ref(),
+                microphone: caption.source == InputSource::Microphone,
+                clear_translation: caption.discard_cached_translation && caption.korean.is_empty(),
+                done: matches!(
+                    caption.status(),
+                    CaptionStatus::Final | CaptionStatus::Uncertain | CaptionStatus::Untranslated
+                ),
+            })
+    }
+
+    pub(crate) fn mirror(&mut self, id: u64, line: MirroredCaption) -> bool {
+        let mut caption = Caption::draft(
+            InputSource::System,
+            id,
+            line.start_ms,
+            line.end_ms,
+            false,
+            Instant::now(),
+        );
+        caption.english = line.source_text;
+        caption.korean = line.target_text;
+        caption.speaker = line.speaker_profile;
+        caption.discard_cached_translation = line.clear_translation;
+        caption.revision = line.revision;
+        if line.r#final {
+            caption.finality = Finality::Confirmed;
+            caption.translated_source.clone_from(&caption.english);
+        }
+        if let Some(previous) = self.entries.iter_mut().find(|entry| entry.id == id) {
+            if previous.revision >= caption.revision
+                || previous.finality.is_final() && !line.r#final
+            {
+                return false;
+            }
+            *previous = caption;
+        } else {
+            if self.entries.len() >= MAX_CAPTIONS {
+                return false;
+            }
+            self.entries.push(caption);
+        }
+        self.history_order.take();
+        true
+    }
+
     pub fn history_page(&self) -> (Vec<CaptionView<'_>>, HistoryView) {
         let order = self.ordered_indices();
         let end = self.page_end(order);
@@ -831,6 +968,57 @@ impl Captions {
             korean: Cow::Borrowed(&caption.korean),
             reason: Cow::Borrowed(caption.reason()),
         })
+    }
+
+    pub(crate) fn final_waiting(&self) -> bool {
+        self.entries
+            .iter()
+            .skip(self.translation_start)
+            .any(|caption| {
+                caption.finality.is_final() && !caption.translating && caption.awaits_translation()
+            })
+    }
+
+    pub(crate) fn has_speaker_labels(&self) -> bool {
+        self.entries.iter().any(|line| line.speaker.is_some())
+    }
+
+    /// Count translated speech once across both inputs, excluding idle gaps,
+    /// withdrawn drafts, rejected results and same-language replies.
+    pub(crate) fn translated_duration(&self, inputs: u8) -> Duration {
+        // A joined caption may span a pause. Credit at most one ASR window.
+        const MAX_CREDIT_MS: i64 = 12_000;
+        let mut through = [0; 3];
+        let mut total = [0; 3];
+        for &i in self.ordered_indices() {
+            let line = &self.entries[i];
+            let punctuation = |c: char| !c.is_alphanumeric();
+            if line.finality != Finality::Confirmed
+                || line.status() != CaptionStatus::Final
+                || !line.korean.contains(char::is_alphabetic)
+                || line
+                    .english
+                    .trim_matches(punctuation)
+                    .eq_ignore_ascii_case(line.korean.trim_matches(punctuation))
+            {
+                continue;
+            }
+            let end = line.end_ms.min(line.start_ms.saturating_add(MAX_CREDIT_MS));
+            // Track the union and each input independently, including overlaps.
+            for lane in [0, line.source.index() + 1] {
+                let start = line.start_ms.max(through[lane]);
+                if end > start {
+                    total[lane] += end - start;
+                    through[lane] = end;
+                }
+            }
+        }
+        let [speech, system, mic] = total;
+        // An armed push-to-talk microphone may never have carried speech.
+        if inputs > 1 && system.min(mic) < 10_000.max(speech / 20) {
+            return Duration::ZERO;
+        }
+        Duration::from_millis(speech as u64)
     }
 
     pub fn evaluation_pending(&self) -> (usize, usize) {
@@ -1046,8 +1234,15 @@ impl Captions {
             preview = text.to_string();
         }
         // Korean polarity and tense often arrive at the end of a clause.
-        if self.english_target && !is_final && !preview.ends_with(['.', '!', '?']) {
-            preview.clear();
+        if self.english_target && !is_final {
+            if let Some(body) = preview.strip_suffix('.')
+                && pending_korean_before(body)
+            {
+                preview = complete_clause(body);
+            }
+            if !preview.ends_with(['.', '!', '?']) {
+                preview.clear();
+            }
         }
         // A single trailing syllable can grow into a different word or a
         // negated date. Keep the real transcript and translate just the topic.
@@ -1285,6 +1480,16 @@ impl Captions {
         }
     }
 
+    pub fn cancel_pending_speakers(&mut self) {
+        for caption in self.entries.iter_mut().filter(|c| c.speaker_pending) {
+            // A pending final can still be showing a shorter preview's label.
+            caption.speaker = None;
+            caption.speaker_stage = None;
+            caption.speaker_pending = false;
+            caption.speaker_filled = false;
+        }
+    }
+
     pub fn recover_speaker(&mut self, id: u64, profile: &Profile) {
         if let Some(caption) = self.entries.iter_mut().find(|c| c.source_ids == [id])
             && caption.finality.is_final()
@@ -1471,7 +1676,12 @@ impl Captions {
         allow_previews: bool,
         coalesce_previews: bool,
     ) -> Option<Work> {
-        self.next_for_inputs(now, [allow_previews; 2], coalesce_previews)
+        self.next_for_inputs(
+            now,
+            [allow_previews; 2],
+            coalesce_previews,
+            PreviewPolicy::Baseline,
+        )
     }
 
     pub fn next_for_inputs(
@@ -1479,6 +1689,7 @@ impl Captions {
         now: Instant,
         allow_previews: [bool; 2],
         coalesce_previews: bool,
+        policy: PreviewPolicy,
     ) -> Option<Work> {
         if self.translation_start == self.entries.len() {
             return None;
@@ -1511,6 +1722,7 @@ impl Captions {
             .min_by_key(|(_, caption)| {
                 let update = !caption.finality.is_final() && !caption.korean.is_empty();
                 (
+                    policy == PreviewPolicy::Conservative && !caption.finality.is_final(),
                     update && now < caption.next_preview + UPDATE_INTERVAL,
                     caption.next_preview,
                 )
@@ -1556,12 +1768,8 @@ impl Captions {
         // A growing Korean clause can change tense or polarity at the end.
         // Coalesce intermediate refreshes after the first visible translation.
         // The first preview and confirmed inputs never wait on this interval.
-        caption.next_preview = now
-            + if caption.english_target && !caption.korean.is_empty() {
-                UPDATE_INTERVAL
-            } else {
-                PREVIEW_INTERVAL
-            };
+        caption.next_preview =
+            now + policy.refresh(caption.english_target && !caption.korean.is_empty());
         Some(Work {
             id: caption.id,
             onset_ms: caption.onset_ms,
@@ -1987,6 +2195,29 @@ fn korean_topic<'a>(previous: &str, text: &'a str) -> Option<&'a str> {
             .chars()
             .all(|c| "일이삼사오육칠팔구십백천만억조".contains(c));
     ((short || digits || partial_scale) && anchored(topic)).then_some(topic)
+}
+
+// ASR can punctuate a clipped action after “before …” just before a
+// prohibition arrives. Keep any earlier sentence eligible for translation.
+fn pending_korean_before(body: &str) -> bool {
+    let before = |s: &str| s.ends_with("기 전에") || s.ends_with("기 전에는");
+    let body = body
+        .strip_suffix(" 안")
+        .or_else(|| body.strip_suffix(" 못"))
+        .unwrap_or(body);
+    if before(body) {
+        return true;
+    }
+    let Some((condition, word)) = body.rsplit_once(' ') else {
+        return false;
+    };
+    if !before(condition) || !word.chars().all(|c| ('가'..='힣').contains(&c)) {
+        return false;
+    }
+    word.ends_with("하면")
+        || word.ends_with("하지")
+        || ((2..=3).contains(&word.chars().count())
+            && !word.ends_with(['다', '요', '죠', '어', '아', '해', '자', '라', '돼', '네']))
 }
 
 fn korean_opening(previous: &str, text: &str) -> bool {

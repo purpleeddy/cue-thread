@@ -1,6 +1,9 @@
 use std::{
     collections::HashMap,
     hash::{BuildHasher, RandomState},
+};
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -11,7 +14,9 @@ use std::{
 
 use serde::Serialize;
 
-use crate::{Event, live::InputSource, speaker_engine::SpeakerEngine};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::Event;
+use crate::{live::InputSource, speaker_engine::SpeakerEngine};
 
 const SAMPLES_PER_MS: usize = 16;
 pub const MIN_UTTERANCE_MS: i64 = 1_300;
@@ -306,7 +311,21 @@ impl Detector {
         })
     }
 
-    fn analyze(&mut self, work: &Work) -> Result<(Option<Profile>, Option<u64>), String> {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn preview_after_ms(&self) -> i64 {
+        // In a conversation, wait for a disjoint tail to check for a
+        // handoff. A solo speaker can be shown after the first window.
+        if self.voices.profiles.len() >= 2 {
+            PREVIEW_UTTERANCE_MS + MIN_UTTERANCE_MS
+        } else {
+            PREVIEW_UTTERANCE_MS
+        }
+    }
+
+    pub(crate) fn analyze(
+        &mut self,
+        work: &Work,
+    ) -> Result<(Option<Profile>, Option<u64>), String> {
         let slot = &mut self.pending[work.source.index()];
         if slot
             .as_ref()
@@ -399,7 +418,15 @@ impl Detector {
             if let Some(work) =
                 work.filter(|w| w.stage == Stage::Final && pcm.len() < PROFILE_WINDOW)
             {
-                let result = self.voices.classify(embedding.clone(), sample);
+                let mut result = self.voices.classify(embedding.clone(), sample);
+                if cfg!(target_arch = "wasm32")
+                    && result.is_none()
+                    && self
+                        .voices
+                        .distinct_halves(&embedding, pcm, |half| self.engine.embed(half))?
+                {
+                    result = self.voices.classify(embedding.clone(), Sample::Full);
+                }
                 if result.is_none() && self.engine.speech_present(pcm) != Some(false) {
                     self.pending[work.source.index()] = Some(Unassigned {
                         id: work.id,
@@ -441,6 +468,7 @@ fn speech_supported_label(
     profile.filter(|_| speech() != Some(false))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run(queue: Receiver<Command>, events: Sender<Event>, active: Arc<AtomicU64>) {
     let mut detector: Option<Detector> = None;
     let mut timeline_engine = None;
@@ -651,7 +679,7 @@ impl Voices {
         first: &[f32],
         pcm: &[i16],
         stage: Stage,
-        extract: impl FnOnce(&[i16]) -> Result<Vec<f32>, String>,
+        mut extract: impl FnMut(&[i16]) -> Result<Vec<f32>, String>,
     ) -> Result<bool, String> {
         if self.profiles.len() < 2 || pcm.len() >= PROFILE_WINDOW * 2 {
             return Ok(false);
@@ -663,6 +691,9 @@ impl Voices {
             }
             _ => return Ok(false),
         };
+        if cfg!(target_arch = "wasm32") && (stage == Stage::Final || start >= PROFILE_WINDOW) {
+            return self.disjoint_handoff(first, pcm, start, stage, extract);
+        }
         let Some(initial) = self.classify_with_adaptation(first.to_vec(), Sample::KnownOnly, false)
         else {
             return Ok(false);
@@ -678,6 +709,79 @@ impl Voices {
         Ok(normalize(extract(tail)?)
             .and_then(|v| self.classify_with_adaptation(v, Sample::KnownOnly, false))
             .is_some_and(|last| last != initial))
+    }
+
+    // The first four seconds can already contain both voices. Compare
+    // disjoint samples before assigning a single name to a whole caption.
+    fn disjoint_handoff(
+        &mut self,
+        first: &[f32],
+        pcm: &[i16],
+        start: usize,
+        stage: Stage,
+        mut extract: impl FnMut(&[i16]) -> Result<Vec<f32>, String>,
+    ) -> Result<bool, String> {
+        const MIN_CONSISTENCY: f32 = 0.40;
+        let Some(tail) = normalize(extract(&pcm[start..])?) else {
+            return Ok(false);
+        };
+        let mut known = |v| self.classify_with_adaptation(v, Sample::KnownOnly, false);
+        let initial = known(first.to_vec());
+        let last = known(tail.clone());
+        if initial.is_some() && last.is_some() && initial != last {
+            return Ok(true);
+        }
+        if stage == Stage::Preview {
+            return Ok(similarity(first, &tail) < MIN_CONSISTENCY);
+        }
+        let Some(head) = normalize(extract(&pcm[..start])?) else {
+            return Ok(false);
+        };
+        if similarity(&head, &tail) < MIN_CONSISTENCY {
+            return Ok(true);
+        }
+        Ok(initial
+            .or(last)
+            .zip(known(head))
+            .is_some_and(|(a, b)| a != b))
+    }
+
+    // A brief first appearance can fall between the two enrollment cutoffs.
+    // Require independent agreement across the turn and keep the stricter
+    // cutoff for the mean similarity to every established voice.
+    fn distinct_halves(
+        &self,
+        whole: &[f32],
+        pcm: &[i16],
+        mut extract: impl FnMut(&[i16]) -> Result<Vec<f32>, String>,
+    ) -> Result<bool, String> {
+        if pcm.len() < 3_200 * SAMPLES_PER_MS
+            || self.profiles.len() == MAX_PROFILES
+            || self
+                .profiles
+                .iter()
+                .any(|(_, v)| similarity(v, whole) > NEW_SPEAKER_THRESHOLD)
+        {
+            return Ok(false);
+        }
+        let (start, end) = pcm.split_at(pcm.len() / 2);
+        let mut half = |samples: &[i16]| -> Result<Option<Vec<f32>>, String> {
+            Ok(normalize(extract(samples)?).filter(|x| {
+                self.profiles
+                    .iter()
+                    .all(|(_, v)| similarity(v, x) <= NEW_SPEAKER_THRESHOLD)
+            }))
+        };
+        let Some(a) = half(start)? else {
+            return Ok(false);
+        };
+        let Some(b) = half(end)? else {
+            return Ok(false);
+        };
+        Ok(similarity(&a, &b) >= MATCH_THRESHOLD
+            && self.profiles.iter().all(|(_, v)| {
+                (similarity(v, &a) + similarity(v, &b)) / 2.0 <= NEW_BRIEF_SPEAKER_THRESHOLD
+            }))
     }
 
     fn classify(&mut self, embedding: Vec<f32>, sample: Sample) -> Option<Profile> {

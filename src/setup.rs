@@ -2,8 +2,7 @@
 //! The old active.json remains readable by CueThread 0.1.x.
 use crate::{
     Event,
-    catalog::catalog,
-    device::Device,
+    device::{CONTENT_WARNING, Device},
     inventory::{active_id, read_json, store},
     models::{self, Models},
 };
@@ -11,7 +10,6 @@ use cue_model_store::read_selection as setup_selection;
 use serde_json::{Value, json};
 use std::{
     fs,
-    hash::{DefaultHasher, Hash, Hasher},
     path::Path,
     sync::{
         Arc,
@@ -22,7 +20,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod benchmark;
 pub(crate) mod location;
+pub(crate) mod performance;
+use performance::{Context, History};
 mod transfer;
 
 const SAMPLE: &[u8] = include_bytes!("../support/sample.pcm");
@@ -62,35 +63,6 @@ fn lock_operation(root: &Path) -> Result<OperationLock> {
     Ok(OperationLock(file))
 }
 
-// Bump when pacing, inference settings or latency thresholds change.
-// Revision 3 replaces measurements from the previous inference workers.
-const BENCHMARK_REVISION: u32 = 3;
-
-// This local cache key never substitutes for SHA-256 file verification.
-fn measurement_key(catalog: &Value, id: &str, sample: &[u8], revision: u32) -> Option<String> {
-    let profile = catalog["profiles"]
-        .as_array()?
-        .iter()
-        .find(|p| p["id"] == id)?;
-    let mut hash = DefaultHasher::new();
-    (
-        revision,
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        sample,
-    )
-        .hash(&mut hash);
-    for kind in ["qwen", "hy"] {
-        let key = profile[kind].as_str()?;
-        key.hash(&mut hash);
-        for file in catalog["components"][key]["files"].as_array()? {
-            (file["path"].as_str()?, file["sha256"].as_str()?).hash(&mut hash);
-        }
-    }
-    Some(format!("{:016x}", hash.finish()))
-}
-
 fn complete_sample(stats: &Value) -> bool {
     stats["slow"].is_boolean()
         && stats["final_ms"].is_u64()
@@ -101,64 +73,62 @@ fn complete_sample(stats: &Value) -> bool {
 // Only use after hardware binding, pin/revision validation and file verification.
 // A manual retest and a new installation always run the full sample.
 fn reusable_sample(action: &str, stats: &Value) -> bool {
-    action == "activate" && stats["failed"] != true && complete_sample(stats)
-}
-
-fn retain_current_measurements(state: &mut Value, catalog: &Value) {
-    let Some(records) = state["measurements"].as_object_mut() else {
-        state["measurements"] = json!({});
-        return;
-    };
-    records.retain(|id, stats| {
-        (complete_sample(stats) || stats["failed"] == true)
-            && measurement_key(catalog, id, SAMPLE, BENCHMARK_REVISION)
-                .is_some_and(|key| stats["key"] == key)
-    });
-}
-
-// Called only after the installer verified all files. A failed execution must
-// supersede a cached success. Cancelling a job says nothing about performance.
-fn checked_sample(
-    root: &Path,
-    state: &mut Value,
-    id: &str,
-    result: Result<Value>,
-    interrupted: bool,
-) -> Result<Value> {
-    if interrupted {
-        return Err("작업 중단".into());
-    }
-    let key = measurement_key(catalog()?, id, SAMPLE, BENCHMARK_REVISION)
-        .ok_or("모델 구성을 확인할 수 없습니다.")?;
-    match result {
-        Ok(mut stats) => {
-            stats["key"] = key.into();
-            stats["limited"] = Device::limited_sample(&stats).into();
-            Ok(stats)
-        }
-        Err(message) => {
-            state["measurements"][id] = json!({"key":key, "failed":true});
-            models::atomic_write(&root.join("selection.json"), state.to_string().as_bytes())?;
-            Err(message)
-        }
-    }
-}
-
-fn bind_measurements(state: &mut Value, device: &Device) {
-    let key = device.hardware_key();
-    if state["hardware"] != key {
-        state["measurements"] = json!({});
-        state["hardware"] = json!(key);
-    }
+    action == "activate"
+        && stats["failed"] != true
+        && stats["needs_review"] != true
+        && complete_sample(stats)
 }
 
 // A removed model must pass the first-install checks again. Preserve evidence
 // of a slow or failed run so deleting it cannot trigger the same recommendation.
 fn applicable_sample(sample: &Value, installed: bool) -> &Value {
-    if installed || sample["failed"] == true || Device::limited_sample(sample) {
+    if installed
+        || sample["failed"] == true
+        || sample["needs_review"] == true
+        || sample["content_warning"] == true
+        || Device::limited_sample(sample)
+    {
         sample
     } else {
         &Value::Null
+    }
+}
+
+const SAMPLE_FIELDS: &[&str] = &[
+    "slow",
+    "limited",
+    "failed",
+    "needs_review",
+    "content_warning",
+    "asr_ratio",
+    "final_ms",
+    "final_request_ms",
+    "final_asr_ms",
+    "source_ms",
+    "first_ms",
+    "request_ms",
+];
+
+pub(crate) fn clear_advice(profile: &mut serde_json::Map<String, Value>) {
+    for &key in SAMPLE_FIELDS.iter().chain(
+        [
+            "evidence",
+            "usage_warning",
+            "reason",
+            "sample_scope",
+            "load_warning",
+            "suitability",
+            "suitability_reason",
+        ]
+        .iter(),
+    ) {
+        // Keep activation guards until a fresh scan replaces the inventory.
+        if matches!(key, "failed" | "needs_review")
+            || key == "suitability" && profile.get(key).is_some_and(|s| s == "unsupported")
+        {
+            continue;
+        }
+        profile.remove(key);
     }
 }
 
@@ -169,8 +139,22 @@ pub struct Manager {
     pub busy: bool,
     current: String,
     transfer: transfer::State,
+    pub context: Context,
+    preference: (String, String),
+    pub pending: Option<performance::Observation>,
 }
 impl Manager {
+    pub fn matches(&self, context: Context, chooser: &crate::chooser::Chooser) -> bool {
+        self.context == context
+            && (self.preference.0.as_str(), self.preference.1.as_str()) == chooser.preferred_pair()
+    }
+
+    pub fn bind(&mut self, context: Context, chooser: &crate::chooser::Chooser) {
+        self.context = context;
+        let (base, hy) = chooser.preferred_pair();
+        self.preference = (base.into(), hy.into());
+    }
+
     pub fn scanning(&self) -> bool {
         self.busy && self.current.is_empty()
     }
@@ -201,8 +185,18 @@ impl Manager {
         self.current = id.clone();
         self.signal = Arc::default();
         let signal = self.signal.clone();
+        let context = self.context;
+        let preference = self.preference.clone();
+        let pending = self.pending.take();
         self.task = Some(thread::spawn(move || {
+            if action != "clear_performance"
+                && let Some(observation) = pending
+            {
+                // A read-only store must not prevent a scan or a model change.
+                let _ = observation.save();
+            }
             let task = Task {
+                context,
                 signal,
                 events: &events,
                 id: &id,
@@ -210,23 +204,25 @@ impl Manager {
             };
 
             let mut ready = (false, false);
-            let result = if action == "move" {
-                let change = location::change(&id, &task.signal);
-                models.refresh_root();
-                models::model_root().and_then(|root| {
-                    let scan = Task { id:"", ..task };
-                    let mut details = scan.run(&root, "scan",Some((&mut models, &mut ready)))?;
-                    details["job"]=match change {
-                        Ok(())=>json!({"stage":"done","action":"move","message":"저장 위치를 확인했습니다. 기존 파일은 유지됩니다."}),
-                        Err(message)=>json!({"stage":"error","action":"move","message":message}),
-                    };
-                    Ok(details)
-                })
-            } else {
-                models.refresh_root();
-                models::model_root()
-                    .and_then(|root| task.run(&root, action, Some((&mut models, &mut ready))))
+            let moved = (action == "move").then(|| location::change(&id, &task.signal, context));
+            models.refresh_root();
+            let probe = Probe {
+                models: &mut models,
+                ready: &mut ready,
+                preference: (&preference.0, &preference.1),
             };
+            let result = models::model_root().and_then(|root| {
+                let Some(change) = moved else {
+                    return task.run(&root, action, Some(probe));
+                };
+                let scan = Task { id: "", ..task };
+                let mut details = scan.run(&root, "scan", Some(probe))?;
+                details["job"] = match change {
+                    Ok(()) => json!({"stage":"done","action":"move","message":"저장 위치를 확인했습니다. 기존 파일은 유지됩니다."}),
+                    Err(message) => json!({"stage":"error","action":"move","message":message}),
+                };
+                Ok(details)
+            });
             let _ = events.send(Event::SetupFinished(result, ready));
         }));
     }
@@ -265,7 +261,14 @@ fn runtime_issue((translation, recognition): (bool, bool)) -> Option<&'static st
     }
 }
 
+struct Probe<'a> {
+    models: &'a mut Models,
+    ready: &'a mut (bool, bool),
+    preference: (&'a str, &'a str),
+}
+
 struct Task<'a> {
+    context: Context,
     signal: Arc<AtomicU64>,
     events: &'a Sender<Event>,
     id: &'a str,
@@ -273,7 +276,7 @@ struct Task<'a> {
 }
 impl Task<'_> {
     fn progress(&self, mut job: Value) {
-        job["id"] = if job["action"] == "clear" {
+        job["id"] = if matches!(job["action"].as_str(), Some("clear" | "clear_partials")) {
             json!("")
         } else {
             json!(self.id)
@@ -294,39 +297,59 @@ impl Task<'_> {
         )
     }
 
-    fn save_sample(
+    fn select_checked(
         &self,
         root: &Path,
         action: &str,
         state: &mut Value,
-        stats: &Value,
         before: &str,
-        keep: bool,
+        stats: &Value,
+        cached: bool,
     ) -> Result<bool> {
-        let select = matches!(action, "install" | "activate") && !keep;
+        let warning = stats["content_warning"] == true || Device::limited_sample(stats);
+        let select = complete_sample(stats)
+            && stats["needs_review"] != true
+            && stats["failed"] != true
+            && matches!(action, "activate" | "install")
+            // A fresh warning must be visible before the user can accept it.
+            && (!warning || (action == "activate" && cached));
         let was_previous = state["previous"]["id"] == self.id;
         if select {
+            if self.signal.load(Ordering::Acquire) != 0 {
+                return Err("작업 중단".into());
+            }
             if before != self.id && !before.is_empty() {
                 state["previous"] = json!({"id":before});
             } else if was_previous {
                 state["previous"] = Value::Null;
             }
             state["active"] = json!({"id":self.id});
+            // Drop obsolete timings from older app versions only on a selection write.
+            if let Some(fields) = state.as_object_mut() {
+                fields.remove("hardware");
+                fields.remove("measurements");
+            }
+            models::atomic_write(&root.join("selection.json"), state.to_string().as_bytes())?;
         }
-        state["measurements"][self.id] = stats.clone();
-        models::atomic_write(&root.join("selection.json"), state.to_string().as_bytes())?;
         Ok(select && (before != self.id || was_previous))
     }
 
-    fn execute(&self, root: &Path, action: &str, state: &mut Value) -> Result<(Value, Value)> {
+    fn execute(
+        &self,
+        root: &Path,
+        action: &str,
+        state: &mut Value,
+        history: &mut History,
+    ) -> Result<(Value, Value)> {
         let command = match action {
             "activate" | "benchmark" => "verify",
             other => other,
         };
         let mut scan = self.script(root, command)?;
+        history.context.speaker = scan["speaker"]["installed"] == true;
         let mut job = json!({"id":self.id,"stage":"ready","message":"파일 검증이 완료되었습니다."});
         match action {
-            "remove" | "remove_current" | "clear" | "cancel" => {
+            "remove" | "remove_current" | "clear" | "clear_partials" | "cancel" => {
                 job = json!({"stage":"idle"});
             }
             "download" => {
@@ -344,47 +367,55 @@ impl Task<'_> {
             "install" | "verify" if self.id == "speaker" => {
                 self.progress(json!({"stage":"testing","message":"내장 음성으로 화자 구분 모델을 확인하고 있습니다."}));
                 let mut speaker = crate::speaker_engine::SpeakerEngine::open()?;
-                if speaker.embed(&samples()[..32000])?.is_empty() {
+                if speaker.embed(&benchmark::pcm(&SAMPLE[..64000]))?.is_empty() {
                     return Err("화자 구분 실행을 확인할 수 없습니다.".into());
                 }
                 job["message"] = json!("화자 구분 준비를 마쳤습니다.");
             }
             "install" | "activate" | "benchmark" | "trial" => {
-                let cached = reusable_sample(action, &state["measurements"][self.id]);
+                let previous = history.sample(self.id);
+                let cached = reusable_sample(action, &previous);
                 let paths = &scan["paths"][self.id];
                 let result = Models::for_candidate(root, paths).and_then(|mut models| {
                     models.set_cancellation(self.signal.clone(), 0);
                     if cached {
-                        // Probe the selected runtime before replacing a working pair.
                         if let Some(issue) = runtime_issue(models.capabilities()) {
                             return Err(issue.into());
                         }
-                        return Ok(state["measurements"][self.id].clone());
+                        return Ok(None);
                     }
                     self.progress(json!({"stage":"testing","action":action,"message":"내장 음성으로 실제 번역 속도를 확인하고 있습니다."}));
-                    benchmark(&mut models)
+                    benchmark::run(&mut models, history.context).map(Some)
                 });
-                let stats = checked_sample(
-                    root,
-                    state,
-                    self.id,
-                    result,
-                    self.signal.load(Ordering::Acquire) != 0,
-                )?;
+                let interrupted = self.signal.load(Ordering::Acquire) != 0;
+                let stats = match result.transpose() {
+                    Some(check) => history.checked(root, self.id, check, interrupted)?,
+                    None if interrupted => return Err("작업 중단".into()),
+                    None => previous,
+                };
                 if action == "activate" {
                     job["action"] = json!(action);
                     job["reused_measurement"] = json!(cached);
                 }
                 let limited = stats["limited"] == true;
+                // A repair may have pinned the previous effective selection
+                // before making a shared component visible.
+                *state = setup_selection(root)?;
                 let before = active_id(&scan, state).to_owned();
-                let keep =
-                    limited && !before.is_empty() && before != self.id && action == "install";
-                let changed = self.save_sample(root, action, state, &stats, &before, keep)?;
+                let changed = self.select_checked(root, action, state, &before, &stats, cached)?;
                 if changed {
                     // Refresh removal previews with the new active and previous profiles.
                     scan = self.script(root, "scan")?;
                 }
-                let note = if keep {
+                let note = if stats["needs_review"] == true {
+                    "샘플 번역을 확인하지 못했습니다. 다시 검사해 주세요."
+                } else if stats["content_warning"] == true {
+                    CONTENT_WARNING
+                } else if matches!(action, "install" | "activate")
+                    && limited
+                    && !before.is_empty()
+                    && before != self.id
+                {
                     "자막이 밀릴 수 있어 기존 구성을 유지했습니다."
                 } else if limited {
                     "자막이 밀릴 수 있습니다. 다른 앱을 닫거나 가벼운 구성을 비교하세요."
@@ -415,12 +446,7 @@ impl Task<'_> {
         Ok((scan, job))
     }
 
-    fn run(
-        &self,
-        root: &Path,
-        action: &str,
-        probe: Option<(&mut Models, &mut (bool, bool))>,
-    ) -> Result<Value> {
+    fn run(&self, root: &Path, action: &str, probe: Option<Probe<'_>>) -> Result<Value> {
         // Bind the intent observed in this window to the operation under
         // lock. Another window may have replaced the same ID's pending file.
         let resume = match action {
@@ -429,7 +455,11 @@ impl Task<'_> {
             "resume_download" => Some("download"),
             _ => None,
         };
-        if action != "scan" && !crate::catalog::allows(resume.unwrap_or(action), self.id) {
+        let clear_history = action == "clear_performance" && self.id.is_empty();
+        if !clear_history
+            && action != "scan"
+            && !crate::catalog::allows(resume.unwrap_or(action), self.id)
+        {
             return Err("등록되지 않은 모델입니다.".into());
         }
         let _operation = (action != "scan")
@@ -443,8 +473,23 @@ impl Task<'_> {
             Err(e) => return Err(e),
         };
         let device = Device::measure();
-        bind_measurements(&mut state, &device);
-        retain_current_measurements(&mut state, catalog()?);
+        let mut history = History::load(root, device.hardware_key(), self.context);
+        let action = if clear_history {
+            history.clear(root)?;
+            if let Some(fields) = state.as_object_mut() {
+                let legacy =
+                    fields.remove("measurements").is_some() | fields.remove("hardware").is_some();
+                if legacy {
+                    models::atomic_write(
+                        &root.join("selection.json"),
+                        state.to_string().as_bytes(),
+                    )?;
+                }
+            }
+            "scan"
+        } else {
+            action
+        };
         let pending = root.join("pending.json");
         let action = if let Some(intent) = resume {
             let saved = read_json(&pending);
@@ -468,7 +513,7 @@ impl Task<'_> {
                 json!({"id":self.id,"action":action}).to_string().as_bytes(),
             )?;
         }
-        let result = self.execute(root, action, &mut state);
+        let result = self.execute(root, action, &mut state, &mut history);
         let (scan, mut job) = match (result, self.signal.load(Ordering::Acquire)) {
             (Ok(done), _) => done,
             (Err(_), CANCEL) if transfer => (self.script(root, "cancel")?, json!({"stage":"idle"})),
@@ -485,17 +530,15 @@ impl Task<'_> {
         if let Some(message) = selection_error {
             job = json!({"stage":"error", "message":message});
         }
-        if matches!(action, "remove" | "remove_current" | "clear" | "download") {
-            // The installer owns deselection and download-only repair under its lock.
-            let saved = setup_selection(root)?;
-            for key in ["active", "previous"] {
-                state[key] = saved[key].clone();
-            }
+        if action != "scan" {
+            // Report the durable selection even when the worker was cancelled
+            // after publishing a repair or a selection write failed.
+            state = setup_selection(root)?;
         }
-        if action == "clear" {
+        if matches!(action, "clear" | "clear_partials") {
             job["id"] = json!("");
         }
-        if transfer || matches!(action, "clear" | "benchmark") {
+        if transfer || matches!(action, "clear" | "clear_partials" | "benchmark") {
             job["action"] = json!(action);
         }
         if (transfer && job["stage"] != "paused")
@@ -511,11 +554,13 @@ impl Task<'_> {
         } else {
             Device::measure()
         };
-        let slow = state["measurements"][active]["slow"] == true;
         let mut list = scan["profiles"].as_array().ok_or("모델 목록 오류")?.clone();
         for p in &mut list {
             let id = p["id"].as_str().unwrap_or_default();
-            let measured = applicable_sample(&state["measurements"][id], p["installed"] == true);
+            let sample = history.sample(id);
+            let measured = applicable_sample(&sample, p["installed"] == true);
+            let (evidence, warning) = history.evidence(id, measured);
+            let kind = crate::catalog::recognizer_kind(p["qwen"].as_str().unwrap_or_default());
             let description = p["detail"].as_str().ok_or("모델 목록 오류")?;
             let detail = if let Some(ms) = measured["final_ms"].as_u64() {
                 format!(
@@ -532,15 +577,21 @@ impl Task<'_> {
                 description.to_string()
             };
             p["preset"] = crate::catalog::PRESETS.contains(&id).into();
-            p["reason"] = json!(detail);
-            p["slow"] = measured["slow"].clone();
-            if complete_sample(measured) {
-                p["limited"] = Device::limited_sample(measured).into();
+            p["recognizer_kind"] = kind.into();
+            p["evidence"] = if p["installed"] != true && measured.is_null() {
+                "estimated"
+            } else {
+                evidence
             }
-            p["failed"] = measured["failed"].clone();
-            p["asr_ratio"] = measured["asr_ratio"].clone();
-            p["final_ms"] = measured["final_ms"].clone();
-            p["first_ms"] = measured["first_ms"].clone();
+            .into();
+            p["usage_warning"] = warning.into();
+            p["reason"] = json!(detail);
+            for &key in SAMPLE_FIELDS {
+                if let Some(value) = measured.get(key) {
+                    p[key] = value.clone();
+                }
+            }
+            p["sample_scope"] = measured["scope"].clone();
             device.assess_profile(p);
         }
         let mut stored = std::collections::HashSet::new();
@@ -574,15 +625,18 @@ impl Task<'_> {
             }
         }
         let free = scan["free_bytes"].as_u64().unwrap_or_default();
-        let (mut recommended, mut reason) = device.recommend(&list, active, slow, free);
+        let preference = probe.as_ref().map(|p| p.preference).unwrap_or_default();
+        let current = crate::chooser::effective_profile(&list, active, preference).to_owned();
+        let slow = history.sample(&current)["slow"] == true;
+        let (mut recommended, mut reason) = device.recommend(&list, &current, slow, free);
         // The store refuses a trial that could revive a damaged selection.
         let stale_selection = state["active"].is_object() && state["active"]["id"] != active;
         let mut trial = if stale_selection || job["stage"] == "error" && job["id"].is_null() {
             None
         } else {
-            device.trial_candidate(&list, active, &recommended, free)
+            device.trial_candidate(&list, &current, &recommended, free)
         };
-        if let Some((models, ready)) = probe {
+        if let Some(Probe { models, ready, .. }) = probe {
             *ready = models.probe_inventory(&scan["paths"][active]);
             if !active.is_empty()
                 && let Some(issue) = runtime_issue(*ready)
@@ -599,17 +653,22 @@ impl Task<'_> {
             }
         }
         let (trial, trial_reason) = trial.unwrap_or_default();
-        let tiers = Device::include_trial(
-            device.display_tiers(&recommended, active),
+        let memory_saver = device.memory_saver();
+        let tiers = Device::include_alternatives(
+            device.display_tiers(&recommended, &current),
             &recommended,
-            active,
+            &current,
             trial,
+            memory_saver,
+            &list,
         );
         Ok(
-            json!({"custom_folder":root.join(".cuethread-store").is_file(),
+            json!({"context":history.context, "assessed":current, "usage_history": history.has_records() || state["measurements"].as_object().is_some_and(|m| !m.is_empty()),
+                "custom_folder":root.join(".cuethread-store").is_file(),
                 "model_folder":if root.join(".cuethread-store").is_file() {root.parent().and_then(Path::file_name).and_then(|s|s.to_str()).unwrap_or("사용자 지정")}else{"기본 위치"},
-                "unique_bytes":unique_bytes,"tiers":tiers,"trial":trial,"trial_reason":trial_reason,"profiles":list,"speaker_profile":scan["speaker"],"speaker":scan["speaker"]["installed"],
+                "unique_bytes":unique_bytes,"tiers":tiers,"memory_saver":memory_saver,"trial":trial,"trial_reason":trial_reason,"profiles":list,"speaker_profile":scan["speaker"],"speaker":scan["speaker"]["installed"],
             "active":active,"previous":crate::inventory::selected_id(&state,"previous"),"recommended":recommended,"reason":reason,
+            "partials":scan["partials"],
             "clear_bytes":scan["clear_bytes"],"clear_profiles":scan["clear_profiles"],"clear_keys":scan["clear_keys"],
             "clear_token":scan["clear_token"],"clear_reason":scan["clear_reason"],
             "model_folder_available":root.is_dir() && !root.is_symlink(),
@@ -618,10 +677,33 @@ impl Task<'_> {
     }
 }
 /// Explicit local-only diagnostic and activation. Never fetch missing components.
-pub fn check_installed(id: &str, activate: bool) -> Result<Value> {
+fn command_context(mut args: Vec<String>) -> Result<Context> {
+    use crate::recognition::{Language, RecognitionMode};
+    let english = crate::eval_replay::target_arg(&mut args)?;
+    let recognition = RecognitionMode::for_evaluation(&mut args, english)?;
+    if !args.is_empty()
+        || matches!(
+            (recognition, english),
+            (RecognitionMode::Ko, false) | (RecognitionMode::En, true)
+        )
+    {
+        return Err(
+            "Expected a translation route with --target en|ko and --recognition auto|en|ko.".into(),
+        );
+    }
+    Ok(Context {
+        target: if english { Language::En } else { Language::Ko },
+        recognition,
+        ..Context::default()
+    })
+}
+
+pub fn check_installed(id: &str, activate: bool, args: Vec<String>) -> Result<Value> {
+    let context = command_context(args)?;
     let action = if activate { "activate" } else { "benchmark" };
     let (tx, _) = mpsc::channel();
     let result = Task {
+        context,
         events: &tx,
         signal: Arc::default(),
         id,
@@ -636,9 +718,10 @@ pub fn check_installed(id: &str, activate: bool) -> Result<Value> {
     }
     Ok(result["job"].clone())
 }
-pub fn report() -> Result<Value> {
+pub fn report(args: Vec<String>) -> Result<Value> {
     let (tx, _) = mpsc::channel();
     Task {
+        context: command_context(args)?,
         events: &tx,
         signal: Arc::default(),
         id: "",
@@ -646,57 +729,10 @@ pub fn report() -> Result<Value> {
     }
     .run(&models::model_root()?, "scan", None)
 }
-fn samples() -> Vec<i16> {
-    SAMPLE
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|s| i16::from_le_bytes([s[0], s[1]]))
-        .collect()
-}
-fn benchmark(models: &mut Models) -> Result<Value> {
-    let pcm = samples();
-    models.stream_start()?;
-    crate::translation::korean(models.translate("Please start the meeting.", &[]))?;
-    let mut compute = Duration::ZERO;
-    let mut english = None;
-    let mut first = None;
-    let start = Instant::now();
-    let mut text = String::new();
-    for (i, chunk) in pcm.chunks(8000).enumerate() {
-        let due = Duration::from_micros(((i * 8000 + chunk.len()) * 1_000_000 / 16000) as u64);
-        thread::sleep(due.saturating_sub(start.elapsed()));
-        let tick = Instant::now();
-        let last = i * 8000 + chunk.len() == pcm.len();
-        let update = models.stream_append(chunk, last)?;
-        compute += tick.elapsed();
-        if last && (!update.is_final || update.text.trim().is_empty()) {
-            return Err("최종 음성 인식 결과가 없습니다. 모델을 재검사하세요.".into());
-        }
-        if !update.text.trim().is_empty() {
-            english.get_or_insert(start.elapsed().as_millis());
-            text = update.text;
-            if first.is_none() && !last && text.split_whitespace().count() >= 3 {
-                crate::translation::korean(models.translate(&text, &[]))?;
-                first = Some(start.elapsed().as_millis());
-            }
-        }
-    }
-    if text.is_empty() {
-        return Err("내장 음성을 인식하지 못했습니다. 모델을 재검사하세요.".into());
-    }
-    crate::translation::korean(models.translate(&text, &[]))?;
-    let duration = pcm.len() as f64 / 16000.;
-    let ratio = compute.as_secs_f64() / duration;
-    let lag = (start.elapsed().as_secs_f64() - duration).max(0.);
-    Ok(
-        json!({"asr_ratio":ratio,"english_ms":english,"first_ms":first,"final_ms":(lag*1000.) as u64,"slow":ratio>=1. || lag>2. || first.is_none_or(|ms|ms>4500)}),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::catalog;
 
     #[test]
     fn runtime_failure_names_only_the_unavailable_engine() {
@@ -739,115 +775,18 @@ mod tests {
     }
 
     #[test]
-    fn measurements_follow_sample_method_and_component_pins() {
-        let mut catalog = catalog().unwrap().clone();
-        let key = |id| measurement_key(&catalog, id, SAMPLE, BENCHMARK_REVISION).unwrap();
-        let light = key("light");
-        assert_ne!(
-            measurement_key(&catalog, "light", b"new", BENCHMARK_REVISION).unwrap(),
-            light
-        );
-        assert_ne!(
-            measurement_key(&catalog, "light", SAMPLE, BENCHMARK_REVISION + 1).unwrap(),
-            light
-        );
-        let mut state = json!({
-            "active":{"id":"light"}, "previous":{"id":"accurate"},
-            "measurements":{
-                "light":{"key":light, "slow":true, "final_ms":2300, "asr_ratio":1.1},
-                "accurate":{"key":key("accurate"), "slow":false, "final_ms":300, "asr_ratio":0.4,"first_ms":1100},
-                "balanced":{"slow":false, "final_ms":300, "asr_ratio":0.4,"first_ms":1100},
-                "efficient":{"key":key("efficient"), "slow":true},
-                "advanced":{"key":key("advanced"), "slow":false,"final_ms":300}
-            }
-        });
-        retain_current_measurements(&mut state, &catalog);
-        assert_eq!(state["measurements"].as_object().unwrap().len(), 2);
-        catalog["components"]["hy18q4"]["files"][0]["sha256"] = json!("changed");
-        retain_current_measurements(&mut state, &catalog);
-        assert!(state["measurements"]["light"].is_null());
-        assert_eq!(state["measurements"]["accurate"]["final_ms"], 300);
-        assert_eq!(state["active"]["id"], "light");
-        assert_eq!(state["previous"]["id"], "accurate");
-    }
-
-    #[test]
-    fn native_inference_discards_legacy_timings_and_failures_without_changing_selection() {
-        for portable in [false, true] {
-            let data = crate::catalog::test_catalog(portable);
-            let legacy = |id| measurement_key(&data, id, SAMPLE, 2).unwrap();
-            let current = measurement_key(&data, "accurate", SAMPLE, BENCHMARK_REVISION).unwrap();
-            let valid =
-                json!({"key":current,"slow":false,"final_ms":350,"asr_ratio":0.3,"first_ms":900});
-            let mut state = json!({
-                "active":{"id":"qwen06_hy7q4"}, "previous":{"id":"balanced"},
-                "measurements":{
-                    "qwen06_hy7q4":{"key":legacy("qwen06_hy7q4"),"slow":false,"final_ms":200,"asr_ratio":0.2,"first_ms":800},
-                    "balanced":{"key":legacy("balanced"),"slow":true,"final_ms":2400,"asr_ratio":1.2},
-                    "light":{"key":legacy("light"),"failed":true},
-                    "accurate":valid
-                }
-            });
-            retain_current_measurements(&mut state, &data);
-            assert_eq!(state["measurements"], json!({"accurate":valid}));
-            assert_eq!(state["active"]["id"], "qwen06_hy7q4");
-            assert_eq!(state["previous"]["id"], "balanced");
-        }
-    }
-
-    #[test]
     fn a_removed_pair_loses_its_success_badge_but_keeps_evidence_of_risk() {
         let good = json!({"slow":false,"asr_ratio":0.3,"first_ms":1000,"final_ms":450});
         assert_eq!(applicable_sample(&good, true), &good);
         assert!(applicable_sample(&good, false).is_null());
         for sample in [
             json!({"failed":true}),
+            json!({"content_warning":true}),
             json!({"slow":true}),
             json!({"slow":false, "asr_ratio":0.81}),
         ] {
             assert_eq!(applicable_sample(&sample, false), &sample);
         }
-    }
-
-    #[test]
-    fn failed_sample_replaces_cached_success_and_retest_recovers_without_switching() {
-        let root = std::env::temp_dir().join(format!("ct-failed-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        let mut state = json!({"active":{"id":"balanced"}, "measurements":{}});
-        let sample = json!({"slow":false,"asr_ratio":0.4,"first_ms":1100,"final_ms":550});
-        for cached in [false, true] {
-            if cached {
-                let prior =
-                    checked_sample(&root, &mut state, "advanced", Ok(sample.clone()), false)
-                        .unwrap();
-                state["measurements"]["advanced"] = prior;
-            }
-            let before = state.clone();
-            assert!(
-                checked_sample(&root, &mut state, "advanced", Err("cancel".into()), true).is_err()
-            );
-            assert_eq!(state, before);
-            assert!(
-                checked_sample(&root, &mut state, "advanced", Err("runtime".into()), false)
-                    .is_err()
-            );
-            state = setup_selection(&root).unwrap();
-            retain_current_measurements(&mut state, catalog().unwrap());
-            let failed = &state["measurements"]["advanced"];
-            assert_eq!(failed["failed"], true);
-            assert!(failed["final_ms"].is_null());
-            assert_eq!(state["active"]["id"], "balanced");
-        }
-        let mut marginal = sample.clone();
-        marginal["asr_ratio"] = json!(0.8);
-        assert_eq!(
-            checked_sample(&root, &mut state, "advanced", Ok(marginal), false).unwrap()["limited"],
-            true
-        );
-        let recovered = checked_sample(&root, &mut state, "advanced", Ok(sample), false).unwrap();
-        assert_eq!(recovered["limited"], false);
-        assert!(recovered["failed"].is_null());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -885,6 +824,7 @@ mod tests {
         fs::write(&pending, br#"{"id":"speaker","action":"download"}"#).unwrap();
         let (tx, _) = mpsc::channel();
         let task = Task {
+            context: Context::default(),
             events: &tx,
             id: "speaker",
             removal_token: None,
@@ -909,33 +849,8 @@ mod tests {
     }
 
     #[test]
-    fn transferring_installations_requires_new_timings_but_keeps_both_selections() {
-        let mut state = json!({
-            "active":{"id":"accurate"}, "previous":{"id":"balanced"},
-            "measurements":{"accurate":{"final_ms":800,"slow":false}}
-        });
-        let mut machine: Device = serde_json::from_value(json!({
-            "cpu":"machine A", "cores":14, "total":25769803776u64, "gpu":"gpu"
-        }))
-        .unwrap();
-        bind_measurements(&mut state, &machine);
-        assert_eq!(state["measurements"], json!({}));
-        state["measurements"]["accurate"] = json!({"final_ms":800,"slow":false});
-        bind_measurements(&mut state, &machine);
-        assert_eq!(state["measurements"]["accurate"]["final_ms"], 800);
-        machine = serde_json::from_value(json!({
-            "cpu":"machine B", "cores":14, "total":25769803776u64, "gpu":"gpu"
-        }))
-        .unwrap();
-        bind_measurements(&mut state, &machine);
-        assert_eq!(state["measurements"], json!({}));
-        assert_eq!(state["active"]["id"], "accurate");
-        assert_eq!(state["previous"]["id"], "balanced");
-    }
-
-    #[test]
     fn bundled_sample_has_voice_and_fits_stream() {
-        let data = samples();
+        let data = benchmark::pcm(SAMPLE);
         assert_eq!(data.len(), 108800);
         assert!(data.iter().any(|s| s.unsigned_abs() > 1000));
     }
@@ -950,6 +865,7 @@ mod tests {
         fs::write(&pending, br#"{"id":"light","action":"download"}"#).unwrap();
         let (tx, _) = mpsc::channel();
         let task = Task {
+            context: Context::default(),
             events: &tx,
             id: "balanced",
             removal_token: None,
@@ -984,6 +900,7 @@ mod tests {
         fs::create_dir(root.join(".models.lock")).unwrap();
         let (tx, _) = mpsc::channel();
         let mut task = Task {
+            context: Context::default(),
             events: &tx,
             id: "speaker",
             removal_token: None,
@@ -1028,6 +945,7 @@ mod tests {
         }
         let (events, _) = mpsc::channel();
         let task = Task {
+            context: Context::default(),
             events: &events,
             id,
             removal_token: None,
@@ -1046,15 +964,18 @@ mod tests {
             assert_eq!(result["active"], "");
             let state = read_json(&root.join("selection.json"));
             assert!(state["active"]["id"].is_null() && state["previous"]["id"].is_null());
-            assert!(complete_sample(&state["measurements"][id]));
+            assert!(!root.join("selection.json").exists());
+            let history = History::load(root, Device::measure().hardware_key(), task.context);
+            assert!(complete_sample(&history.sample(id)));
             assert!(!root.join("pending.json").exists());
         }
     }
 
     #[test]
-    fn trial_records_fast_slow_and_failed_samples_without_selecting() {
+    fn checks_never_rewrite_selection() {
         let (tx, _) = mpsc::channel();
         let task = Task {
+            context: Context::default(),
             events: &tx,
             id: "light",
             removal_token: None,
@@ -1067,31 +988,177 @@ mod tests {
         ] {
             let folder = tempfile::tempdir().unwrap();
             let root = folder.path();
+            let selection = root.join("selection.json");
+            let original = initial.to_string();
+            fs::write(&selection, &original).unwrap();
             let mut state = initial.clone();
             let before = initial["active"]["id"].as_str().unwrap_or_default();
-            for slow in [false, true] {
-                let sample = json!({"slow":slow,"asr_ratio":0.4,"final_ms":550,"first_ms":800});
-                let stats = checked_sample(root, &mut state, task.id, Ok(sample), false).unwrap();
+            for action in ["trial", "benchmark"] {
                 assert!(
                     !task
-                        .save_sample(root, "trial", &mut state, &stats, before, false)
+                        .select_checked(root, action, &mut state, before, &Value::Null, false)
                         .unwrap()
                 );
-                let saved = setup_selection(root).unwrap();
-                assert_eq!(saved["measurements"]["light"]["slow"], slow);
-                for key in ["active", "previous"] {
-                    assert_eq!(saved.get(key), initial.get(key));
-                }
-            }
-            assert!(
-                checked_sample(root, &mut state, task.id, Err("runtime".into()), false).is_err()
-            );
-            let saved = setup_selection(root).unwrap();
-            assert_eq!(saved["measurements"]["light"]["failed"], true);
-            for key in ["active", "previous"] {
-                assert_eq!(saved.get(key), initial.get(key));
+                assert_eq!(fs::read_to_string(&selection).unwrap(), original);
             }
         }
+    }
+
+    #[test]
+    fn new_sample_warnings_require_a_separate_explicit_activation() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (events, _) = mpsc::channel();
+        let task = Task {
+            context: Context::default(),
+            events: &events,
+            id: "balanced",
+            removal_token: None,
+            signal: Arc::default(),
+        };
+        for warning in [
+            json!({"content_warning":true}),
+            json!({"first_ms":3600}),
+            json!({"final_ms":1600}),
+            json!({"asr_ratio":0.8}),
+            json!({"slow":true}),
+        ] {
+            let mut sample = json!({"first_ms":1100,"final_ms":350,"slow":false,"asr_ratio":0.4,
+            "needs_review":false,"content_warning":false});
+            sample
+                .as_object_mut()
+                .unwrap()
+                .extend(warning.as_object().unwrap().clone());
+            let mut state = json!({"active":{"id":"light"},"previous":{"id":"accurate"}});
+            let initial = state.clone();
+            fs::write(root.join("selection.json"), initial.to_string()).unwrap();
+            for action in ["install", "activate", "trial", "benchmark"] {
+                assert!(
+                    !task
+                        .select_checked(root, action, &mut state, "light", &sample, false)
+                        .unwrap()
+                );
+                assert_eq!(state, initial);
+                assert_eq!(setup_selection(root).unwrap(), initial);
+            }
+            assert!(!reusable_sample("install", &sample));
+            let cached = reusable_sample("activate", &sample);
+            assert!(cached);
+            assert!(
+                task.select_checked(root, "activate", &mut state, "light", &sample, cached)
+                    .unwrap()
+            );
+            assert_eq!(
+                setup_selection(root).unwrap(),
+                json!({"active":{"id":"balanced"},"previous":{"id":"light"}})
+            );
+        }
+    }
+
+    #[test]
+    fn an_unverified_or_cancelled_activation_cannot_change_the_default() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (events, _) = mpsc::channel();
+        let task = Task {
+            context: Context::default(),
+            events: &events,
+            id: "balanced",
+            removal_token: None,
+            signal: Arc::default(),
+        };
+        let mut state = json!({"active":{"id":"light"},"previous":{"id":"accurate"}});
+        let initial = state.clone();
+        let mut sample = json!({"first_ms":1100,"final_ms":350,"slow":false,"asr_ratio":0.4,"needs_review":true});
+        for action in ["activate", "install"] {
+            assert!(
+                !task
+                    .select_checked(root, action, &mut state, "light", &sample, false)
+                    .unwrap()
+            );
+            assert!(
+                !task
+                    .select_checked(root, action, &mut state, "light", &Value::Null, false)
+                    .unwrap()
+            );
+        }
+        sample["needs_review"] = false.into();
+        task.signal.store(CANCEL, Ordering::Release);
+        assert!(
+            task.select_checked(root, "activate", &mut state, "light", &sample, false)
+                .is_err()
+        );
+        assert_eq!(state, initial);
+        assert!(!root.join("selection.json").exists());
+        task.signal.store(0, Ordering::Release);
+        assert!(
+            task.select_checked(root, "activate", &mut state, "light", &sample, false)
+                .unwrap()
+        );
+        assert_eq!(
+            setup_selection(root).unwrap(),
+            json!({"active":{"id":"balanced"},"previous":{"id":"light"}})
+        );
+    }
+
+    #[test]
+    fn clearing_performance_preserves_other_state_and_interrupted_downloads() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let (events, _) = mpsc::channel();
+        let task = Task {
+            context: Context::default(),
+            events: &events,
+            id: "",
+            removal_token: None,
+            signal: Arc::default(),
+        };
+        let expected = json!({"active":{"id":"light"},"previous":{"id":"accurate"},"other":1});
+        let pending = json!({"id":"efficient","action":"trial"});
+        let mut legacy = expected.clone();
+        legacy["hardware"] = "old".into();
+        legacy["measurements"] = json!({"light":{"slow":false}});
+        fs::write(root.join("selection.json"), legacy.to_string()).unwrap();
+        fs::write(root.join("pending.json"), pending.to_string()).unwrap();
+        fs::write(root.join("performance.json"), "corrupted").unwrap();
+        let bad = Task {
+            id: "light",
+            ..task
+        };
+        assert!(bad.run(root, "clear_performance", None).is_err());
+        assert!(root.join("performance.json").exists());
+        let task = Task { id: "", ..bad };
+        for _ in 0..2 {
+            let scan = task.run(root, "clear_performance", None).unwrap();
+            assert_eq!(scan["usage_history"], false);
+            assert_eq!(scan["job"]["stage"], "paused");
+            assert_eq!(scan["job"]["action"], "trial");
+            assert_eq!(setup_selection(root).unwrap(), expected);
+            assert_eq!(read_json(&root.join("pending.json")), pending);
+            assert!(!root.join("performance.json").exists());
+        }
+    }
+
+    #[test]
+    fn report_and_benchmark_share_unambiguous_route_options() {
+        use crate::recognition::{Language, RecognitionMode};
+        let options = |target: &str, mode: &str| {
+            command_context(vec![
+                "--target".into(),
+                target.into(),
+                "--recognition".into(),
+                mode.into(),
+            ])
+        };
+        assert_eq!(options("en", "auto").unwrap().target, Language::En);
+        assert_eq!(
+            options("ko", "en").unwrap().recognition,
+            RecognitionMode::En
+        );
+        for (target, mode) in [("ko", "ko"), ("en", "en"), ("de", "en"), ("ko", "xx")] {
+            assert!(options(target, mode).is_err());
+        }
+        assert!(command_context(vec!["--ignored".into()]).is_err());
     }
 
     #[test]
@@ -1103,6 +1170,7 @@ mod tests {
         let root = folder.path();
         let (tx, _) = mpsc::channel();
         let task = Task {
+            context: Context::default(),
             events: &tx,
             id: "light",
             removal_token: None,
@@ -1151,6 +1219,7 @@ mod tests {
             ("speaker", "trial"),
         ] {
             let task = Task {
+                context: Context::default(),
                 events: &tx,
                 id,
                 removal_token: None,
@@ -1178,6 +1247,7 @@ mod tests {
             .unwrap();
         let (tx, _) = mpsc::channel();
         let mut task = Task {
+            context: Context::default(),
             events: &tx,
             id: "speaker",
             removal_token: None,
@@ -1199,6 +1269,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ct-inventory-{}", std::process::id()));
         let (tx, _) = mpsc::channel();
         let task = Task {
+            context: Context::default(),
             events: &tx,
             id: "light",
             removal_token: None,
@@ -1213,7 +1284,7 @@ mod tests {
             .join(catalog["profiles"][0]["qwen"].as_str().unwrap());
         fs::create_dir_all(&partial).unwrap();
         models::atomic_write(&root.join("pending.json"), br#"{"id":"light"}"#).unwrap();
-        let (_, job) = task.execute(&root, "scan", &mut Value::Null).unwrap();
+        let job = &task.run(&root, "scan", None).unwrap()["job"];
         assert_eq!(job["stage"], "paused");
         assert_eq!(job["action"], "install");
         models::atomic_write(
@@ -1221,7 +1292,7 @@ mod tests {
             br#"{"id":"light","action":"download"}"#,
         )
         .unwrap();
-        let (_, job) = task.execute(&root, "scan", &mut Value::Null).unwrap();
+        let job = &task.run(&root, "scan", None).unwrap()["job"];
         assert_eq!(job["stage"], "paused");
         assert_eq!(job["action"], "download");
         task.script(&root, "cancel").unwrap();

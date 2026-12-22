@@ -1,0 +1,26 @@
+.empty-copy { width: min(78vw, 552px); max-width: 100%; word-break: keep-all; text-wrap: balance; }
+
+.empty-state h1 {
+  font-size: var(--text-display);
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -.03em;
+}
+
+.empty-state p {
+  max-width: 368px;
+  margin-inline: auto;
+  margin-top: var(--space-2);
+  color: var(--text-secondary);
+  font-size: 15px;
+  line-height: 1.6;
+  letter-spacing: -0.1px;
+}
+
+.welcome-wave {
+  display: block;
+  width: 100%;
+  margin: 0 auto var(--space-2);
+  background: radial-gradient(ellipse 48% 41% at 50% 56%, color-mix(in srgb, var(--wave-violet) 15%, transparent), transparent);
+}
+.wave-glow { opacity: var(--wave-glow); filter: blur(2.4px); }

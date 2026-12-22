@@ -9,8 +9,8 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    BAD_SELECTION, Legacy, PRE_RECEIPT, Profile, RESERVE, Result, Store, catalog, files,
-    tokens::token,
+    BAD_SELECTION, Legacy, PRE_RECEIPT, Profile, RESERVE, Result, STAGE_RESERVE, Store, catalog,
+    files, tokens::token,
 };
 
 #[derive(PartialEq, Eq)]
@@ -105,20 +105,6 @@ impl Store<'_> {
         Ok(None)
     }
 
-    pub(super) fn partial_bytes(&self, key: &str) -> Result<u64> {
-        let folder = self.partial(key);
-        let mut bytes = 0;
-        if files::directory(&folder)? {
-            for entry in &self.catalog.parts[key].files {
-                let size = files::size(&folder.join(&entry.path))?;
-                if size <= entry.size {
-                    bytes += size;
-                }
-            }
-        }
-        Ok(bytes)
-    }
-
     pub(super) fn removal_issue(&self, key: &str) -> Result<&'static str> {
         Ok(if files::present(&self.backup(key))? {
             "모델 복구를 마친 뒤 다시 시도하세요."
@@ -200,7 +186,6 @@ impl Store<'_> {
 
 struct Component {
     location: Option<Location>,
-    partial: u64,
     issue: &'static str,
 }
 
@@ -213,6 +198,7 @@ pub(super) struct Selection {
 pub(super) struct View<'a> {
     store: &'a Store<'a>,
     components: BTreeMap<&'a str, Component>,
+    partials: super::partials::Partials,
     installed: Vec<&'a Profile>,
     pub owned: BTreeSet<&'a str>,
     pub selection: Option<Selection>,
@@ -223,7 +209,18 @@ pub(super) struct Sizes {
     pub installed: u64,
     pub download: u64,
     pub partial: u64,
-    pub required: u64,
+}
+
+impl Sizes {
+    pub fn required(&self, stage: bool) -> Result<u64> {
+        // A complete staged transfer only needs foreground verification.
+        if self.download == 0 {
+            return Ok(if self.partial == 0 { 0 } else { RESERVE });
+        }
+        self.download
+            .checked_add(if stage { STAGE_RESERVE } else { RESERVE })
+            .ok_or(super::INVALID.into())
+    }
 }
 
 #[derive(Default)]
@@ -249,24 +246,12 @@ impl<'a> View<'a> {
         let mut components = BTreeMap::new();
         for key in store.catalog.parts.keys() {
             let location = store.location(key)?;
-            let partial = if location.is_none() {
-                store.partial_bytes(key)?
-            } else {
-                0
-            };
             let issue = if location.as_ref().is_some_and(|l| !l.legacy) {
                 store.removal_issue(key)?
             } else {
                 ""
             };
-            components.insert(
-                key.as_str(),
-                Component {
-                    location,
-                    partial,
-                    issue,
-                },
-            );
+            components.insert(key.as_str(), Component { location, issue });
         }
         let installed: Vec<_> = store
             .catalog
@@ -284,6 +269,7 @@ impl<'a> View<'a> {
         let mut view = Self {
             store,
             components,
+            partials: store.partials()?,
             installed,
             owned,
             selection,
@@ -332,20 +318,15 @@ impl<'a> View<'a> {
             let component = &self.components[key.as_str()];
             installed += size;
             if component.location.is_none() {
-                partial += component.partial;
-                download += size - component.partial;
+                let done = self.partials.bytes(key);
+                partial += done;
+                download += size - done;
             }
         }
-        let required = if download + partial == 0 {
-            0
-        } else {
-            download + RESERVE
-        };
         Sizes {
             installed,
             download,
             partial,
-            required,
         }
     }
 
@@ -505,11 +486,13 @@ impl<'a> View<'a> {
         for p in &self.store.catalog.profiles {
             let sizes = self.sizes(p);
             let plan = self.removal(p, &[])?;
-            let installed = sizes.required == 0;
+            let required = sizes.required(false)?;
+            let installed = required == 0;
             let mut status = json!({
                 "installed":installed,"available":true,"reason":"",
                 "download_bytes":sizes.download,"installed_bytes":sizes.installed,
-                "partial_bytes":sizes.partial,"required_bytes":sizes.required,
+                "partial_bytes":sizes.partial,"required_bytes":required,
+                "stage_required_bytes":sizes.required(true)?,
                 "legacy":is_legacy(p, &self.components),
                 "removable":!plan.keys.is_empty(), "removal_token":plan.token,
                 "removal_parts":plan.keys, "removal_bytes":plan.bytes,
@@ -535,6 +518,7 @@ impl<'a> View<'a> {
         Ok(json!({
             "profiles":profiles, "speaker":speaker, "paths":paths,
             "free_bytes":(self.store.context.free)(self.store.root)?,
+            "partials":self.partials.preview()?,
             "clear_keys":clear.keys, "clear_bytes":clear.bytes,
             "clear_profiles":clear.affected, "clear_token":clear.token,
             "clear_reason":clear.reason

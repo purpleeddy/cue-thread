@@ -8,7 +8,9 @@ use std::{
 
 use ureq::{Agent, tls::TlsConfig};
 
-use super::{CHUNK, Error, Result, Store, catalog::Entry, check, files, inventory::Sizes};
+use super::{
+    CHUNK, Error, Result, STAGE_RESERVE, Store, catalog::Entry, check, files, inventory::Sizes,
+};
 
 const NETWORK: &str = "모델 서버에 연결할 수 없습니다. 인터넷 연결을 확인하고 다시 시도하세요.";
 const CERTIFICATE: &str =
@@ -187,7 +189,7 @@ impl Store<'_> {
                 )?;
                 if stage && count >= space_check {
                     check(
-                        (self.context.free)(self.root)? > 512 * CHUNK as u64,
+                        (self.context.free)(self.root)? > STAGE_RESERVE,
                         "저장 공간을 확보한 뒤 이어받으세요.",
                     )?;
                     space_check = count + 16 * CHUNK as u64;

@@ -1,0 +1,151 @@
+/* A time rail on the left and one text measure on the right. A speaker turn
+   starts with a 28px heading row; continued lines drop it. */
+.caption {
+  --caption-heading: 28px;
+  --caption-leading: var(--leading-read);
+  --first-line: calc(var(--text-translation) * var(--caption-leading));
+  display: grid;
+  position: relative;
+  grid-template-columns: var(--speaker-column) minmax(0, 1fr);
+  column-gap: var(--space-3);
+  padding-block: var(--caption-gap);
+}
+
+.caption:first-child { padding-top: 0; }
+.caption:last-child, .caption:has(+ .continued) { padding-bottom: 0; }
+.caption.continued { --caption-heading: 0px; padding-top: var(--space-3); }
+.caption.continued .caption-labels { display: none; }
+.caption[data-source-only="true"][data-reserve-translation="false"] { --first-line: 24px; }
+
+.caption + .caption:not(.continued)::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto calc(var(--speaker-column) + var(--space-3));
+  height: 1px;
+  background: color-mix(in srgb, var(--border-subtle) 80%, transparent);
+}
+
+.caption-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--caption-heading) var(--first-line);
+  align-items: center;
+  justify-items: start;
+  align-self: start;
+  color: var(--text-time);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.caption-meta > :is(.caption-time, .caption-seek) { grid-row: 2; }
+/* Keep the same text measure across the hour boundary. */
+.caption-time[data-long] { letter-spacing: -.2px; }
+
+.caption-bubble { min-width: 0; }
+.caption-labels {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--caption-heading);
+  font-size: var(--text-caption);
+  color: var(--text-tertiary);
+}
+.caption:is(.continued, [data-speaker-id=""]) .speaker-avatar { display: none; }
+.caption-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.caption-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.caption-source svg { width: 14px; height: 14px; }
+.speaker-name:not([hidden]) + .caption-source::before,
+.caption-state::before {
+  content: '';
+  width: 3px;
+  height: 3px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+.speaker-name:not([hidden]) + .caption-source::before { margin-right: 3px; }
+
+.tracking .caption:last-child { isolation: isolate; }
+.tracking .caption:last-child::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 10px -12px -12px;
+  pointer-events: none;
+  border-radius: var(--radius-card);
+  /* A reading-ruler wash under the newest caption, not a box around it. */
+  background: color-mix(in srgb, var(--surface-hover) 85%, transparent);
+}
+.tracking .caption:only-child::after { top: -12px; }
+.tracking .caption:last-child .caption-time { color: var(--text-secondary); }
+.tracking .caption:last-child .caption-text:not(.pending) { font-weight: var(--weight-medium); }
+
+.caption-text {
+  color: var(--text-primary);
+  font-size: var(--text-translation);
+  font-weight: var(--weight-normal);
+  line-height: var(--caption-leading);
+  letter-spacing: -.02em;
+  white-space: pre-wrap;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.original-text {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: var(--text-body);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* English source is a second voice in the system serif. A Korean source line
+   keeps the interface face, where a serif fallback would not match. */
+.original-text:lang(en) {
+  font-family: var(--font-source);
+  font-size: 15px;
+  line-height: var(--leading-source);
+  letter-spacing: .005em;
+  word-break: normal;
+}
+
+.speaker-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--voice);
+  font-weight: var(--weight-semibold);
+  font-size: var(--text-small);
+}
+.speaker-avatar {
+  grid-row: 1;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-button);
+  overflow: hidden;
+}
+
+/* A revised word is marked twice, by color and by a dotted underline. */
+.caption-piece {
+  text-decoration: underline dotted 1px transparent;
+  text-underline-offset: 5px;
+  transition: color 180ms ease-out, text-decoration-color 180ms ease-out;
+}
+
+.caption-change {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}

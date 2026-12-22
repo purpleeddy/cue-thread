@@ -118,9 +118,25 @@ const englishUI = {
   "모델 설치 및 관리": "Manage models",
   "모델 창 닫기": "Close models",
   "음성 인식과 번역, 화자 구분": "Recognition, translation and speaker separation",
-  "기기 다시 분석": "Check device again",
+  "다시 분석": "Check again",
+  "모델 이름 검색": "Search by model name",
+  "설치된 구성만": "Installed only",
+  "일치하는 구성이 없습니다. 검색어나 설치 필터를 변경하세요.": "No matches. Try a different search or filter.",
+  "다른 구성 비교": "Compare other setups",
+  "성능 기록 지우기": "Clear performance history",
+  "성능 기록을 지우지 못했습니다.": "Couldn’t clear performance history.",
+  "성능 기록을 저장하지 못했습니다.": "Couldn’t save performance history.",
+  "이번 검사에서는 번역이 늦게 표시됐어요. 더 가벼운 구성을 비교해 보세요.": "Translations were delayed in this test. Compare lighter setups.",
+  "최근 번역에서 지연이 반복되지 않았어요.": "Translations kept up in recent sessions.",
+  "성능 통계만 지웁니다. 설치한 모델과 현재 선택은 유지됩니다.": "Only performance statistics are cleared. Installed models and your selection stay the same.",
+  "사양 기반": "Estimated",
+  "샘플 검사": "Sample test",
+  "한국어와 영어": "Korean and English",
+  "실제 사용": "Recent use",
+  "최근 사용 시 음성 인식이 늦었습니다.": "Speech recognition was slow in recent sessions.",
+  "최근 사용 시 번역이 늦었습니다.": "Translation was slow in recent sessions.",
   "모델 선택 및 관리": "Model selection and management",
-  "추천 구성": "Presets",
+  "추천 구성": "Suggested",
   "직접 선택": "Custom",
   "설치 관리": "Installed",
   "모델 폴더 보기 ↗": "Show models folder ↗",
@@ -131,7 +147,7 @@ const englishUI = {
   "추가 설치": "Install",
   "인식 속도": "Speed",
   "번역 지연": "Translation delay",
-  "샘플 음성이 끝난 뒤 최종 번역이 나올 때까지 걸린 시간입니다. 짧을수록 좋습니다.": "Time from the end of the audio sample to the final translation. Shorter is better.",
+  "샘플 음성이 끝난 뒤 번역이 표시되기까지 걸린 시간입니다. 화자 구분 없이 입력 하나로 두 문장을 검사해 더 긴 지연을 표시합니다.": "The longer of two delays from the end of a sentence to its translation. Tested with one audio input and speaker labels off.",
   "음성 대기 중": "Waiting for speech",
   "영어 음성 대기 중": "Waiting for English speech",
   "자막 구성별 성능 및 관리": "Caption performance and controls",
@@ -169,9 +185,6 @@ const englishUI = {
   "모델을 삭제할까요?": "Remove models?",
   "번역 기록과 녹음은 유지됩니다.": "Saved sessions and recordings will be kept.",
   "모델 삭제": "Remove models",
-  "모델 선택, 좌우 방향키로 변경": "Choose a model with the left and right arrow keys",
-  "이전 단계": "Previous",
-  "다음 단계": "Next",
   "구성별 실행 상태": "Preset status",
   "이 구성에 포함된 모델": "Models in this preset",
   "다운로드 진행률": "Download progress",
@@ -250,7 +263,8 @@ const englishUI = {
   "설치됨": "Installed",
   "남은 다운로드": "Remaining",
   "다운로드": "Download",
-  "필요한 여유 공간": "Free space needed",
+  "추가 다운로드": "To download",
+  "설치에 필요한 여유 공간": "Free space needed",
   "공간 부족": "Low disk space",
   "샘플 속도 검사 통과": "Speed test passed",
   "실행 확인": "Tested",
@@ -268,7 +282,6 @@ const englishUI = {
   "다시 측정": "Retest",
   "진행 중인 작업을 먼저 완료하거나 취소하세요.": "Finish or cancel the current task first.",
   "이전 모델 선택을 확인한 뒤 다시 시도하세요.": "Check your previous model selection and try again.",
-  "위에서 구성을 직접 선택하세요.": "Select a setup above to continue.",
   "검사 후보": "Test candidate",
   "다운로드 후 검사": "Download and test",
   "메모리를 적게 쓰는 구성으로 속도를 확인합니다.": "Test speed with a setup that uses less memory.",
@@ -276,9 +289,10 @@ const englishUI = {
   "번역 지연이 줄어드는지 확인합니다.": "Check whether translation is faster.",
   "더 큰 모델도 빠르게 실행되는지 확인합니다.": "Check whether a larger model runs smoothly.",
   "내장 음성으로 속도를 확인합니다.": "Test speed with sample audio.",
-  "영어 샘플로 속도를 검사합니다. 기본 구성은 바뀌지 않습니다.": "Tests speed with an English sample. Your default stays the same.",
-  "추천 구성 설치": "Install recommended",
-  "이 구성 설치": "Install preset",
+  "설치 후 속도 확인": "Install and test speed",
+  "지금은 추천을 보류합니다": "No recommendation yet",
+  "다시 분석하거나 직접 선택에서 모델을 찾아보세요.": "Check again or browse models under Custom.",
+  "디스크 공간이 부족합니다. 공간을 확보한 뒤 다시 분석하세요.": "Low disk space. Free up space, then check again.",
   "다운로드 다시 시도": "Retry download",
   "설치 취소 다시 시도": "Retry cancellation",
   "전환 다시 시도": "Retry switch",
@@ -300,7 +314,6 @@ const englishUI = {
   "유지": "Keep",
   "기본 구성": "Default",
   "실행 확인 필요": "Test required",
-  "측정 결과 추천": "Based on tests",
   "예상 추천": "Suggested",
   "이전 구성": "Previous preset",
   "추천": "Recommended",
@@ -333,7 +346,7 @@ const englishUI = {
   "설치한 모델 선택": "Select installed model",
   "모델 설치": "Install models",
   "번역 모델 설치 필요": "Translation model required",
-  "자막 구성 선택": "Choose preset",
+  "번역 모델 선택": "Choose translation models",
   "기본 위치": "Default location",
   "새 폴더에 모델을 복사하고 원본은 유지합니다.": "Models are copied to the new folder. The originals stay in place.",
   "번역을 중지한 뒤 변경하세요.": "Stop translation to change this.",
@@ -478,6 +491,9 @@ const englishUI = {
   "외": "and",
   "다시 설치해야 하는 구성 ·": "Reinstall required ·",
   "구성": "Preset",
+  "미완료 다운로드 삭제": "Delete unfinished downloads",
+  "미완료 다운로드를 삭제할까요?": "Delete unfinished downloads?",
+  "설치한 모델은 유지됩니다. 삭제한 파일은 다음에 처음부터 다시 받아야 합니다.": "Installed models will stay on your computer. You’ll need to restart these downloads from the beginning.",
   "음성 인식·번역 모델을 삭제할까요?": "Remove speech and translation models?",
   "일괄 삭제": "Remove all",
   "사용 중인 번역 모델을 유지합니다.": "Keeping the current translation model.",
@@ -622,6 +638,7 @@ Object.assign(englishUI, {
   '번역 모델이 영어 문장을 반환하지 않았습니다.': 'The model did not return English text.',
   '번역 모델이 한국어 문장을 반환하지 않았습니다.': 'The model did not return Korean text.',
   '원문과 번역의 숫자 또는 부호가 다릅니다.': 'A number or sign differs from the original.',
+  '숫자의 값과 부호, 순서를 원문과 비교해 주세요.': 'Check the numbers, their signs, and their order against the original.',
   '번역에서 숫자에 해당하는 단위를 확인해 주세요.': 'Check the unit used for this number.',
   '번역에서 원문의 단위가 확인되지 않습니다.': 'A unit from the original may be missing.',
   '금지나 부정을 나타내는 표현을 다시 확인하세요.': 'Check whether the translation preserves the negative meaning.',
@@ -721,28 +738,6 @@ function registerCopy(root) {
 }
 
 let renderedTarget;
-// Match only the generated vocabulary for this avatar (src/speakers.rs).
-// Keep these words out of englishUI so unrelated text is never translated.
-const speakerAdjectives = new Map([
-  ['맑은', 'Clear'], ['시원한', 'Cool'], ['화창한', 'Sunny'], ['고요한', 'Quiet'],
-  ['청명한', 'Bright'], ['잔잔한', 'Calm'], ['선선한', 'Breezy'], ['포근한', 'Soft'],
-  ['은은한', 'Mellow'], ['산뜻한', 'Fresh'], ['평화로운', 'Peaceful'], ['싱그러운', 'Dewy'],
-  ['따스한', 'Warm'], ['살랑이는', 'Gentle'], ['아늑한', 'Cozy'], ['상쾌한', 'Crisp']
-]);
-const speakerSubjects = [
-  ['잎새', 'Leaf'], ['블루베리', 'Blueberry'], ['자수정', 'Amethyst'], ['푸딩', 'Pudding'],
-  ['솜사탕', 'Cotton Candy'], ['눈사람', 'Snowman'], ['산토끼', 'Hare'], ['선인장', 'Cactus'],
-  ['한라봉', 'Tangerine'], ['인절미', 'Rice Cake'], ['완두콩', 'Pea'], ['물방울', 'Droplet']
-];
-function speakerDisplayName({ name, avatar }) {
-  if (document.documentElement.lang !== 'en') return name;
-  const subject = speakerSubjects[avatar];
-  const space = name.indexOf(' ');
-  if (!subject || space < 1 || name.slice(space + 1) !== subject[0]) return name;
-  const adjective = speakerAdjectives.get(name.slice(0, space));
-  return adjective ? adjective + ' ' + subject[1] : name;
-}
-
 function setUILocale(locale) {
   const lang = locale === 'system' ? (/^ko\b/i.test(navigator.language) ? 'ko' : 'en')
     : locale === 'en' ? 'en' : 'ko';
@@ -756,17 +751,19 @@ function setUILocale(locale) {
 
 Object.assign(englishUI, {
   "내장 음성 검사에서 음성 인식이 느려 이 구성도 자막이 밀릴 수 있어요.": "Speech recognition was slow in the sample test. Captions may lag with this preset.",
+  "비슷한 구성에서 음성 인식이 자주 늦었어요.": "Speech recognition often lagged with a similar setup.",
   "더 가벼운 구성에서도 처리 속도가 부족하거나 실행 검사가 실패했어요.": "Even a lighter preset ran too slowly or failed the test.",
   "최근 실행 검사 결과를 반영해 더 가벼운 구성을 권합니다.": "The last test suggests using a lighter preset.",
   "실행 가능한 구성을 설치할 디스크 여유 공간이 부족합니다.": "Not enough disk space to install a compatible preset.",
   "다른 앱을 닫은 뒤 성능을 다시 측정하세요.": "Close other apps and run the test again.",
-  "CPU 여유가 부족합니다. 다른 앱을 닫고 기기를 다시 분석하세요.": "High CPU usage. Close other apps and check the device again.",
+  "사용 가능한 CPU 코어가 4개 미만이라 자동 추천을 보류합니다.": "Fewer than four CPU cores are available, so CueThread can’t recommend a preset.",
+  "기본 구성에 필요한 메모리가 부족합니다. 다른 앱을 닫고 다시 분석하세요.": "There isn’t enough memory for the standard presets. Close other apps and check again.",
   "사용 가능한 메모리가 부족합니다. 다른 앱을 닫고 기기를 다시 분석하세요.": "Low memory. Close other apps and check the device again.",
   "기기 성능과 메모리 여유를 확인한 뒤 다시 분석하세요.": "Check device performance and available memory, then try again.",
   "CPU 추론": "CPU inference",
   "기기 정보 확인 필요": "Check device details",
   "기기 성능 정보를 확인할 수 없습니다.": "Device performance data unavailable.",
-  "기기 정보를 확인할 수 없습니다. ‘기기 다시 분석’을 누르세요.": "Device details unavailable. Choose “Check device again”.",
+  "기기 정보를 확인할 수 없습니다. ‘기기 다시 분석’을 누르세요.": "Device details unavailable. Choose “Check again”.",
   "기존 모델 선택 정보를 읽을 수 없습니다. 모델 폴더를 확인하세요.": "Couldn’t read your model selection. Check the models folder.",
   "기존 버전에서 설치한 모델은 삭제할 수 없습니다.": "Models installed by an earlier version can’t be removed here.",
   "기존 설치 또는 사용 중인 공유 모델은 삭제할 수 없습니다.": "Older installations and shared models in use can’t be removed.",
@@ -887,9 +884,9 @@ Object.assign(englishUI, {
   "모델 구성을 확인할 수 없습니다.": "Couldn’t verify the model preset.",
   "저장 위치를 확인했습니다. 기존 파일은 유지됩니다.": "Location verified. Existing files were kept.",
   "다운로드 상태를 확인하세요.": "Check the download status.",
-  "음성 인식 엔진을 확인하지 못했습니다. ‘기기 다시 분석’을 누르세요.": "Couldn’t verify the speech recognition engine. Choose “Check device again”.",
-  "로컬 번역 엔진을 확인하지 못했습니다. ‘기기 다시 분석’을 누르세요.": "Couldn’t verify the on-device translation engine. Choose “Check device again”.",
-  "모델 실행 환경을 확인하지 못했습니다. ‘기기 다시 분석’을 누르세요.": "Couldn’t verify the model runtime. Choose “Check device again”.",
+  "음성 인식 엔진을 확인하지 못했습니다. ‘기기 다시 분석’을 누르세요.": "Couldn’t verify the speech recognition engine. Choose “Check again”.",
+  "로컬 번역 엔진을 확인하지 못했습니다. ‘기기 다시 분석’을 누르세요.": "Couldn’t verify the on-device translation engine. Choose “Check again”.",
+  "모델 실행 환경을 확인하지 못했습니다. ‘기기 다시 분석’을 누르세요.": "Couldn’t verify the model runtime. Choose “Check again”.",
   "파일 검증이 완료되었습니다.": "Files verified.",
   "모델 다운로드와 파일 확인을 마쳤습니다.": "Models downloaded and verified.",
   "중단된 설치를 이어받을 수 있습니다.": "You can resume the interrupted installation.",
@@ -897,6 +894,13 @@ Object.assign(englishUI, {
   "화자 구분 준비를 마쳤습니다.": "Speaker labels are ready.",
   "자막이 밀릴 수 있어 기존 구성을 유지했습니다.": "Kept the current preset to avoid delayed captions.",
   "자막이 밀릴 수 있습니다. 다른 앱을 닫거나 가벼운 구성을 비교하세요.": "Captions may lag. Close other apps or try a lighter preset.",
+  "샘플에서 확인하지 못한 표현이 있습니다. 이 구성을 사용할까요?": "Some details in the sample couldn't be verified. Use this setup anyway?",
+  "샘플 내용 확인 필요": "Check sample accuracy",
+  "현재 구성을 다시 검사하거나 다른 구성을 선택하세요.": "Retest the current setup or choose a different one.",
+  "내용 확인": "Check accuracy",
+  "샘플의 숫자나 핵심 표현을 확인하지 못했습니다. 다른 구성과 비교해 보세요.": "We couldn't verify a number or key phrase in the sample. Try comparing another setup.",
+  "샘플 번역 확인 필요": "Check the sample translation",
+  "샘플 번역을 확인하지 못했습니다. 다시 검사해 주세요.": "We couldn’t verify the sample translation. Run the test again.",
   "샘플 번역을 마쳤습니다.": "Sample translation complete.",
   "등록되지 않은 모델입니다.": "Unknown model.",
   "이어받을 모델을 다시 확인하세요.": "Check which model to resume downloading.",

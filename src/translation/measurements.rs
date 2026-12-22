@@ -104,7 +104,7 @@ pub(super) fn spoken_price_in_term(source: &str, terms: &[(String, String)]) -> 
     if terms.is_empty() {
         return false;
     }
-    let Some(price) = super::amount::compound_price(source).or_else(|| spoken_dollars(source))
+    let Some(price) = super::amount::compound_price(source).or_else(|| normalized_price(source))
     else {
         return false;
     };
@@ -114,12 +114,39 @@ pub(super) fn spoken_price_in_term(source: &str, terms: &[(String, String)]) -> 
         .any(|(term, _)| !normalized.contains(&term.to_ascii_lowercase()))
 }
 
+// Use the ISO code only on the model input. Review and glossary matching
+// still need the original currency name.
+pub(super) fn prompt_price(source: &str) -> Option<String> {
+    use std::sync::LazyLock;
+    static RAND: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)(?:^|\s)[0-9]{1,3}(?:(?:,[0-9]{3}){1,4}|",
+            r"(?:\.[0-9]{1,3})? (?:thousand|million|billion)) (rand)(?:$|[\s.,!?;:])"
+        ))
+        .unwrap()
+    });
+    let price = normalized_price(source);
+    let text = price.as_deref().unwrap_or(source);
+    if let Some(currency) = RAND.captures(text).and_then(|c| c.get(1))
+        && !crate::models::quoted(text)
+    {
+        let range = currency.range();
+        let mut prompt = price.unwrap_or_else(|| source.to_owned());
+        prompt.replace_range(range, "ZAR");
+        return Some(prompt);
+    }
+    price
+}
+
 // Normalize only one unambiguous amount. Preserve the original caption.
 pub(super) fn normalized_price(source: &str) -> Option<String> {
     if !source.bytes().any(|b| b.is_ascii_digit()) {
-        return spoken_dollars(source);
+        let price = spoken_dollars(source);
+        if price.is_some() || !source.contains('-') {
+            return price;
+        }
     }
-    if source.contains(['"', '“', '”', '`', '/', '–', '—', '$', '£', '€']) {
+    if source.contains(['/', '–', '—', '$', '£', '€']) || crate::models::quoted(source) {
         return None;
     }
     let lower = source.to_ascii_lowercase();
@@ -130,19 +157,35 @@ pub(super) fn normalized_price(source: &str) -> Option<String> {
 fn fractional_price(source: &str, lower: &str) -> Option<String> {
     let (left, tail) = lower.split_once(" and ")?;
     let whole = left.split_whitespace().next_back()?;
-    if whole.len() > 3
-        || whole.starts_with('0')
-        || !whole.bytes().all(|b| b.is_ascii_digit())
-        || lower.bytes().filter(u8::is_ascii_digit).count() != whole.len()
-        || left.split_whitespace().any(|word| {
+    let prefix = left.strip_suffix(whole)?;
+    if prefix
+        .split_whitespace()
+        .next_back()
+        .is_some_and(|word| !price_neighbor(word))
+    {
+        return None;
+    }
+    let digits = lower.bytes().filter(u8::is_ascii_digit).count();
+    let value = if let Some((tens, digit)) = whole.split_once('-') {
+        if digits != 0 || !prefix.split_whitespace().all(price_neighbor) {
+            return None;
+        }
+        tens_and_ones(tens, digit)?
+    } else if digits == whole.len()
+        && digits <= 3
+        && !whole.starts_with('0')
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && !prefix.split_whitespace().any(|word| {
             matches!(
                 word,
                 "between" | "from" | "point" | "minus" | "negative" | "or" | "to"
             )
         })
     {
+        whole.parse().ok()?
+    } else {
         return None;
-    }
+    };
     let (fraction, decimal) = [
         ("a quarter ", ".25"),
         ("a half ", ".5"),
@@ -152,11 +195,9 @@ fn fractional_price(source: &str, lower: &str) -> Option<String> {
     .find(|(form, _)| tail.starts_with(form))?;
     let scale = &tail[fraction.len()..];
     price_scale(scale)?;
+    let start = source.len() - scale.len();
     let mut result = source.to_owned();
-    result.replace_range(
-        left.len()..source.len() - scale.len(),
-        &format!("{decimal} "),
-    );
+    result.replace_range(prefix.len()..start, &format!("{value}{decimal} "));
     Some(result)
 }
 
@@ -177,6 +218,8 @@ fn price_scale(scale: &str) -> Option<&str> {
                 | "eur"
                 | "gbp"
                 | "jpy"
+                | "rand"
+                | "zar"
                 | "krw"
                 | "won"
         )
@@ -244,6 +287,87 @@ pub(crate) fn important_numbers(text: &str) -> Vec<String> {
         .collect()
 }
 
+// Review folds case, which would erase the difference between MB/s and Mb/s.
+// Only fix a single, explicit rate when the value and SI prefix survived.
+// A different value may be a legitimate conversion (1 MB/s = 8 Mbps).
+pub(crate) fn preserve_rate(source: &str, target: &str) -> Option<String> {
+    let (value, scale, unit) = data_rate(source)?;
+    let (actual, prefix, translated) = data_rate(target)?;
+    let bytes = |unit: &str| unit.starts_with('B') || matches!(unit, "byte" | "바이트");
+    if value != actual || scale != prefix || bytes(unit.as_str()) == bytes(translated.as_str()) {
+        return None;
+    }
+    let replacement = match translated.as_str() {
+        "bit" => "byte",
+        "byte" => "bit",
+        "비트" => "바이트",
+        "바이트" => "비트",
+        "B" => "b",
+        "b" => "B",
+        "B/s" | "Bps" => "bps",
+        "b/s" | "bps" => "B/s",
+        _ => return None,
+    };
+    let mut result = target.to_owned();
+    result.replace_range(translated.range(), replacement);
+    Some(result)
+}
+
+fn data_rate(text: &str) -> Option<(&str, char, regex::Match<'_>)> {
+    use std::sync::LazyLock;
+    static RATE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?:([0-9]+(?:\.[0-9]+)?) *)?",
+            r"(?:([kKMG])([bB](?:/s|ps)?)|",
+            r"(kilo|mega|giga)(bit|byte)s? per second|",
+            r"(킬로|메가|기가)(비트|바이트)(?<per_second>/초)?)",
+            r"(?:에서|까지|부터|으로|입니다|였습니다|예요|였어요|[가이은는에로을를의와과도만])?\b"
+        ))
+        .unwrap()
+    });
+    if !["/s", "ps", "per second", "/초", "초당"]
+        .iter()
+        .any(|s| text.contains(s))
+    {
+        return None;
+    }
+    let mut rates = RATE.captures_iter(text);
+    let rate = rates.next()?;
+    let value = rate.get(1)?;
+    let index = [2, 4, 6].into_iter().find(|&i| rate.get(i).is_some())?;
+    let unit = rate.get(index + 1)?;
+    // A capacity becomes a rate only immediately after a standalone 초당.
+    // Check the boundary before that prefix to exclude e.g. 밀리초당.
+    let needs_prefix = match unit.as_str() {
+        "b" | "B" => true,
+        "비트" | "바이트" => rate.name("per_second").is_none(),
+        _ => false,
+    };
+    let before = &text[..value.start()];
+    let before = if needs_prefix {
+        before.trim_end().strip_suffix("초당")?
+    } else {
+        before
+    };
+    let after = &text[rate.get(0)?.end()..];
+    if rates.next().is_some()
+        || before.contains(char::is_numeric)
+        || after.contains(char::is_numeric)
+        || !standalone_value(before, after, &[])
+        || !value.as_str().bytes().any(|c| matches!(c, b'1'..=b'9'))
+        || crate::models::quoted(text)
+    {
+        return None;
+    }
+    let scale = match &rate[index] {
+        "k" | "K" | "kilo" | "킬로" => 'k',
+        "M" | "mega" | "메가" => 'M',
+        "G" | "giga" | "기가" => 'G',
+        _ => return None,
+    };
+    Some((value.as_str(), scale, unit))
+}
+
 #[derive(PartialEq)]
 pub(super) enum Unit {
     Millisecond,
@@ -257,9 +381,19 @@ pub(super) enum Unit {
     Euro,
     Won,
     Yen,
+    Rand,
     Clock,
     BareScale,
     Quantity(Quantity),
+}
+
+impl Unit {
+    pub(super) fn is_currency(&self) -> bool {
+        matches!(
+            self,
+            Self::Dollar | Self::Pound | Self::Euro | Self::Won | Self::Yen | Self::Rand
+        )
+    }
 }
 
 #[derive(PartialEq)]
@@ -425,6 +559,8 @@ fn adjacent_unit(before: &str, after: &str) -> Option<Unit> {
         || tail.starts_with("원")
     {
         Some(Unit::Won)
+    } else if starts("rand") || starts("zar") || korean_unit(tail, "랜드") {
+        Some(Unit::Rand)
     } else if starts("yen")
         || starts("jpy")
         || (after != tail && korean_unit(tail, "엔"))
@@ -982,8 +1118,103 @@ pub(super) fn review_measurements(text: &str, bare: BareScales<'_>) -> Vec<(Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{Unit, important_numbers, measurements};
+    use super::{Unit, important_numbers, measurements, preserve_rate};
     use crate::translation::validation::{Review, translation_review};
+
+    #[test]
+    fn rates_preserve_bits_and_bytes_in_both_directions() {
+        for (source, target, expected) in [
+            (
+                "Read at 60 MB/s.",
+                "60 메가비트/초에 도달했습니다.",
+                "60 메가바이트/초에 도달했습니다.",
+            ),
+            ("60 MB/s", "초당 60메가비트", "초당 60메가바이트"),
+            ("60 Mbps", "초당 60메가바이트", "초당 60메가비트"),
+            ("초당 60메가바이트", "60 Mbps", "60 MB/s"),
+            ("초당 60메가비트", "60 MB/s", "60 Mbps"),
+            (
+                "The limit is 2.5 Gb/s.",
+                "제한 속도는 초당 2.5 기가바이트입니다.",
+                "제한 속도는 초당 2.5 기가비트입니다.",
+            ),
+            ("8 KB/s", "초당8Kb까지", "초당8KB까지"),
+            (
+                "초당 4 MB였어요.",
+                "4 megabits per second.",
+                "4 megabytes per second.",
+            ),
+            (
+                "Limit the stream to 3.5 Mbps.",
+                "3.5MB/s로 제한하세요.",
+                "3.5Mbps로 제한하세요.",
+            ),
+            (
+                "1 gigabyte per second",
+                "1기가비트/초입니다.",
+                "1기가바이트/초입니다.",
+            ),
+            (
+                "업로드 속도가 80MB/s까지 나왔어요.",
+                "It peaked at 80 Mbps.",
+                "It peaked at 80 MB/s.",
+            ),
+            (
+                "속도가 12킬로비트/초로 줄었어요.",
+                "Down to 12 kilobytes per second.",
+                "Down to 12 kilobits per second.",
+            ),
+            (
+                "전송 속도는 1Gbps였습니다.",
+                "1 gigabyte per second",
+                "1 gigabit per second",
+            ),
+        ] {
+            assert_eq!(
+                preserve_rate(source, target).as_deref(),
+                Some(expected),
+                "{source}"
+            );
+            assert_eq!(preserve_rate(source, expected), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn rates_need_one_complete_matching_measurement() {
+        for (source, target) in [
+            ("10 Mbps", "10 메가비트/초"),
+            ("10 MB/s", "10 메가바이트/초"),
+            ("10 MB/s", "80 Mbps"),
+            ("10 MB/s", "10 기가비트/초"),
+            ("0 MB/s", "0 Mbps"),
+            ("10 MB", "10 메가비트/초"),
+            ("10 MB/s", "10 메가비트"),
+            ("10 MB/s", "초당 80메가비트"),
+            ("10 MB/s", "밀리초당 10메가비트"),
+            ("10 MB/s", "초당 최대 10메가비트"),
+            ("10 MB/s", "초당 10메가비트의양"),
+            ("10 MB/s", "초당 10메가비트 또는 Mbps"),
+            ("10 MB/s", "초당 10메가비트 또는 초당 10메가바이트"),
+            ("10 MB/s", "‘초당 10메가비트’"),
+            ("10 MB/s", "초당 용량은 10Mb"),
+            ("10 MB", "초당 10메가비트"),
+            ("10 MB/s", "10 메가비트/초당량"),
+            ("10 MB/site", "10 Mbps"),
+            ("$10 MB/s", "10 Mbps"),
+            ("10 boxes", "10개 상자"),
+            ("10 mb/s", "10 Mbps"),
+            ("-10 MB/s", "10 Mbps"),
+            ("ID 10 MB/s", "10 Mbps"),
+            ("10 MB/s and Mbps", "10 Mbps"),
+            ("10 MB/s to 20 Mbps", "10 Mbps"),
+            ("10 MB/s", "10 Mbps or 10 MB/s"),
+            ("10 MB/s", "10 Mbps at 9"),
+            ("'10 MB/s'", "10 Mbps"),
+            ("10 MB/s", "“10 Mbps”"),
+        ] {
+            assert_eq!(preserve_rate(source, target), None, "{source} => {target}");
+        }
+    }
 
     #[test]
     fn attached_yen_requires_a_distinct_particle_or_copula() {

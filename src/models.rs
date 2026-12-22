@@ -3,7 +3,7 @@
 //! model service URL, log file, or cloud API.
 
 mod hy;
-pub(crate) use hy::{literal_product, quoted};
+pub(crate) use hy::{Translator, literal_product, quoted};
 
 use crate::runtime_process::Process;
 use crate::runtime_process::{line_channel, local_command, resources};
@@ -61,6 +61,7 @@ pub struct Models {
     qwen: Option<Worker>,
     next_request: u64,
     cancellation: Option<Cancellation>,
+    translator: Translator,
     eval_hy_path: Option<PathBuf>,
     eval_qwen_path: Option<PathBuf>,
     glossary: Vec<(String, String)>,
@@ -88,6 +89,7 @@ impl Models {
             qwen: None,
             next_request: 0,
             cancellation: None,
+            translator: Translator::Hy,
             eval_hy_path: None,
             eval_qwen_path: None,
             glossary: load_glossary(),
@@ -109,6 +111,10 @@ impl Models {
         Self {
             root: self.root.clone(),
             capabilities: Arc::clone(&self.capabilities),
+            candidate: self.candidate.clone(),
+            translator: self.translator,
+            eval_hy_path: self.eval_hy_path.clone(),
+            eval_qwen_path: self.eval_qwen_path.clone(),
             user_terms: self.user_terms.clone(),
             asr_glossary: self.asr_glossary,
             bilingual: self.bilingual,
@@ -185,7 +191,11 @@ impl Models {
     pub(crate) fn with_translation_evaluation_model(
         mut self,
         path: Option<&Path>,
+        translator: Translator,
     ) -> Result<Self, String> {
+        if translator != Translator::Hy && path.is_none() {
+            return Err("--translator tri requires an explicit --hy-model file.".into());
+        }
         if path.is_some_and(|path| {
             !path.is_absolute()
                 || !path.is_file()
@@ -194,16 +204,18 @@ impl Models {
             return Err("--hy-model requires an absolute path to a local .gguf file.".into());
         }
         self.eval_hy_path = path.map(Path::to_path_buf);
+        self.translator = translator;
         Ok(self)
     }
 
     pub(crate) fn with_asr_evaluation_model(mut self, path: Option<&Path>) -> Result<Self, String> {
         if path.is_some_and(|path| {
-            !path.is_absolute()
-                || !path.is_dir()
-                || !(path.join("config.json").is_file() || path.join("model.bin").is_file())
+            !path.is_absolute() || !path.is_dir() || !crate::recognizer::is_checkpoint(path)
         }) {
-            return Err("--qwen-model requires an absolute path to a local checkpoint directory containing config.json or model.bin.".into());
+            return Err(
+                "--qwen-model requires an absolute path to a supported local checkpoint directory."
+                    .into(),
+            );
         }
         self.eval_qwen_path = path.map(Path::to_path_buf);
         Ok(self)
@@ -229,12 +241,23 @@ impl Models {
     }
 
     pub(crate) fn asr_name(&self) -> &'static str {
-        let selected = self.probed_installation().map(|(i, _)| i.recognizer);
-        match self.eval_qwen_path.as_ref().or(selected.as_ref()) {
+        match self.recognizer_path() {
+            #[cfg(any(test, feature = "model-lab"))]
+            Some(dir) if crate::recognizer::is_nemotron(&dir) => "Nemotron 3.5",
             Some(dir) if dir.join("model.bin").is_file() => "Whisper",
+            #[cfg(all(target_os = "macos", feature = "model-lab"))]
+            Some(dir) if crate::recognizer::portable_qwen(&dir) => "Qwen3-ASR CPU",
             Some(_) => "Qwen3-ASR",
             None => "ASR",
         }
+    }
+
+    fn recognizer_path(&self) -> Option<PathBuf> {
+        self.eval_qwen_path.clone().or_else(|| {
+            self.probed_installation()
+                .filter(|(_, ready)| ready.1)
+                .map(|(install, _)| install.recognizer)
+        })
     }
 
     /// Probe the selected backend and translation runtime without loading weights.
@@ -256,11 +279,18 @@ impl Models {
         if cache.stamp == stamp && cache.probed.is_some() {
             return cache.probed.clone();
         }
-        let installation = self
-            .candidate
-            .clone()
-            .or_else(|| Installation::read(root))?;
-        let mut command = installation.command("probe", false).ok()?;
+        let installation = match (&self.eval_qwen_path, &self.eval_hy_path) {
+            (Some(asr), Some(mt)) => Installation {
+                recognizer: asr.clone(),
+                translator: mt.clone(),
+                server: crate::runtime_process::server_path()?,
+            },
+            _ => self
+                .candidate
+                .clone()
+                .or_else(|| Installation::read(root))?,
+        };
+        let mut command = recognizer_command(&installation.recognizer, "probe", false).ok()?;
         let output = capture(
             &mut command,
             Duration::from_secs(if cfg!(target_os = "macos") { 10 } else { 60 }),
@@ -323,14 +353,20 @@ impl Models {
         let cancellation = self.cancellation.as_ref();
         check_cancellation(cancellation)?;
         if self.hy.is_none() {
-            let (install, _) = self
-                .probed_installation()
-                .filter(|(_, ready)| ready.0)
-                .ok_or("번역 모델과 실행 환경을 확인하세요.")?;
-            let weights = self.eval_hy_path.as_ref().unwrap_or(&install.translator);
-            self.hy = Some(hy::Server::start(&install.server, weights, cancellation)?);
+            let (server, weights) = match &self.eval_hy_path {
+                Some(path) => {
+                    crate::runtime_process::server_path().map(|server| (server, path.clone()))
+                }
+                None => self
+                    .probed_installation()
+                    .filter(|(_, ready)| ready.0)
+                    .map(|(install, _)| (install.server, install.translator)),
+            }
+            .ok_or("번역 모델과 실행 환경을 확인하세요.")?;
+            self.hy = Some(hy::Server::start(&server, &weights, cancellation)?);
         }
         let request = hy::Request {
+            translator: self.translator,
             text: source.to_owned(),
             english_target,
             context,
@@ -457,16 +493,12 @@ impl Models {
         let cancellation = self.cancellation.clone();
         check_cancellation(cancellation.as_ref())?;
         if self.qwen.is_none() {
-            let (mut install, _) = self
-                .probed_installation()
-                .filter(|(_, ready)| ready.1)
+            let recognizer = self
+                .recognizer_path()
                 .ok_or("음성 인식 모델과 실행 환경을 확인하세요.")?;
-            if let Some(candidate) = &self.eval_qwen_path {
-                install.recognizer = candidate.clone();
-            }
             self.qwen = Some(Worker::spawn(
                 {
-                    let mut command = install.command("qwen", self.bilingual)?;
+                    let mut command = recognizer_command(&recognizer, "qwen", self.bilingual)?;
                     command.env(
                         "CUETHREAD_ENGLISH_CAPTIONS",
                         if self.english_captions { "1" } else { "0" },
@@ -822,15 +854,15 @@ impl Installation {
         let paths = crate::inventory::active_paths(root)?;
         Self::candidate(root, &paths)
     }
+}
 
-    fn command(&self, mode: &str, bilingual: bool) -> Result<Command, String> {
-        let mut command = local_command(&crate::runtime_process::worker_path()?);
-        if mode == "qwen" {
-            command.env("CUETHREAD_BILINGUAL", if bilingual { "1" } else { "0" });
-        }
-        command.arg("--recognizer").arg(mode).arg(&self.recognizer);
-        Ok(command)
+fn recognizer_command(recognizer: &Path, mode: &str, bilingual: bool) -> Result<Command, String> {
+    let mut command = local_command(&crate::runtime_process::worker_path()?);
+    if mode == "qwen" {
+        command.env("CUETHREAD_BILINGUAL", if bilingual { "1" } else { "0" });
     }
+    command.arg("--recognizer").arg(mode).arg(recognizer);
+    Ok(command)
 }
 
 struct Worker {

@@ -15,10 +15,20 @@ const OTHER_FILES: &str =
 
 impl Store<'_> {
     pub(super) fn pin_selection(&self, trial: bool) -> Result<()> {
-        // Repairing an unavailable active selection could silently change
-        // profiles. Preserve the effective selection on download-only jobs.
-        let selection = View::read(self)?.selection.ok_or(BAD_SELECTION)?;
-        let mut state = selection.state;
+        self.pin_before_repair(&View::read(self)?, trial, |_| true)
+    }
+
+    // A missing selection can start resolving as soon as a shared component
+    // appears, even if a different pair was requested. Pin the effective
+    // choice under the store lock before that first visible change.
+    fn pin_before_repair(
+        &self,
+        view: &View<'_>,
+        trial: bool,
+        restoring: impl Fn(&str) -> bool,
+    ) -> Result<()> {
+        let selection = view.selection.as_ref().ok_or(BAD_SELECTION)?;
+        let state = &selection.state;
         let effective = if selection.active.is_empty() {
             json!(false)
         } else {
@@ -30,6 +40,23 @@ impl Store<'_> {
             // A trial may neither rewrite selection metadata nor revive an
             // unavailable selection by repairing one of its shared components.
             check(!trial, "이전 모델 선택을 확인한 뒤 다시 시도하세요.")?;
+            // Leave unrelated or incomplete repairs alone. Only a selection
+            // ahead of the current fallback can take its place.
+            let revives = ["active", "previous"]
+                .into_iter()
+                .filter_map(|field| state[field]["id"].as_str())
+                .take_while(|id| *id != selection.active)
+                .filter_map(|id| self.catalog.profile(id).ok())
+                .any(|p| {
+                    !p.speaker()
+                        && p.keys
+                            .iter()
+                            .all(|k| view.location(k).is_some() || restoring(k))
+                });
+            if !revives {
+                return Ok(());
+            }
+            let mut state = state.clone();
             state["active"] = effective;
             files::atomic_json(&self.root.join("selection.json"), &state)?;
         }
@@ -135,6 +162,10 @@ impl Store<'_> {
             files::mkdir(&self.root.join("partial"))?;
             fs::rename(&target, partial)?;
         }
+        // A verify or cancel can also restore a previously hidden model.
+        if key != "speaker" && !files::present(&self.marker(key, false))? {
+            self.pin_before_repair(&View::read(self)?, false, |k| k == key)?;
+        }
         fs::rename(backup, target)?;
         Ok(())
     }
@@ -184,7 +215,7 @@ impl Store<'_> {
         let view = View::read(self)?;
         let sizes = view.sizes(profile);
         check(
-            (self.context.free)(self.root)? >= sizes.required,
+            (self.context.free)(self.root)? >= sizes.required(stage)?,
             "저장 공간이 부족합니다. 여유 공간을 확보한 뒤 설치를 다시 시도하세요.",
         )?;
         let mut meter = Meter::new(&sizes);
@@ -223,23 +254,33 @@ impl Store<'_> {
             self.check_verified(key, &self.partial(key), verified)?;
         }
         if !profile.speaker() {
-            // Preserve pre-receipt ownership before publishing a new pairing
-            // which could make an existing 7B installation appear implicit.
-            for old in PRE_RECEIPT {
-                if old != profile.id
-                    && view.owned.contains(old)
-                    && self.catalog.profile(old)?.keys[1] == profile.keys[1]
-                    && !files::present(&self.receipt(old))?
-                {
-                    files::atomic_json(&self.receipt(old), &json!(true))?;
-                }
+            // The app can commit a new default only after checking the pair.
+            // A paused transfer or failed verification has published nothing.
+            if !staged.is_empty() {
+                self.pin_before_repair(&view, false, |k| profile.keys.iter().any(|key| key == k))?;
             }
+            self.preserve_ownership(&view, profile)?;
         }
         for (key, _) in staged {
             self.publish(key)?;
         }
         if !profile.speaker() {
             files::atomic_json(&self.receipt(&profile.id), &json!(true))?;
+        }
+        Ok(())
+    }
+
+    // A new receipt for a shared translator must not make an older, explicitly
+    // installed pair look like a combination inferred from the remaining files.
+    fn preserve_ownership(&self, view: &View<'_>, profile: &Profile) -> Result<()> {
+        for old in PRE_RECEIPT {
+            if old != profile.id
+                && view.owned.contains(old)
+                && self.catalog.profile(old)?.keys[1] == profile.keys[1]
+                && !files::present(&self.receipt(old))?
+            {
+                files::atomic_json(&self.receipt(old), &json!(true))?;
+            }
         }
         Ok(())
     }
@@ -270,10 +311,11 @@ impl Store<'_> {
         // Copy only pinned artifacts. A source may contain metadata, private
         // notes and a legacy runtime, all of which stay at the old location.
         let view = View::read(source)?;
+        let destination = View::read(self)?;
         let mut jobs = Vec::new();
         let mut required = RESERVE;
         for (key, part) in &self.catalog.parts {
-            if let Some(loc) = self.location(key)? {
+            if let Some(loc) = destination.location(key) {
                 for entry in &part.files {
                     files::verify_file(&loc.path.join(&entry.path), entry)?;
                 }
@@ -306,6 +348,7 @@ impl Store<'_> {
             }
         }
         for id in view.owned {
+            self.preserve_ownership(&destination, self.catalog.profile(id)?)?;
             files::atomic_json(&self.receipt(id), &json!(true))?;
         }
         Ok(())

@@ -17,7 +17,7 @@ pub(crate) fn latin_only(text: &str) -> bool {
     !OTHER.is_match(text)
 }
 
-fn valid(source: &str, text: &str) -> bool {
+pub(super) fn valid(source: &str, text: &str) -> bool {
     // Incomplete clauses can cause an inline prompt label in place of
     // the missing object. Leave literal labels in the source alone.
     let lower = text.to_ascii_lowercase();
@@ -128,10 +128,8 @@ pub(super) fn review(source: &str, output: &str) -> Option<super::Review> {
                     measurements(text)
                         .into_iter()
                         .filter(|(_, unit)| {
-                            matches!(
-                                unit,
-                                Some(Unit::Dollar | Unit::Pound | Unit::Euro | Unit::Yen)
-                            )
+                            unit.as_ref()
+                                .is_some_and(|u| u.is_currency() && *u != Unit::Won)
                         })
                         .count()
                 };
@@ -165,6 +163,14 @@ pub(super) fn review(source: &str, output: &str) -> Option<super::Review> {
     None
 }
 
+pub(super) fn direct(source: &str) -> Option<String> {
+    if latin_only(source) {
+        Some(source.to_owned())
+    } else {
+        numbers::spoken_number(source)
+    }
+}
+
 pub(super) fn translate(
     source: &str,
     recent: &[ContextTurn],
@@ -178,11 +184,8 @@ pub(super) fn translate(
     if source.trim().is_empty() {
         return (Err("번역할 원문이 없습니다.".into()), trace);
     }
-    if latin_only(source) {
-        return (Ok(source.to_owned()), trace);
-    }
-    if let Some(number) = numbers::spoken_number(source) {
-        return (Ok(number), trace);
+    if let Some(text) = direct(source) {
+        return (Ok(text), trace);
     }
     // Restrict context to explicit references. Short acknowledgements in
     // particular can easily elicit a translation of the previous turn.
@@ -199,8 +202,11 @@ pub(super) fn translate(
         background.push(previous.english.clone());
         trace.initial_context.push(previous.clone());
     }
+    let mut run = |context: &[String], pass| {
+        complete(context, pass).map(|text| super::align_output(source, &text, true).unwrap_or(text))
+    };
     let result = (|| {
-        let first = complete(&background, TranslationPass::Standard)?;
+        let first = run(&background, TranslationPass::Standard)?;
         trace.echo_detected = trace.initial_context.iter().any(|turn| {
             !turn.korean.is_empty() && turn.korean.trim().eq_ignore_ascii_case(first.trim())
         });
@@ -211,7 +217,7 @@ pub(super) fn translate(
                 first
             } else {
                 trace.no_context_retry_attempted = true;
-                let retry = complete(&[], TranslationPass::Review)?;
+                let retry = run(&[], TranslationPass::Review)?;
                 if !valid(source, &retry) {
                     return Err(INVALID.to_owned());
                 }
@@ -338,6 +344,12 @@ mod tests {
         assert!(trace.review(source, &out.unwrap()).is_none());
         assert!(review("비율이 30%입니다.", "The rate is 3%.").is_some());
         assert!(review("비율이 30%입니다.", "The rate is 30%.").is_none());
+        let source = "본사는 100%, 지사는 74.3%를 달성했습니다.";
+        assert!(review(source, "Headquarters reached 100% and the branch 74.3%.").is_none());
+        assert_eq!(
+            review(source, "The branch reached 74.3% and headquarters 100%."),
+            Some(super::super::Review::NumberMismatch)
+        );
     }
 
     #[test]

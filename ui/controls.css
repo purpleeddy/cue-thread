@@ -1,0 +1,286 @@
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+  height: var(--titlebar-height);
+  padding: 0 var(--space-3) 4px var(--titlebar-leading);
+  border-bottom: 1px solid var(--border-subtle);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.brand svg { width: 20px; height: 20px; }
+#settings-title svg { width: 22px; height: 22px; }
+#settings-title { display: flex; gap: var(--space-2); align-items: center; }
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.3px;
+  white-space: nowrap;
+}
+
+.app-header .icon-button {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-small);
+}
+
+.app-header .icon-button svg { width: 17px; height: 17px; }
+
+#header-actions {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+}
+
+/* The one outlined control in the header names the model in use. */
+#models-button, :where(.app-header) .model-picker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-button);
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: border-color var(--duration-fast), background var(--duration-fast);
+}
+
+.language-route {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+.language-route:is(:enabled:hover, [aria-expanded="true"]) { background: var(--surface-hover); }
+.language-route:disabled svg { display: none; }
+
+.input-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  position: relative;
+  height: var(--control-height);
+  padding: 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  background: var(--surface-canvas);
+  transition: border-color var(--duration-fast), background var(--duration-fast);
+}
+
+.input-toggle[aria-pressed="true"],
+.input-toggle:has(input:checked),
+.input-toggle[aria-pressed="true"] + #microphone-options {
+  border-color: var(--accent-border);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.input-toggle:hover { border-color: var(--border-strong); }
+
+.input-toggle[aria-pressed="true"]:hover,
+.input-toggle:has(input:checked):hover {
+  background: color-mix(in srgb, var(--accent) 12%, var(--accent-soft));
+}
+
+.session-indicator {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-primary);
+  font-size: var(--text-body);
+  font-weight: var(--weight-semibold);
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.state-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.session-indicator[data-phase="live"] .state-dot {
+  background: var(--status-live);
+  box-shadow: 0 0 0 3px var(--status-live-soft);
+}
+
+.session-indicator[data-phase="starting"] .state-dot {
+  background: var(--accent);
+  animation: breathe 1.8s ease-in-out infinite;
+}
+
+.session-indicator[data-phase="error"] .state-dot {
+  background: var(--status-error);
+}
+
+#elapsed {
+  margin-left: 2px;
+  color: var(--text-secondary);
+  font-weight: var(--weight-normal);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.record-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: 132px;
+  min-height: var(--control-height);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-control);
+  color: var(--action-text);
+  background: var(--action-fill);
+  font-size: var(--text-body);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.2px;
+  white-space: nowrap;
+  transition: transform var(--duration-fast), background var(--duration-fast);
+}
+
+.record-button:hover {
+  background: var(--action-hover);
+}
+
+.record-button:disabled {
+  color: var(--text-secondary);
+  background: var(--surface-hover);
+}
+
+.record-button:active {
+  transform: translateY(1px);
+}
+
+.record-button[data-phase="live"],
+.record-button[data-phase="starting"] {
+  color: var(--status-stop-text);
+  background: var(--status-stop);
+  box-shadow: inset 0 0 0 1px var(--status-stop-border);
+}
+
+.record-button[data-phase="live"]:hover,
+.record-button[data-phase="starting"]:hover {
+  background: var(--status-stop-hover);
+}
+
+.record-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+}
+
+.stop-glyph {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+#settings-dialog {
+  --group-surface: light-dark(#f5f5f5, #212121);
+  --row-divider: light-dark(#dfdfdf, #383838);
+  --group-gap: var(--space-3);
+  --group-outset: var(--space-2);
+}
+.settings-group,
+#settings-dialog #permissions-title {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  line-height: 20px;
+}
+.settings-group,
+#settings-dialog .permissions-section .section-heading {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  margin-bottom: var(--space-1);
+}
+.settings-group,
+#settings-dialog .permissions-section { margin-top: var(--group-gap); }
+#settings-dialog .dialog-heading + .settings-group { margin-top: var(--space-1); }
+.settings-rows {
+  margin-inline: calc(-1 * var(--group-outset));
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--group-surface);
+}
+.settings-rows > :not([hidden]) + :not([hidden]) {
+  border-top: 1px solid var(--row-divider);
+}
+#settings-dialog .settings-rows .settings-section { margin-top: 0; }
+#settings-dialog .setting-row {
+  position: relative;
+  min-height: 46px;
+  padding: 6px 0;
+}
+#settings-dialog .setting-row > div:first-child { min-width: 0; }
+#settings-dialog .setting-row :is(label, h3) {
+  font-size: var(--text-body);
+  font-weight: var(--weight-medium);
+  line-height: 20px;
+}
+#settings-dialog .setting-row p {
+  margin-top: 1px;
+  color: color-mix(in srgb, var(--text-tertiary) 70%, var(--text-secondary));
+  line-height: 18px;
+}
+
+#settings-dialog input[role="switch"] {
+  appearance: none;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--switch-track);
+  cursor: pointer;
+  transition: background var(--duration-fast);
+}
+#settings-dialog input[role="switch"]::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--switch-thumb);
+  box-shadow: var(--shadow-control);
+  transition: transform var(--duration-fast);
+}
+#settings-dialog input[role="switch"]:checked { background: var(--accent); }
+#settings-dialog input[role="switch"]:checked::before { transform: translateX(16px); }
+#settings-dialog input[role="switch"]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }

@@ -18,6 +18,7 @@ __pycache__/
 *.wav
 *.pcm
 !/support/sample.pcm
+!/support/sample-*.pcm
 *.flac
 *.opus
 *.ogg
@@ -48,6 +49,7 @@ __pycache__/
 !/docs/design/ARCHITECTURE.md
 !/docs/design/DEVICE_RECOMMENDATIONS.md
 !/docs/design/MEETING_QUALITY.md
+!/docs/design/MODEL_LAB.md
 !/docs/design/RUST_INFERENCE.md
 !/docs/design/TRANSLATION_TRIAL.md
 /tests/test_asr_score.py
@@ -67,3 +69,17 @@ __pycache__/
 !/docs/readme/meeting.mp4
 !/docs/readme/pipeline.svg
 !/docs/readme/sequence.svg
+/browser-core/target/
+/extension/audio/core.wasm
+/extension/icons/
+/extension/panel/tokens.css
+/extension/panel/welcome.css
+/extension/panel/controls.css
+/extension/panel/welcome.js
+/extension/panel/avatars.js
+/extension/panel/caption-render.js
+/extension/panel/caption-render.css
+/extension/speaker/ThirdPartyNotices.txt
+/extension/speaker/ort.wasm.bundle.min.mjs
+/extension/speaker/*.wasm
+/extension/speaker/wespeaker.onnx

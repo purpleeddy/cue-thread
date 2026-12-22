@@ -343,18 +343,13 @@ fn language_changes_invalidate_only_the_recognizer() {
 
 #[test]
 fn explicit_asr_mode_overrides_the_inherited_language() {
-    let installation = Installation {
-        recognizer: PathBuf::new(),
-        translator: PathBuf::new(),
-        server: PathBuf::new(),
-    };
     for (mode, bilingual, expected) in [
         ("qwen", true, Some(Some("1"))),
         ("qwen", false, Some(Some("0"))),
         ("hy", true, None),
         ("probe", false, None),
     ] {
-        let command = installation.command(mode, bilingual).unwrap();
+        let command = recognizer_command(Path::new(""), mode, bilingual).unwrap();
         let setting = command
             .get_envs()
             .find(|(key, _)| *key == "CUETHREAD_BILINGUAL")
@@ -373,4 +368,34 @@ fn windowed_asr_buffers_previews_but_must_flush_every_sample() {
     response["pending_samples"] = json!(1);
     response["is_final"] = json!(true);
     assert!(parse_stream_result(&response, true).is_err());
+}
+
+#[test]
+fn research_checkpoints_are_explicit_and_inherited_only_by_their_workers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gguf = tmp.path().join("translator.gguf");
+    std::fs::write(&gguf, b"fixture").unwrap();
+    std::fs::write(tmp.path().join("model.bin"), b"fixture").unwrap();
+    assert!(
+        Models::new()
+            .with_translation_evaluation_model(None, Translator::Tri)
+            .is_err()
+    );
+    assert!(
+        Models::new()
+            .with_translation_evaluation_model(Some(tmp.path()), Translator::Tri)
+            .is_err()
+    );
+    let probe = Models::new()
+        .with_asr_evaluation_model(Some(tmp.path()))
+        .unwrap()
+        .with_translation_evaluation_model(Some(&gguf), Translator::Tri)
+        .unwrap();
+    let worker = probe.worker_models();
+    assert_eq!(worker.eval_hy_path.as_ref(), Some(&gguf));
+    assert_eq!(worker.eval_qwen_path.as_deref(), Some(tmp.path()));
+    assert_eq!(worker.translator, Translator::Tri);
+    let app = Models::new();
+    assert!(app.eval_hy_path.is_none() && app.eval_qwen_path.is_none());
+    assert_eq!(app.translator, Translator::Hy);
 }

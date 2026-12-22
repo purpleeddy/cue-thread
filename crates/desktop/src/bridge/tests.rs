@@ -124,6 +124,7 @@ fn model_actions_validate_future_and_current_profile_ids() {
         json!("x".repeat(65)),
     ] {
         reject(json!({"type":"install_models","id":id}));
+        reject(json!({"type":"trial_models","id":id}));
     }
     let catalog: Value =
         serde_json::from_str(include_str!("../../../../support/catalog.json")).unwrap();
@@ -136,6 +137,7 @@ fn model_actions_validate_future_and_current_profile_ids() {
     {
         for action in [
             "install_models",
+            "trial_models",
             "download_models",
             "pause_install",
             "resume_install",
@@ -162,7 +164,12 @@ fn model_actions_validate_future_and_current_profile_ids() {
 #[test]
 fn removals_require_an_exact_lowercase_preview_token() {
     let token = "0123456789abcdef".repeat(4);
-    for action in ["remove_profile", "remove_current_profile", "clear_models"] {
+    for action in [
+        "remove_profile",
+        "remove_current_profile",
+        "clear_models",
+        "clear_partials",
+    ] {
         let mut payload = json!({"type":action,"id":"speaker"});
         reject(payload.clone());
         for invalid in [
@@ -181,7 +188,7 @@ fn removals_require_an_exact_lowercase_preview_token() {
             reject(payload.clone());
         }
         payload["token"] = token.clone().into();
-        if action == "clear_models" {
+        if matches!(action, "clear_models" | "clear_partials") {
             assert_eq!(check(&payload), Some(json!({"type":action,"token":token})));
             payload.as_object_mut().unwrap().remove("id");
         } else {

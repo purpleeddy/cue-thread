@@ -125,6 +125,15 @@ fn elapsed_time(source: &str) -> Cow<'_, str> {
     })
 }
 
+pub(in crate::translation) fn native(word: &str) -> Option<usize> {
+    [
+        "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열", "열한", "열두",
+    ]
+    .iter()
+    .position(|&w| w == word)
+    .map(|n| n + 1)
+}
+
 // Require a counter on both sides, both temperature signs, or a decimal
 // followed by a decimal percentage. A bare "이에서" can identify a server.
 fn paired_quantities(source: &str) -> Cow<'_, str> {
@@ -144,14 +153,6 @@ fn paired_quantities(source: &str) -> Cow<'_, str> {
         ))
         .unwrap()
     });
-    let native = |word: &str| {
-        [
-            "한", "두", "세", "네", "다섯", "여섯", "일곱", "여덟", "아홉", "열", "열한", "열두",
-        ]
-        .iter()
-        .position(|&w| w == word)
-        .map(|n| n + 1)
-    };
     PAIR.replace_all(source, |m: &Captures<'_>| {
         let start = m.get(0).unwrap().start();
         let prefix = &source[..start];

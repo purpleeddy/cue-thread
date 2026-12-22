@@ -5,6 +5,48 @@ use super::validation::{
 use super::*;
 use crate::eval_replay;
 
+#[test]
+fn software_terms_require_an_infrastructure_context() {
+    for text in [
+        "차량 점검 시간을 서버에 등록했습니다.",
+        "개발 서버의 운영 환경은 리눅스입니다.",
+        "서버에 차량 상태 검사 내역을 올리세요.",
+        "차량 점검 시간과 서버 점검 시간을 비교했어요.",
+        "운영 환경 설문지를 직원들에게 배포했어요.",
+        "배포는 마쳤고 매장 운영 환경도 바꿨어요.",
+        "차량 상태 검사를 통과하는 서버입니다.",
+    ] {
+        assert_eq!(with_english_input(text, str::to_owned), text);
+    }
+    for (text, expected) in [
+        (
+            "서버 점검 시간에 배포했어요.",
+            "서버 maintenance window에 배포했어요.",
+        ),
+        (
+            "운영 환경의 API 상태 검사입니다.",
+            "production environment의 API health check입니다.",
+        ),
+        (
+            "의사가 환자 상태 검사를 서버에 기록했어요.",
+            "의사가 환자 상태 검사를 서버에 기록했어요.",
+        ),
+        ("서버의 “운영 환경” 버튼", "서버의 “운영 환경” 버튼"),
+        ("점검 시간을 알려 주세요.", "점검 시간을 알려 주세요."),
+        ("서버 점검 시간표", "서버 점검 시간표"),
+        (
+            "운영 환경에 바로 배포하세요.",
+            "production environment에 바로 배포하세요.",
+        ),
+        (
+            "운영 환경에서 웹 서버를 재시작합니다.",
+            "production environment에서 웹 서버를 재시작합니다.",
+        ),
+    ] {
+        assert_eq!(with_english_input(text, str::to_owned), expected);
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MeetingCase {
@@ -57,7 +99,7 @@ fn installed_english_meeting_semantics() {
 fn check_installed_meeting(cases: Vec<MeetingCase>, english_target: bool) {
     let file = std::env::var_os("CUETHREAD_TEST_GGUF").unwrap();
     let mut models = Models::new()
-        .with_translation_evaluation_model(Some(file.as_ref()))
+        .with_translation_evaluation_model(Some(file.as_ref()), crate::models::Translator::Hy)
         .unwrap();
     let mut failed = Vec::new();
     for case in cases {
@@ -1207,7 +1249,7 @@ fn review_preserves_the_first_warning_and_distinguishes_unit_mismatches() {
             "Never wait −20 ms.",
             "20밀리초 기다리세요.",
             Review::NumberMismatch,
-            "원문과 번역의 숫자 또는 부호가 다릅니다.",
+            "숫자의 값과 부호, 순서를 원문과 비교해 주세요.",
         ),
         (
             "10 ms and 5%.",
@@ -1399,6 +1441,12 @@ fn a_single_numeric_identifier_cannot_be_lost_or_gain_an_alternative() {
         ("Version 1.2.3.", "버전은 1.2.3입니다."),
         ("Wait 120 seconds.", "120초(2분) 기다리세요."),
         ("The price is 2 million dollars.", "200만 달러입니다."),
+        ("Ms. Mead.", "미드 씨."),
+        ("Ms Chen measured 5 ms.", "첸 씨는 5밀리초를 측정했습니다."),
+        (
+            "The budget is 39.5 billion rand.",
+            "예산은 395억 랜드입니다.",
+        ),
     ] {
         assert_eq!(
             translation_review(source, target),
@@ -2079,6 +2127,31 @@ fn quantities_reject_explicit_swaps_and_allow_unmarked_abbreviations() {
 }
 
 #[test]
+fn paraphrased_background_needs_both_the_number_and_phrase_in_one_paragraph() {
+    let previous = [ContextTurn {
+        english: "Can we see a preview of release one hundred and thirty-one?".into(),
+        korean: "131번 릴리스에 대한 미리 보기를 보여 주시겠어요?".into(),
+    }];
+    let source = "I wanted to mention that I started drafting the schedule.";
+    let echo = "네, 좋아요.\n131번 발매작에 대한 미리 보기를 보여주고 싶었던 건데요?";
+    assert!(echoes_previous_translation(source, echo, &previous));
+    for spoken in [
+        "Please show the preview of release 131 again.",
+        "Can I see the preview of release one hundred and thirty-one?",
+    ] {
+        assert!(!echoes_previous_translation(spoken, echo, &previous));
+    }
+    for translation in [
+        "네, 좋아요.\n1131번 발매작에 대한 미리 보기를 진행하겠습니다.",
+        "131번입니다.\n발매작에 대한 미리 보기를 진행하겠습니다.",
+        "네, 좋아요.\n131번 작업에 들어가겠습니다.",
+        "131번 발매작에 대한 미리 보기를 보여주고 싶었던 건데요?",
+    ] {
+        assert!(!leaked_background(source, translation, &previous));
+    }
+}
+
+#[test]
 fn copied_amount_requires_a_shared_phrase_and_an_unrelated_source() {
     let context = [ContextTurn {
         english: "The operating budget reached 4 million dollars.".into(),
@@ -2414,6 +2487,64 @@ fn mixed_fraction_prices_keep_the_scale_and_currency() {
         "The phrase is “12 and a half million dollars”.",
     ] {
         assert!(measurements::normalized_price(source).is_none(), "{source}");
+    }
+}
+
+#[test]
+fn fractional_budgets_preserve_spoken_and_digit_amounts() {
+    for amount in ["39.5 billion", "39,500,000,000"] {
+        let original = format!("It costs {amount} rand.");
+        assert_eq!(
+            korean_input(&original),
+            Some(format!("It costs {amount} ZAR."))
+        );
+    }
+    for source in [
+        "It costs 39.5 billion random tokens.",
+        "It costs 39.5 billion rand-denominated units.",
+        "We discussed ‘39.5 billion rand’.",
+        "Version 1.39.5 billion rand.",
+    ] {
+        assert!(measurements::prompt_price(source).is_none(), "{source}");
+    }
+    for amount in ["thirty-nine", "39"] {
+        let source = format!(
+            "A planned spend of {amount} and a half billion rand over the next three financial years."
+        );
+        assert_eq!(
+            korean_input(&source).as_deref(),
+            Some("A planned spend of 39.5 billion ZAR over the next three financial years.")
+        );
+        let term = [("rand".to_owned(), "랜드".to_owned())];
+        assert!(!measurements::spoken_price_in_term(&source, &term));
+        for good in ["395억 랜드", "395억 ZAR"] {
+            assert_eq!(translation_review(&source, good), None);
+        }
+        for wrong in ["369억 랜드", "39억 5천만 랜드", "395억 달러"] {
+            assert!(translation_review(&source, wrong).is_some(), "{wrong}");
+        }
+    }
+    assert_eq!(
+        measurements::normalized_price("It costs forty-two and a quarter million dollars.")
+            .as_deref(),
+        Some("It costs 42.25 million dollars.")
+    );
+    for ambiguous in [
+        "One hundred thirty-nine and a half billion rand.",
+        "One hundred 39 and a half billion rand.",
+        "− 39 and a half billion rand.",
+        "+ 39 and a half billion rand.",
+        "Between thirty-nine and a half billion rand.",
+        "It costs 2 or thirty-nine and a half billion rand.",
+        "It costs thirty-nine and a half billion random tokens.",
+        "We discussed ‘thirty-nine and a half billion rand’.",
+        "The value is v2.39 and a half billion rand.",
+        "It costs thirty-nine and a half billion rand-denominated units.",
+    ] {
+        assert!(
+            measurements::normalized_price(ambiguous).is_none(),
+            "{ambiguous}"
+        );
     }
 }
 

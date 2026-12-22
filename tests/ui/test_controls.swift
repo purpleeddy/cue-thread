@@ -19,7 +19,7 @@ func source(_ name: String) throws -> String {
 
 let checks = try String(contentsOfFile: "tests/ui/controls.js", encoding: .utf8)
 let scripts = try [
-  "locale.js", "shortcuts.js", "caption-models.js", "translation-picker.js", "app.js",
+  "locale.js", "shortcuts.js", "caption-models.js", "translation-picker.js", "welcome.js", "caption-render.js", "app.js",
 ].map(
   source
 ).joined(
@@ -34,7 +34,7 @@ let page = try source("index.html")
     of: "</head>", with: "<style>* { transition: none !important; }</style></head>"
   )
   .replacingOccurrences(of: "/*__CUE_TOKENS__*/", with: source("tokens.css"))
-  .replacingOccurrences(of: "/*__CUE_STYLE__*/", with: source("style.css"))
+  .replacingOccurrences(of: "/*__CUE_STYLE__*/", with: source("controls.css") + "\n" + source("welcome.css") + "\n" + source("caption-render.css") + "\n" + source("style.css"))
   .replacingOccurrences(of: "<!--__CUE_SPEAKER_AVATARS__-->", with: source("speaker-avatars.svg"))
   .replacingOccurrences(of: "/*__CUE_SCRIPT__*/", with: mock + "\n" + scripts + "\n" + checks)
 

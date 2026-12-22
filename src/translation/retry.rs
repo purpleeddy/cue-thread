@@ -181,6 +181,23 @@ pub(super) fn translate_checked_with(
     )
 }
 
+pub(super) fn direct(source: &str, has_terms: bool) -> Option<String> {
+    // Preserve a Korean reply verbatim. Mixed turns still need the translator.
+    if source.chars().any(|c| ('가'..='힣').contains(&c))
+        && !source
+            .chars()
+            .any(|c| c.is_alphabetic() && !('가'..='힣').contains(&c))
+    {
+        return Some(source.to_owned());
+    }
+    if has_terms {
+        return None;
+    }
+    spoken_identifier(source)
+        .or_else(|| measurements::standalone_cardinal(source))
+        .or_else(|| super::amount::english(source).map(|amount| amount.ko))
+}
+
 pub(super) fn translate_excluding(
     source: &str,
     recent: &[ContextTurn],
@@ -190,25 +207,8 @@ pub(super) fn translate_excluding(
     terms: &[(String, String)],
     mut translate: impl FnMut(&str, &[String], TranslationPass) -> Result<String, String>,
 ) -> (Result<String, String>, TranslationDiagnostics) {
-    // Preserve a Korean reply verbatim. Mixed turns still need the translator.
-    if source.chars().any(|c| ('가'..='힣').contains(&c))
-        && !source
-            .chars()
-            .any(|c| c.is_alphabetic() && !('가'..='힣').contains(&c))
-    {
-        return (Ok(source.to_owned()), TranslationDiagnostics::default());
-    }
-    // An unchanged preview may become the final caption without another pass.
-    if terms.is_empty()
-        && let Some(code) =
-            spoken_identifier(source).or_else(|| measurements::standalone_cardinal(source))
-    {
-        return (Ok(code), TranslationDiagnostics::default());
-    }
-    if terms.is_empty()
-        && let Some(amount) = super::amount::english(source)
-    {
-        return (Ok(amount.ko), TranslationDiagnostics::default());
+    if let Some(text) = direct(source, !terms.is_empty()) {
+        return (Ok(text), TranslationDiagnostics::default());
     }
     let context = translation_context(source, recent, verify_final, experiment);
     // Keep echo detection independent of the context sent to the model.
@@ -226,8 +226,16 @@ pub(super) fn translate_excluding(
         glossary_time: super::time::in_term(source, terms),
         ..Default::default()
     };
+    let mut run = |context: &[String], pass| -> Result<String, String> {
+        let text = translate(source, context, pass)?;
+        Ok(if terms.is_empty() {
+            super::align_output(source, &text, false).unwrap_or(text)
+        } else {
+            text
+        })
+    };
     let result = (|| {
-        let original = translate(source, &english_context, TranslationPass::Standard)?;
+        let original = run(&english_context, TranslationPass::Standard)?;
         let script = unexpected_kana(source, &original, terms);
         diagnostics.script_detected = script;
         if script && !verify_final {
@@ -289,8 +297,7 @@ pub(super) fn translate_excluding(
         };
         let retry_without_context = script || echoed || omitted;
         diagnostics.no_context_retry_attempted = retry_without_context;
-        let candidate = translate(
-            source,
+        let candidate = run(
             if retry_without_context {
                 &[]
             } else {
@@ -334,6 +341,46 @@ pub(super) fn translate_excluding(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_rates_are_aligned_before_review_including_on_retry() {
+        let source = "Read at 60 MB/s.";
+        let wrong = "60 메가비트/초에 도달했습니다.";
+        for retry in [false, true] {
+            let (out, trace) =
+                translate_checked_with(source, &[], true, Experiment::Default, |_, _, pass| {
+                    Ok(if retry && pass == TranslationPass::Standard {
+                        "속도는 20 MB/s입니다."
+                    } else {
+                        wrong
+                    }
+                    .into())
+                });
+            let text = out.unwrap();
+            assert_eq!(text, "60 메가바이트/초에 도달했습니다.");
+            assert_eq!(trace.retry_reason.is_some(), retry);
+            assert!(trace.review(source, &text).is_none());
+        }
+        let (out, _) = translate_excluding(
+            source,
+            &[],
+            true,
+            Experiment::Default,
+            &[],
+            &[("Read".into(), "읽기".into())],
+            |_, _, _| Ok(wrong.into()),
+        );
+        assert_eq!(out.unwrap(), wrong);
+
+        let (out, trace) = super::super::english::translate(
+            "업로드 속도가 80MB/s까지 나왔어요.",
+            &[],
+            true,
+            |_, _| Ok("It peaked at 80 Mbps.".into()),
+        );
+        assert_eq!(out.unwrap(), "It peaked at 80 MB/s.");
+        assert!(trace.retry_reason.is_none());
+    }
 
     #[test]
     fn only_a_whole_matched_name_can_skip_the_hangul_check() {

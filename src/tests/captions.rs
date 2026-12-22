@@ -2466,6 +2466,96 @@ fn confirmed_polite_korean_replies_do_not_wait_for_a_fragment() {
 }
 
 #[test]
+fn a_clipped_korean_action_waits_for_the_prohibition_or_confirmation() {
+    let now = Instant::now();
+    let mut c = Captions {
+        english_target: true,
+        ..Default::default()
+    };
+    let clipped = "승인을 받기 전에는 배포암.";
+    let full = "승인을 받기 전에는 배포하면 안 됩니다.";
+    let second = now + Duration::from_secs(1);
+    let third = second + Duration::from_secs(1);
+    c.ingest(1, 0, 1000, false, "승인을 받기", vec![], false, now);
+    assert!(c.next_translation(now + PREVIEW_INTERVAL).is_none());
+    c.ingest(1, 0, 2000, false, clipped, vec![], false, second);
+    assert!(c.next_translation(second + PREVIEW_INTERVAL).is_none());
+    assert_eq!(c.views()[0].english, clipped);
+    assert!(c.views()[0].status == CaptionStatus::Partial);
+    c.ingest(1, 0, 3000, false, full, vec![], false, third);
+    let work = c.next_translation_with_previews(third, true, true).unwrap();
+    assert_eq!(work.text, full);
+    assert!(!work.is_final);
+    let output = "Do not deploy before approval.";
+    assert!(c.translated(&work, Ok(output.into())));
+    c.ingest(1, 0, 3600, true, full, vec![], false, third);
+    assert!(c.next_translation(third).is_none());
+    assert_eq!(c.archive()[0].korean, output);
+    assert!(c.views()[0].status == CaptionStatus::Final);
+}
+
+#[test]
+fn a_clipped_condition_keeps_the_earlier_sentence_and_reports_final_failures() {
+    let now = Instant::now();
+    let mut c = Captions {
+        english_target: true,
+        ..Default::default()
+    };
+    let prefix = "먼저 자료를 읽으세요.";
+    let source = format!("{prefix} 회의가 끝나기 전에 제출.");
+    c.ingest(1, 0, 2400, false, &source, vec![], false, now);
+    let first = c.next_translation(now).unwrap();
+    assert_eq!(first.text, prefix);
+    let good = "Read the materials first.";
+    assert!(c.translated(&first, Ok(good.into())));
+    let later = now + UPDATE_INTERVAL;
+    c.ingest(1, 0, 2600, false, &source, vec![], false, later);
+    assert!(c.next_translation(later).is_none());
+    assert_eq!(c.views()[0].korean, good);
+    c.ingest(1, 0, 2800, true, &source, vec![], false, later);
+    let work = c.next_translation(later).unwrap();
+    assert!(work.is_final);
+    assert_eq!(work.text, source);
+    assert!(c.translated(&work, Err(crate::translation::INVALID_ENGLISH.into())));
+    assert!(c.views()[0].status == CaptionStatus::Uncertain);
+    assert_eq!(c.views()[0].korean, good);
+    assert_eq!(c.views()[0].reason, crate::translation::INVALID_ENGLISH);
+}
+
+#[test]
+fn ordinary_korean_predicates_keep_their_first_preview() {
+    for clipped in [
+        "회의가 끝나기 전에",
+        "업무를 마치기 전에는 퇴근하면",
+        "업무를 마치기 전에는 퇴근하면 안",
+        "집에 가기 전에 연락하지 못",
+    ] {
+        assert!(pending_korean_before(clipped), "{clipped}");
+    }
+    for text in [
+        "다 같이 해요.",
+        "늦기 전에 와.",
+        "집에 가기 전에 쉬자.",
+        "시작하기 전에는 기다려요.",
+        "회의가 끝나기 전에는 제출합니다.",
+        "시작하기 전에 확인했나요?",
+    ] {
+        let now = Instant::now();
+        let mut c = Captions {
+            english_target: true,
+            ..Default::default()
+        };
+        c.ingest(1, 0, 1500, false, text, vec![], false, now);
+        let ready = if text.ends_with('?') {
+            now + PREVIEW_INTERVAL
+        } else {
+            now
+        };
+        assert_eq!(c.next_translation(ready).unwrap().text, text);
+    }
+}
+
+#[test]
 fn clipped_topic_drafts_preserve_the_source_and_release_the_full_clause() {
     let now = Instant::now();
     for (anchor, draft, topic, full) in [

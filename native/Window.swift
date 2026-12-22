@@ -82,15 +82,15 @@ enum CueMeetingCommand {
     case "ptt_permission":
       self = .permission
       return
-    case "remove_profile", "remove_current_profile", "clear_models":
+    case "remove_profile", "remove_current_profile", "clear_models", "clear_partials":
       guard let token = payload["token"] as? String,
         token.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
       else { return nil }
       request["token"] = token
-      if type == "clear_models" { break }
+      if type == "clear_models" || type == "clear_partials" { break }
       fallthrough
     case "install_models", "download_models", "pause_install", "resume_install", "cancel_install",
-      "verify_models", "benchmark_models", "activate_profile":
+      "verify_models", "trial_models", "benchmark_models", "activate_profile":
       guard let id = payload["id"] as? String,
         id.utf8.count <= 64,
         id.range(of: #"\A[a-z][a-z0-9_-]*\z"#, options: .regularExpression) != nil
@@ -204,6 +204,7 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
   WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate
 {
   private let html: String
+  private let companion: Bool
   private let callback: CueCallback
   private lazy var shortcut = CueShortcut(
     preview: { [weak self] session, key, down in
@@ -219,9 +220,9 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
   private var interfaceReady = false
   private var titleDragView: CueTitleDragView?
   private let acceptedMessages: Set<String> = [
-    "ready", "start", "stop", "cancel_to_home", "toggle_system", "toggle_microphone",
+    "ready", "start", "stop", "share_chrome", "cancel_to_home", "toggle_system", "toggle_microphone",
     "load_older_captions", "load_newer_captions", "pause_caption_follow", "show_latest_captions",
-    "analyze_device", "reveal_models", "set_theme",
+    "analyze_device", "clear_performance", "reveal_models", "set_theme",
     "choose_model_folder", "restore_model_folder",
     "open_permissions", "open_microphone_permissions", "refresh", "retry_system",
     "retry_microphone",
@@ -268,9 +269,10 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
     webView?.loadHTMLString(source, baseURL: nil)
   }
 
-  init(html: String, callback: @escaping CueCallback) {
+  init(html: String, callback: @escaping CueCallback, companion: Bool) {
     self.html = html
     self.callback = callback
+    self.companion = companion
     super.init()
   }
 
@@ -318,8 +320,13 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
     makeMenu()
     applyTheme(theme)
     loadInterface()
-    window.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
+    if companion {
+      // Starting translation from a tab must leave the browser in front.
+      window.orderBack(nil)
+    } else {
+      window.makeKeyAndOrderFront(nil)
+      NSApp.activate(ignoringOtherApps: true)
+    }
   }
 
   private var englishUI = false
@@ -576,17 +583,7 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    // Return from AppKit's loop so Rust can stop capture and join its workers.
-    DispatchQueue.main.async {
-      sender.stop(nil)
-      if let wake = NSEvent.otherEvent(
-        with: .applicationDefined, location: .zero, modifierFlags: [],
-        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, subtype: 0,
-        data1: 0, data2: 0)
-      {
-        sender.postEvent(wake, atStart: false)
-      }
-    }
+    ctWindowStop()
     return .terminateCancel
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
@@ -612,19 +609,37 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
 @_cdecl("ct_window_run")
 public func ctWindowRun(
   _ html: UnsafePointer<CChar>?,
-  _ callback: @escaping @convention(c) (UnsafePointer<CChar>?) -> Void
+  _ callback: @escaping @convention(c) (UnsafePointer<CChar>?) -> Void,
+  _ companion: Bool
 ) {
   guard let html else { return }
   precondition(Thread.isMainThread, "ct_window_run must run on the main thread")
   let application = NSApplication.shared
   application.setActivationPolicy(.regular)
-  let controller = CueWindowController(html: String(cString: html), callback: callback)
+  let controller = CueWindowController(
+    html: String(cString: html), callback: callback, companion: companion)
   cueWindowController = controller
   application.delegate = controller
   application.run()
   application.delegate = nil
   controller.close()
   cueWindowController = nil
+}
+
+// Both closing the window and disconnecting Chrome return through ctWindowRun.
+@_cdecl("ct_window_stop")
+public func ctWindowStop() {
+  DispatchQueue.main.async {
+    guard cueWindowController != nil else { return }
+    NSApp.stop(nil)
+    if let wake = NSEvent.otherEvent(
+      with: .applicationDefined, location: .zero, modifierFlags: [],
+      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil, subtype: 0,
+      data1: 0, data2: 0)
+    {
+      NSApp.postEvent(wake, atStart: false)
+    }
+  }
 }
 
 @_cdecl("ct_window_send")

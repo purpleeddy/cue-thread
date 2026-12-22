@@ -4,6 +4,7 @@
 - `support/silero_vad.onnx`는 [Silero VAD](https://github.com/snakers4/silero-vad)의 일부입니다. [MIT 라이선스 원문](../support/Silero-LICENSE.txt)을 확인하세요.
 - `ui/speaker-avatars.svg`는 [DiceBear의 Clay](https://www.dicebear.com/styles/clay/)를 사용합니다. [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)이 적용됩니다.
 - `support/sample.pcm`과 `docs/pipeline.html`의 내장 WAV는 Vassil Panayotov, Guoguo Chen, Daniel Povey, Sanjeev Khudanpur가 제작한 [LibriSpeech test-clean](https://www.openslr.org/12/)의 발화 `8230-279154-0023`을 사용합니다. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)에 따라 배포됩니다. 원본을 16 kHz 모노 부호 있는 16비트 PCM으로 변환하고 무음을 추가해 6.8초로 맞췄습니다.
+- 성능 검사에 Google의 [FLEURS](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data) 음성 세 개를 사용합니다. 영어 개발 세트의 `11150113890463037787.wav`를 `sample-en-2.pcm`으로, 한국어 테스트 세트의 `375683238417481119.wav`와 `14980373215145777914.wav`를 각각 `sample-ko-1.pcm`, `sample-ko-2.pcm`으로 변환했습니다. 첫 번째 영어 추가 음성과 첫 번째 한국어 음성은 작은 녹음 음량을 보정했습니다. 모두 16 kHz 모노 부호 있는 16비트 PCM이며 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)에 따라 배포합니다.
 
 별도로 내려받는 모델 가중치와 평가 데이터에는 각각의 라이선스가 적용됩니다. 앱 소스 코드 라이선스는 이 자료에 대한 권리를 부여하지 않습니다.
 

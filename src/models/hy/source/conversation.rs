@@ -1,6 +1,6 @@
 //! Narrow reading aids for dialogue. Rewrites apply to the translator's
 //! copy only. Quoted speech and matching user terminology stay untouched.
-use super::{LazyLock, Pattern, Regex, recent, replace_if};
+use super::{LazyLock, Pattern, Regex, recent, replace, replace_if};
 
 const WEEKDAY: &str = r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)";
 const CLOCK_TIME: &str = concat!(
@@ -39,7 +39,21 @@ pub(super) fn clarify(source: &mut String, context: &[&str]) {
     deadline(source, context);
 }
 
+// Someone unable to be here in person may still attend remotely.
+// Require an immediately following request to record the absence.
+pub(super) fn absence_notice() -> &'static Pattern {
+    rx!(
+        i,
+        concat!(
+            r"\b(can['’]t|cannot|won['’]t) be here",
+            r"((?: today| tomorrow| tonight| this (?:morning|afternoon|evening))?[.,!] ",
+            r"(?:so,? )?(?:please |just to )?(?:note|record) (?:his|her|their|my|our) apologies(?:[.!?]|\s*\z))"
+        )
+    )
+}
+
 fn scheduling(source: &mut String, context: &[&str]) {
+    replace(source, absence_notice(), "$1 attend$2");
     // A bare imperative can become the speaker's promise to wait. Keep
     // its addressee and any following exception or deadline unchanged.
     if !source.ends_with('?') {
@@ -278,6 +292,16 @@ fn connection(source: &mut String, context: &[&str]) {
 }
 
 fn discussion(source: &mut String, context: &[&str]) {
+    let ice = rx!(i, r"\bbreak the ice\b");
+    if ice.is_match(source) {
+        let turns = recent(source, context);
+        if rx!(i, r"\b(?:introduce (?:yourself|yourselves|ourselves)|introductions?|say your name|small talk|meet and greet)\b")
+            .is_match(&turns)
+            && !rx!(i, r"\b(?:frozen|lake|pond|river|snow|hammer|skating|fishing)\b").is_match(&turns)
+        {
+            replace_if(source, ice, rx!(r"^(?:[.!?,]|\s*\z)"), "ease the awkwardness");
+        }
+    }
     replace_if(
         source,
         rx!(
@@ -415,6 +439,39 @@ fn call_idioms(source: &mut String, context: &[&str]) {
 mod tests {
     fn translated_copy(text: &str, context: &[&str]) -> String {
         super::super::meeting_source(text, context).0
+    }
+
+    #[test]
+    fn introductions_and_attendance_need_local_evidence() {
+        let ice = "We need to break the ice.";
+        assert_eq!(
+            translated_copy(ice, &["Let's introduce ourselves."]),
+            "We need to ease the awkwardness."
+        );
+        assert_eq!(
+            translated_copy("She can't be here today. Please note her apologies.", &[]),
+            "She can't attend today. Please note her apologies."
+        );
+        for (line, previous) in [
+            (ice, ""),
+            (ice, "Say your name before you step on the frozen lake."),
+            (
+                "Please break the ice with a hammer.",
+                "Let's introduce ourselves.",
+            ),
+            ("He can't be here. He is still overseas.", ""),
+            (
+                "She can't be here. Please note her apologies for the delay.",
+                "",
+            ),
+            (
+                "She can't be here today, but she'll join remotely. Please note her apologies.",
+                "",
+            ),
+            ("The sign says “break the ice.”", "Say your name."),
+        ] {
+            assert_eq!(translated_copy(line, &[previous]), line);
+        }
     }
 
     #[test]

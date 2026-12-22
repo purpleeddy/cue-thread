@@ -29,6 +29,7 @@ pub(super) struct Model {
     encoder: Encoder,
     decoder: Decoder,
     tokenizer: Tokenizer,
+    compact_17: bool,
 }
 
 #[derive(Default)]
@@ -51,6 +52,18 @@ struct Acoustics {
     samples: usize,
     audio: tensor::Array,
     length: i32,
+}
+
+impl State {
+    // The 1.7B 4-bit decoder can fill the entire draft with English before
+    // hearing two seconds of Korean. Reverify that prefix on the fourth
+    // scheduled update. This uses the normal bounded draft and no extra pass.
+    fn long_early_draft(&self, samples: usize) -> bool {
+        self.updates == 3
+            && !self.korean
+            && self.ids.len() > streaming::MAX_DRAFT
+            && (2 * super::RATE..=3 * super::RATE).contains(&samples)
+    }
 }
 
 impl Model {
@@ -94,6 +107,7 @@ impl Model {
     pub(super) fn load(root: &std::path::Path) -> Result<Self> {
         let mut weights = weights::Weights::open(root)?;
         Ok(Self {
+            compact_17: weights.text == 2048 && weights.bits == 4,
             mel: Mel::new(),
             tokenizer: Tokenizer::load(root)?,
             encoder: Encoder::load(&mut weights).map_err(|_| LOAD_ERROR)?,
@@ -138,9 +152,10 @@ impl streaming::Model for Model {
         // audio, without adding a decode or forcing English into Korean.
         let reconsider = language.is_none()
             && limit == 256
-            && streaming::english_captions()
-            && samples.len() <= 3 * super::RATE
-            && tokenizer::third_language(&s.ids);
+            && ((self.compact_17 && context.is_empty() && s.long_early_draft(samples.len()))
+                || (streaming::english_captions()
+                    && samples.len() <= 3 * super::RATE
+                    && tokenizer::third_language(&s.ids)));
         let draft = if s.updates >= 2 && !reconsider {
             self.tokenizer
                 .rollback(&mut s.ids, streaming::revision(language, s.korean))
@@ -180,6 +195,28 @@ mod tests {
     use super::encoder::{TOKENS, WINDOW};
     use super::streaming::Model as _;
     use super::{Model, State};
+
+    #[test]
+    fn early_language_check_is_bounded_to_one_oversized_draft() {
+        let mut s = State {
+            updates: 3,
+            ids: vec![1; super::streaming::MAX_DRAFT + 1],
+            ..Default::default()
+        };
+        assert!(s.long_early_draft(32_000));
+        assert!(s.long_early_draft(40_000));
+        assert!(!s.long_early_draft(24_000));
+        assert!(!s.long_early_draft(64_000));
+        s.updates += 1;
+        assert!(!s.long_early_draft(40_000));
+        s.updates -= 1;
+        s.korean = true;
+        assert!(!s.long_early_draft(32_000));
+        s.korean = false;
+        s.ids.pop();
+        assert!(!s.long_early_draft(32_000));
+    }
+
     #[test]
     #[ignore = "set CUETHREAD_TEST_ASR to a Qwen checkpoint and build native libraries"]
     fn prompt_recheck_reuses_only_the_same_complete_audio() {

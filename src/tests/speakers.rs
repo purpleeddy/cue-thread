@@ -2,6 +2,33 @@ use super::*;
 use std::collections::HashSet;
 
 #[test]
+fn brief_enrollment_requires_two_consistent_and_distinct_halves() {
+    let mut voices = Voices::default();
+    let voice = |x: f32| vec![x, (1.0 - x * x).sqrt()];
+    voices.classify(voice(1.0), Sample::Full).unwrap();
+    let pcm = vec![0; 3_600 * SAMPLES_PER_MS];
+    let check = |a, b| {
+        let mut halves = [a, b].into_iter();
+        voices
+            .distinct_halves(&voice(0.4), &pcm, |_| Ok(halves.next().unwrap()))
+            .unwrap()
+    };
+    assert!(check(voice(0.41), voice(0.2)));
+    assert!(!check(voice(0.41), voice(0.36)));
+    assert!(!check(voice(0.6), voice(0.0)));
+    assert!(!check(voice(0.25), vec![0.0, -1.0]));
+    assert!(!check(voice(0.25), Vec::new()));
+    let skip = |_: &[i16]| panic!("skip additional inference");
+    assert!(!voices.distinct_halves(&voice(0.51), &pcm, skip).unwrap());
+    assert!(
+        !voices
+            .distinct_halves(&voice(0.4), &pcm[..16_000], skip)
+            .unwrap()
+    );
+    assert_eq!(voices.profiles.len(), 1);
+}
+
+#[test]
 fn optional_speech_gate_does_not_run_without_a_profile_or_change_learning() {
     assert!(speech_supported_label(None, || panic!("no assigned label")).is_none());
     let mut voices = Voices::default();
@@ -331,7 +358,7 @@ fn a_handoff_requires_two_confident_voices_and_never_changes_profiles() {
     for tail in [first.clone(), ambiguous, vec![0., 0., 1.], Vec::new()] {
         assert!(
             !voices
-                .handoff(&first, &pcm, Stage::Final, |_| Ok(tail))
+                .handoff(&first, &pcm, Stage::Final, |_| Ok(tail.clone()))
                 .unwrap()
         );
     }
@@ -369,17 +396,56 @@ fn a_competing_voice_at_the_end_can_withhold_a_preview() {
         voices
             .handoff(&competing, &pcm, Stage::Preview, |tail| {
                 assert_eq!(tail.len(), MIN_UTTERANCE_MS as usize * SAMPLES_PER_MS);
-                Ok(right)
+                Ok(right.clone())
             })
             .unwrap()
     );
     for tail in [left, vec![1., 1.], Vec::new()] {
         assert!(
             !voices
-                .handoff(&competing, &pcm, Stage::Preview, |_| Ok(tail))
+                .handoff(&competing, &pcm, Stage::Preview, |_| Ok(tail.clone()))
                 .unwrap()
         );
     }
+    assert_eq!(voices.profiles, before);
+}
+
+#[test]
+fn disjoint_windows_catch_a_handoff_even_when_the_later_voice_dominates() {
+    let mut voices = Voices::default();
+    let a = vec![1., 0., 0.];
+    let b = vec![0., 1., 0.];
+    voices.classify(a.clone(), Sample::Full).unwrap();
+    voices.classify(b.clone(), Sample::Full).unwrap();
+    let before = voices.profiles.clone();
+    let pcm = [1, 1, 1, 2, 2, 2];
+    assert!(
+        voices
+            .disjoint_handoff(&b, &pcm, 3, Stage::Final, |samples| {
+                Ok(if samples[0] == 1 {
+                    a.clone()
+                } else {
+                    b.clone()
+                })
+            })
+            .unwrap()
+    );
+    assert!(
+        !voices
+            .disjoint_handoff(&b, &pcm, 3, Stage::Final, |_| Ok(b.clone()))
+            .unwrap()
+    );
+    let mut calls = 0;
+    assert!(
+        voices
+            .disjoint_handoff(&b, &pcm, 3, Stage::Preview, |samples| {
+                calls += 1;
+                assert_eq!(samples, [2, 2, 2]);
+                Ok(vec![0., 0., 1.])
+            })
+            .unwrap()
+    );
+    assert_eq!(calls, 1);
     assert_eq!(voices.profiles, before);
 }
 

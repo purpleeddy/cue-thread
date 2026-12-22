@@ -1,6 +1,60 @@
 use super::*;
 
 #[test]
+fn installing_or_resuming_a_shared_component_cannot_revive_a_missing_default() {
+    for id in ["balanced", "accurate"] {
+        let f = Fixture::new();
+        f.install("light");
+        // Both pairs supply the translator missing from balanced.
+        let stale = json!({"active":{"id":"balanced"},"previous":{"id":"light"},"other":1});
+        f.select(stale.clone());
+        if id == "accurate" {
+            f.run("stage", id).unwrap();
+            assert_eq!(f.state(), stale);
+        }
+        let scan = f.install(id);
+        assert!(scan["paths"]["balanced"].is_object());
+        assert_eq!(f.state()["active"]["id"], "light");
+        assert_eq!(f.state()["previous"], stale["previous"]);
+        assert_eq!(f.state()["other"], 1);
+    }
+}
+
+#[test]
+fn unrelated_and_cancelled_installs_leave_choices_untouched_until_publication() {
+    let f = Fixture::new();
+    let stale = json!({"active":{"id":"balanced"}});
+    f.select(stale.clone());
+    f.install("light"); // Only the shared recognizer is present.
+    assert_eq!(f.state(), stale);
+    f.run("stage", "balanced").unwrap();
+    f.run("cancel", "balanced").unwrap();
+    assert_eq!(f.state(), stale);
+    f.reply("hy18q8", b"broken", None);
+    assert!(matches!(f.run("install", "balanced"), Err(Error::Hash)));
+    assert_eq!(f.state(), stale);
+    f.install("balanced");
+    assert_eq!(f.state()["active"], false);
+}
+
+#[test]
+fn cancelling_an_interrupted_repair_keeps_the_working_fallback() {
+    let f = Fixture::new();
+    f.install("light");
+    f.install("balanced");
+    f.select(json!({"active":{"id":"balanced"},"previous":{"id":"light"}}));
+    fs::rename(
+        f.root.join("components/hy18q8"),
+        f.root.join("components/.hy18q8.previous"),
+    )
+    .unwrap();
+    assert_eq!(f.status("balanced")["installed"], false);
+    let scan = f.run("cancel", "balanced").unwrap();
+    assert!(scan["paths"]["balanced"].is_object());
+    assert_eq!(f.state()["active"]["id"], "light");
+}
+
+#[test]
 fn verify_only_checks_existing_files_then_repairs_only_bad_components() {
     let f = Fixture::new();
     write(&f.partial("qwen17"), b"qw");

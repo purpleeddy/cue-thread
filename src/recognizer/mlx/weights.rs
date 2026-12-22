@@ -10,7 +10,7 @@ pub(super) struct Weights {
     pub audio: i32,
     pub layers: usize,
     pub text: i32,
-    bits: i32,
+    pub bits: i32,
     shard: Shard,
 }
 

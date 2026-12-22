@@ -115,14 +115,14 @@ private func testModelActions() {
     NSNull(), 1, true, [token], "", String(token.dropLast()), token + "0", token + "\n",
     token.uppercased(), String(repeating: "x", count: 64),
   ]
-  for action in ["remove_profile", "remove_current_profile", "clear_models"] {
+  for action in ["remove_profile", "remove_current_profile", "clear_models", "clear_partials"] {
     let base = ["type": action, "id": "speaker"]
     precondition(CueMeetingCommand(base) == nil)
     for invalid in badTokens {
       precondition(CueMeetingCommand(["type": action, "id": "speaker", "token": invalid]) == nil)
     }
     var expected = ["type": action, "token": token]
-    if action != "clear_models" {
+    if action != "clear_models" && action != "clear_partials" {
       precondition(CueMeetingCommand(expected) == nil)
       let badIDs: [Any] = [
         NSNull(), 42, "", "../file", "speaker\n", String(repeating: "x", count: 65),
@@ -140,9 +140,10 @@ private func testModelActions() {
   }
   for action in [
     "install_models", "download_models", "pause_install", "resume_install", "cancel_install",
-    "verify_models", "benchmark_models", "activate_profile",
+    "verify_models", "trial_models", "benchmark_models", "activate_profile",
   ] {
     let expected = ["type": action, "id": "future_v2-3"]
+    precondition(CueMeetingCommand(["type": action, "id": "../file"]) == nil)
     for input in [expected, expected.merging(["token": token]) { $1 }] {
       guard case .request(let request) = CueMeetingCommand(input) else { fatalError(action) }
       precondition(request as? [String: String] == expected)

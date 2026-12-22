@@ -1,5 +1,5 @@
 //! One optional comparison, never an inferred speed grade or an installation.
-use super::{CpuBudget, Device, GIB};
+use super::{CpuBudget, Device};
 use crate::catalog;
 use serde_json::Value;
 
@@ -19,7 +19,7 @@ impl Device {
         if !self.cpu_observed()
             || self.resource_warning().is_some()
             || self.metal_issue().is_some()
-            || self.cores < 4
+            || self.cores < CpuBudget::LIGHT.cores
             || (!self.cpu_only
                 && (self.budget == 0
                     || self.cpu_ns == 0
@@ -36,6 +36,8 @@ impl Device {
                 || !catalog::is_profile(id)
                 || p["available"] != true
                 || p["failed"] == true
+                || p["needs_review"] == true
+                || p["usage_warning"].is_string()
                 || !p["slow"].is_null()
                 || p["suitability"] != "unknown"
                 || !super::recommendation::enough_disk(p, free)
@@ -51,12 +53,7 @@ impl Device {
             }
             // Use the sizes of this platform's resolved components. In particular
             // CPU Qwen and Metal Qwen share profile IDs, not runtime footprints.
-            let reserve =
-                if self.cpu_only && matches!(p["qwen"].as_str(), Some("qwen17cpu" | "qwen06cpu")) {
-                    GIB
-                } else {
-                    0
-                };
+            let reserve = catalog::runtime_reserve(p["qwen"].as_str().unwrap_or_default());
             p["asr_bytes"]
                 .as_u64()
                 .and_then(|a| a.checked_add(p["mt_bytes"].as_u64()?))
@@ -80,6 +77,9 @@ impl Device {
             if lookup(recommended).is_some_and(|r| r["suitability"] == "measured_good") {
                 return None;
             }
+            if super::recommendation::delayed_input(p) {
+                return None;
+            }
             if super::recommendation::tight_recognition(p) {
                 let (small, turbo) = match p["hy"].as_str()? {
                     "hy18q4" => (SMALL, TURBO),
@@ -89,7 +89,9 @@ impl Device {
                 return match p["qwen"].as_str()? {
                     "wsmall" => None,
                     "turbo" => pick(&[small], "recognition"),
-                    _ if self.cpu_only && self.available < 7 * GIB => pick(&[small], "recognition"),
+                    _ if self.cpu_only && self.available < CpuBudget::LIGHT.estimated => {
+                        pick(&[small], "recognition")
+                    }
                     _ => pick(&[turbo, small], "recognition"),
                 };
             }
@@ -107,7 +109,7 @@ impl Device {
             // Do not turn missing telemetry, disk errors or an engine failure
             // into a low-memory diagnosis.
             if self.cpu_only
-                && self.available < 7 * GIB
+                && self.available < CpuBudget::LIGHT.estimated
                 && (active.is_empty() || catalog::PRESETS.contains(&active))
                 && lookup("light").is_some_and(|p| p["available"] == true && p["failed"] != true)
             {
@@ -140,28 +142,58 @@ impl Device {
         }
     }
 
-    // Preserve the current quick pick and recommendation even when both are
-    // custom. A test occupies one of the four existing comparison slots.
-    pub(crate) fn include_trial(
+    // A comparison is still useful when today's load rules out a speed test.
+    // Keep the smallest pair discoverable without changing its grade or action.
+    pub(crate) fn memory_saver(&self) -> &'static str {
+        if self.cpu_only
+            && ((self.total > 0 && self.nominal_gib() <= 8)
+                || (1..CpuBudget::LIGHT.estimated).contains(&self.available)
+                || (1..CpuBudget::LIGHT.cores).contains(&self.cores))
+        {
+            SMALL
+        } else {
+            ""
+        }
+    }
+
+    // The current quick pick, recommendation and trial take priority over
+    // the optional low-memory comparison. Never add a fifth slot.
+    pub(crate) fn include_alternatives(
         mut tiers: Vec<&'static str>,
         recommended: &str,
         current: &str,
         trial: &str,
+        memory_saver: &str,
+        profiles: &[Value],
     ) -> Vec<&'static str> {
-        if !trial.is_empty()
-            && let Some(id) = catalog::ids().find(|&id| id == trial)
-            && !tiers.contains(&id)
-        {
-            if tiers.len() >= 4
-                && let Some(pos) = tiers
-                    .iter()
-                    .rposition(|&t| t != "light" && t != recommended && t != current)
-            {
+        if trial.is_empty() && memory_saver.is_empty() {
+            return tiers;
+        }
+        let pinned = ["light", recommended, current, trial];
+        if !memory_saver.is_empty() {
+            tiers.retain(|id| {
+                pinned.contains(id)
+                    || !profiles
+                        .iter()
+                        .any(|p| p["id"] == *id && p["suitability"] == "unsupported")
+            });
+        }
+        for extra in [trial, memory_saver] {
+            if extra.is_empty() || tiers.contains(&extra) {
+                continue;
+            }
+            let Some(id) = catalog::ids().find(|&id| id == extra) else {
+                continue;
+            };
+            if tiers.len() >= 4 {
+                let Some(pos) = tiers.iter().rposition(|t| !pinned.contains(t)) else {
+                    break;
+                };
                 tiers.remove(pos);
             }
             tiers.push(id);
-            tiers.sort_by_key(|t| catalog::ids().position(|id| id == *t));
         }
+        tiers.sort_by_key(|t| (*t != memory_saver, catalog::ids().position(|id| id == *t)));
         tiers
     }
 }

@@ -42,7 +42,8 @@ function Invoke-CueThreadCheck([string]$Flag) {
             $result.summary = $scan | Select-Object device,free_bytes,active,recommended,trial,trial_reason,model_folder_available,speaker
             $result.profiles = @($scan.profiles |
                 Where-Object { $_.id -in @('light','wsmall_hy18q4',$scan.active,$scan.trial,$scan.recommended) } |
-                Select-Object id,installed,asr_installed,mt_installed,suitability,failed,slow,limited,asr_ratio,first_ms,final_ms)
+                Select-Object id,available,installed,asr_installed,mt_installed,required_bytes,suitability,evidence,sample_scope,failed,needs_review,content_warning,usage_warning,slow,limited,asr_ratio,source_ms,request_ms,first_ms,final_ms,
+                    @{Name='in_comparison'; Expression={ if ($null -ne $scan.tiers) { $_.id -in $scan.tiers } }})
         }
         return $result
     } catch {
@@ -65,6 +66,9 @@ $stage = if ($window.webview2Error) { 'check_webview2' }
             else { 'no_active_install' }
         }
         elseif ($active[0].failed) { 'previous_model_test_failed' }
+        elseif ($active[0].needs_review) { 'sample_translation_unverified' }
+        elseif ($active[0].content_warning) { 'sample_content_warning' }
+        elseif ($active[0].usage_warning -in @('recognition','translation')) { 'previous_sessions_delayed' }
         elseif ($active[0].slow) { 'previous_model_test_slow' }
         elseif ($active[0].limited) { 'previous_model_test_limited' }
         elseif ($null -eq $active[0].slow -or $active[0].asr_ratio -le 0 -or

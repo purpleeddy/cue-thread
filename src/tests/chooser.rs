@@ -231,6 +231,93 @@ fn changing_or_losing_the_base_resets_the_quick_choice_but_keeps_pins() {
 }
 
 #[test]
+fn failed_base_diagnostic_preserves_a_working_quick_pick_without_fallback() {
+    for flag in ["failed", "needs_review"] {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join("translations.json");
+        let mut chooser = Chooser::default();
+        chooser.load(Some(dir.path().into()));
+        let mut data = installed_catalog("light", "");
+        chooser.inventory(&data);
+        select(&mut chooser, "local:hy18q8", 0);
+        chooser.start();
+        let before = chooser.profile_at(0).unwrap();
+        assert!(before.allow_fallback);
+        let saved = std::fs::read(&prefs).unwrap();
+
+        assert_eq!(data["profiles"][0]["id"], "light");
+        data["profiles"][0][flag] = true.into();
+        chooser.inventory(&data);
+        assert!(!chooser.profile_at(0).unwrap().allow_fallback);
+        chooser.fallback(&before);
+        assert_eq!(chooser.local_profile(), Some("balanced"));
+        assert_eq!(std::fs::read(&prefs).unwrap(), saved);
+
+        let mut restored = Chooser::default();
+        restored.load(Some(dir.path().into()));
+        let profiles = data["profiles"].as_array().unwrap();
+        assert_eq!(
+            effective_profile(profiles, "light", restored.preferred_pair()),
+            "balanced"
+        );
+        restored.inventory(&data);
+        restored.start();
+        let view = restored.view();
+        assert_eq!(view["selected"], "local:hy18q8");
+        assert_eq!(view["local_profile"], "balanced");
+        assert_eq!(view["default_local"], "");
+        assert_eq!(restored.session_profile(), Some("balanced"));
+        let choice = restored.profile_at(0).unwrap();
+        assert_eq!(choice.id, "balanced");
+        assert!(!choice.allow_fallback);
+        restored.fallback(&choice);
+        select(&mut restored, "local:hy18q4", 1);
+        assert_eq!(restored.view(), view);
+        assert_eq!(std::fs::read(&prefs).unwrap(), saved);
+
+        data["profiles"][0][flag] = false.into();
+        restored.inventory(&data);
+        restored.start();
+        let choice = restored.profile_at(0).unwrap();
+        assert!(choice.allow_fallback);
+        restored.fallback(&choice);
+        assert_eq!(restored.local_profile(), Some("light"));
+    }
+}
+
+#[test]
+fn a_saved_quick_pick_requires_an_installed_supported_base_and_a_valid_pair() {
+    for (index, key, value) in [
+        (0, "installed", json!(false)),
+        (0, "available", json!(false)),
+        (0, "suitability", json!("unsupported")),
+        (1, "failed", json!(true)),
+        (1, "needs_review", json!(true)),
+        (1, "qwen", json!("different")),
+    ] {
+        let mut chooser = Chooser::default();
+        let mut data = inventory();
+        data["profiles"].as_array_mut().unwrap().truncate(2);
+        chooser.inventory(&data);
+        select(&mut chooser, "local:l", 0);
+        data["profiles"][0]["failed"] = true.into();
+        data["profiles"][index][key] = value;
+        assert_eq!(
+            effective_profile(
+                data["profiles"].as_array().unwrap(),
+                "small",
+                chooser.preferred_pair()
+            ),
+            "small"
+        );
+        chooser.inventory(&data);
+        assert_eq!(chooser.local_profile(), None);
+        assert_eq!(chooser.view()["selected"], "");
+        assert!(chooser.profile_at(0).is_none());
+    }
+}
+
+#[test]
 fn a_corrected_utterance_keeps_the_model_at_its_first_onset() {
     let mut chooser = Chooser::default();
     chooser.inventory(&inventory());
@@ -331,7 +418,7 @@ fn packaged_worker_switches_installed_translators_without_activating_a_new_base(
     let selection = root.join("selection.json");
     let before = std::fs::read(&selection).unwrap();
     let mut chooser = Chooser::default();
-    chooser.inventory(&crate::setup::report().unwrap());
+    chooser.inventory(&crate::setup::report(Vec::new()).unwrap());
     assert!(chooser.local.len() > 1);
     let (commands, queue) = mpsc::channel();
     let (events, replies) = mpsc::channel();
@@ -401,11 +488,31 @@ fn packaged_worker_switches_installed_translators_without_activating_a_new_base(
 }
 
 #[test]
+fn a_manual_memory_saver_survives_a_quick_pick_without_becoming_a_trial() {
+    let mut chooser = Chooser::default();
+    let mut data = installed_catalog("light", "");
+    data["tiers"] = json!(["wsmall_hy18q4", "light", "balanced"]);
+    data["memory_saver"] = json!("wsmall_hy18q4");
+    data["trial"] = json!("");
+    chooser.inventory(&data);
+    select(&mut chooser, "local:hy7iq2", 0);
+    chooser.sync_comparison(&mut data);
+    assert_eq!(
+        data["tiers"],
+        json!(["wsmall_hy18q4", "light", "balanced", "qwen06_hy7iq2"])
+    );
+    assert_eq!(data["trial"], "");
+    assert_eq!(data["recommended"], "");
+    assert_eq!(data["active"], "light");
+}
+
+#[test]
 fn trial_stays_visible_when_a_quick_pick_changes_the_comparison() {
     let mut chooser = Chooser::default();
     let mut data = installed_catalog("efficient", "accurate");
     data["tiers"] = json!(["light", "efficient", "accurate", "turbo_hy18q4"]);
     data["trial"] = json!("turbo_hy18q4");
+    data["memory_saver"] = json!("wsmall_hy18q4");
     chooser.inventory(&data);
     select(&mut chooser, "local:hy7q8", 0);
     chooser.sync_comparison(&mut data);

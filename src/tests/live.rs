@@ -290,7 +290,7 @@ fn rejected_final_withdraws_the_preview_without_feeding_the_next_turn() {
             }
         ]
     ));
-    assert!(decoder.hypothesis.is_empty());
+    assert!(decoder.draft.hypothesis.is_empty());
     assert!(decoder.recent.is_empty());
 }
 
@@ -1353,8 +1353,8 @@ fn a_pause_only_nudges_a_current_draft_and_does_not_close_the_gate() {
         decoder.gate.vad = None;
         decoder.gate.settings = GateSettings::default();
         decoder.speaking = true;
-        decoder.hypothesis = text.into();
-        decoder.preview_through_ms = through;
+        decoder.draft.hypothesis = text.into();
+        decoder.draft.preview_through_ms = through;
         decoder.behind = behind;
         let events = RefCell::new(Vec::new());
         for i in 0..5 {
@@ -1393,8 +1393,8 @@ fn punctuation_on_a_stale_decode_cannot_split_the_current_clause() {
         decoder.gate.open = true;
         decoder.gate.recent_voice_level = 3_000.;
         decoder.gate.strong_until_ms = 12_000;
-        decoder.hypothesis = "We agree.".into();
-        decoder.preview_through_ms = through;
+        decoder.draft.hypothesis = "We agree.".into();
+        decoder.draft.preview_through_ms = through;
         for time in [8_000, 8_080] {
             decoder
                 .push(&mut model, time, &[0; 1280], &|_| true)
@@ -1442,8 +1442,8 @@ fn a_quiet_question_handoff_is_scoped_and_does_not_create_artificial_silence() {
         decoder.gate.open = true;
         decoder.gate.recent_voice_level = 2_000.;
         decoder.gate.strong_until_ms = 12_000;
-        decoder.hypothesis = "설명해 주실 수 있나요?".into();
-        decoder.preview_through_ms = 4200;
+        decoder.draft.hypothesis = "설명해 주실 수 있나요?".into();
+        decoder.draft.preview_through_ms = 4200;
         let quiet = RefCell::new(None);
         for time in [4000, 4080, 4160, 4240] {
             decoder

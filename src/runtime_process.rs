@@ -11,16 +11,23 @@ use std::{os::unix::process::CommandExt, time::Duration};
 
 const MAX_LINE: usize = 1_500_000;
 
+#[cfg(unix)]
+fn disable_core_dumps() -> std::io::Result<()> {
+    let limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: The limit is initialized and lives through the call.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub(crate) fn run_worker(worker: fn() -> i32) -> ! {
     #[cfg(unix)]
     {
-        let limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: The limit is initialized and lives through the call. Only
-        // this process is affected. getppid has no pointer arguments.
-        if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } != 0 {
+        if disable_core_dumps().is_err() {
             std::process::exit(1);
         }
         // A model may be inside a long native decode when its parent exits
@@ -53,6 +60,10 @@ pub(crate) struct Process {
 
 impl Process {
     pub(crate) fn spawn(command: &mut Command) -> Result<Self, String> {
+        // A pre_exec hook forces fork on macOS, where libSystem can abort in
+        // the child of a multithreaded host. Inherit the limit via posix_spawn.
+        #[cfg(target_os = "macos")]
+        disable_core_dumps().map_err(|e| format!("코어 덤프를 비활성화할 수 없습니다: {e}"))?;
         #[cfg(unix)]
         command.process_group(0);
         let child = command
@@ -227,7 +238,7 @@ fn configure(mut command: Command) -> Command {
     command
         .env("DO_NOT_TRACK", "1")
         .env("GGML_NO_BACKTRACE", "1");
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         #[cfg(target_os = "linux")]
         let owner = std::process::id();
@@ -235,13 +246,7 @@ fn configure(mut command: Command) -> Command {
         // calls. No allocation, locks, or access to the environment here.
         unsafe {
             command.pre_exec(move || {
-                let limit = libc::rlimit {
-                    rlim_cur: 0,
-                    rlim_max: 0,
-                };
-                if libc::setrlimit(libc::RLIMIT_CORE, &limit) != 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
+                disable_core_dumps()?;
                 #[cfg(target_os = "linux")]
                 {
                     if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
@@ -339,6 +344,78 @@ pub(crate) fn native_library(stem: &str) -> Result<libloading::Library, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_workers_start_without_fork_and_inherit_core_limits() {
+        use std::process::Stdio;
+
+        const CASE: &str =
+            "runtime_process::tests::macos_workers_start_without_fork_and_inherit_core_limits";
+        const ROLE: &str = "CUETHREAD_TEST_SPAWN_ROLE";
+        let exe = std::env::current_exe().unwrap();
+        let args = ["--exact", CASE, "--nocapture"];
+        match std::env::var(ROLE).as_deref() {
+            Ok("worker") => {
+                let mut limit = libc::rlimit {
+                    rlim_cur: 1,
+                    rlim_max: 1,
+                };
+                // SAFETY: The output buffer is valid and the ID queries take no arguments.
+                unsafe {
+                    assert_eq!(libc::getrlimit(libc::RLIMIT_CORE, &mut limit), 0);
+                    assert_eq!(libc::getpgrp(), libc::getpid());
+                }
+                assert_eq!((limit.rlim_cur, limit.rlim_max), (0, 0));
+            }
+            Ok("owner") => {
+                // The hook has process scope. Only the disposable owner installs it.
+                type Hook = Option<extern "C" fn()>;
+                unsafe extern "C" {
+                    fn pthread_atfork(prepare: Hook, parent: Hook, child: Hook) -> libc::c_int;
+                }
+                extern "C" fn reject_fork() {
+                    // SAFETY: Fail before macOS runs the child-side atfork handlers.
+                    unsafe { libc::_exit(77) }
+                }
+                // SAFETY: The callback has the system ABI and lives for the process lifetime.
+                assert_eq!(unsafe { pthread_atfork(Some(reject_fork), None, None) }, 0);
+                let temp = tempfile::tempdir().unwrap();
+                for mut command in [
+                    local_command(&exe),
+                    inference_command(&exe, true),
+                    download_command(&exe),
+                ] {
+                    command
+                        .args(args)
+                        .env(ROLE, "worker")
+                        .current_dir(temp.path())
+                        .stdin(Stdio::piped());
+                    let mut process = Process::spawn(&mut command).unwrap();
+                    assert!(process.child.wait().unwrap().success());
+                }
+            }
+            _ => {
+                let result = Command::new(exe)
+                    .args(args)
+                    .env(ROLE, "owner")
+                    .output()
+                    .unwrap();
+                assert_ne!(result.status.code(), Some(77), "worker launch called fork");
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert_eq!(
+                    String::from_utf8_lossy(&result.stdout)
+                        .matches("1 passed")
+                        .count(),
+                    4
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_busy_worker_exits_if_its_owner_is_force_quit() {
