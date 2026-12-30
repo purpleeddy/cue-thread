@@ -70,7 +70,10 @@ class BilingualMeetingTest(unittest.TestCase):
         for source, target, expected in (
             ("애저를 써야", "use Azure", True),
             ("Azure", "Azure", True),
+            ("애저에서 작업", "work in Azure", True),
+            ("Azure는", "Azure", True),
             ("애절을 써야", "use Azure", False),
+            ("애저", "Azureus", False),
             ("애저를 써야", "use Ajeol", False),
         ):
             with self.subTest(source=source, target=target):

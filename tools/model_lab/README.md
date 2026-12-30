@@ -378,11 +378,15 @@ second caption visible in the results even when the first one is fast.
 The summary on stdout stays unchanged. Confirm the same source text and
 time boundaries in a replay before comparing rows by position.
 
-Add `--case 11 --case 13 --case 17` to include the Azure name, a sentence
+Add `--case 11 --case 13 --case 17` to check Azure, a sentence
 boundary and a long technical explanation. With both Small variants, these
 four cases take 113 seconds of paced audio per build, plus model loading
 and finalization. To compare all three candidates in both orders, use
 `check` and `run` with `--stage meeting --cycles 1` for 240 replays.
+
+If case 11 still has only two checks, regenerate the cases and use the
+updated manifest for both builds. Its third check looks for Azure on both
+sides of a single caption. Review the sentence separately for meaning.
 
 ### Mixed-language recordings
 
