@@ -146,6 +146,7 @@ class MeetingTimingTest(unittest.TestCase):
                 "dispatch_to_result": [120],
                 "first_target": [1200],
                 "first_translated": [None],
+                "first_sustained_translation": [None],
                 "stable_from_voice": [500],
             },
         )
@@ -169,6 +170,87 @@ class MeetingTimingTest(unittest.TestCase):
             measured = replay(events, [final], target)
             self.assertEqual(measured["samples"]["first_target"], [200])
             self.assertEqual(measured["samples"]["first_translated"], [1100])
+            self.assertEqual(measured["samples"]["first_sustained_translation"], [1100])
+            self.assertNotIn("translation_interruptions", measured["counts"])
+
+    def test_short_translation_clear_waits_for_the_next_continuous_run(self):
+        draft = caption("en", "회의", "Meeting", 300)
+        refresh = caption("en", "회의 중", "In a meeting", 800)
+        final = caption("en", "회의 중입니다.", "We are in a meeting.", 2400, True)
+        for duration, first in ((999, 2300), (1000, 200)):
+            for source, text in (("회의", "  "), ("Meeting", "Meeting"), ("회의", "123")):
+                gap = caption("en", source, text, 300 + duration)
+                measured = replay([draft, refresh, gap, dict(gap, wall_ms=1500), final], [final])
+                self.assertEqual(measured["samples"]["first_translated"], [200])
+                self.assertEqual(measured["samples"]["first_sustained_translation"], [first])
+                self.assertEqual(measured["counts"]["translation_interruptions"], 1)
+                self.assertEqual(measured["counts"]["interrupted_translation_ms"], duration)
+                self.assertNotIn("Meeting", json.dumps(measured))
+
+    def test_continuous_refresh_to_retained_final_and_normal_eviction(self):
+        draft = caption("ko", "Hello", "안녕", 300)
+        final = caption("ko", "Hello there", "안녕하세요", 700, True)
+        removed = {"event": "caption_removed", "id": "1", "wall_ms": 800, "withdrawn": False}
+        for events in ([draft, final], [draft, final, removed]):
+            measured = replay(events, [final], target="ko")
+            self.assertEqual(measured["samples"]["first_sustained_translation"], [200])
+            self.assertNotIn("translation_interruptions", measured["counts"])
+
+    def test_retry_keeps_a_translation_only_with_explicit_hold_and_unchanged_start(self):
+        draft = caption("en", "회의", "Meeting", 300)
+        blank = caption("en", "회의 중", "", 600)
+        final = caption("en", "회의 중입니다.", "In a meeting.", 1600, True)
+        held = dict(blank, clear_translation=False)
+        for event in (blank, dict(blank, clear_translation=True), dict(held, start_ms=150), held):
+            measured = replay([draft, event, dict(event, wall_ms=900), final], [final])
+            self.assertEqual(measured["samples"]["first_translated"], [200])
+            self.assertEqual(measured["counts"]["target_revisions"], 1)
+            if event is held:
+                self.assertEqual(measured["samples"]["first_sustained_translation"], [200])
+                self.assertNotIn("translation_interruptions", measured["counts"])
+            else:
+                self.assertEqual(measured["samples"]["first_sustained_translation"], [1500])
+                self.assertEqual(measured["counts"]["translation_interruptions"], 1)
+                self.assertEqual(measured["counts"]["interrupted_translation_ms"], 300)
+        same = dict(final, target_text="Meeting", visibility="drain")
+        measured = replay([draft, held, same], [same])
+        self.assertEqual(measured["samples"]["first_sustained_translation"], [200])
+
+    def test_retry_cannot_convert_a_held_copy_into_a_new_translation(self):
+        copy = caption("en", "Meeting", "Meeting", 300)
+        blank = dict(caption("en", "회의", "", 600), clear_translation=False)
+        final = caption("en", "회의", "Meeting", 1700, True)
+        measured = replay([copy, blank, final], [final])
+        self.assertEqual(measured["samples"]["first_translated"], [1600])
+        self.assertEqual(measured["samples"]["first_sustained_translation"], [None])
+        self.assertNotIn("translation_interruptions", measured["counts"])
+
+    def test_withdrawal_forgets_a_held_translation_before_id_reuse(self):
+        draft = caption("en", "회의", "Meeting", 300)
+        retry = dict(caption("en", "회의 중", "", 500), clear_translation=False)
+        removal = {"event": "caption_removed", "id": "1", "wall_ms": 750, "withdrawn": True}
+        reused = dict(retry, wall_ms=900)
+        final = caption("en", "회의", "Meeting", 2200, True)
+        measured = replay([draft, retry, removal, reused, final], [final])
+        self.assertEqual(measured["samples"]["first_sustained_translation"], [2100])
+        self.assertEqual(measured["counts"]["translation_interruptions"], 1)
+        self.assertEqual(measured["counts"]["interrupted_translation_ms"], 450)
+
+    def test_drain_cannot_display_or_extend_a_draft_but_can_confirm_its_text(self):
+        draft = caption("en", "회의", "Meeting", 300)
+        final = dict(caption("en", "회의 시작", "Starting the meeting", 2400, True), visibility="drain")
+        same = dict(final, target_text="Meeting")
+        for events, expected in (([final], None), ([draft, final], None), ([draft, same], 200)):
+            measured = replay(events, [events[-1]])
+            self.assertEqual(measured["samples"]["first_sustained_translation"], [expected])
+            self.assertNotIn("translation_interruptions", measured["counts"])
+
+    def test_passed_through_target_does_not_start_a_run_on_a_source_only_edit(self):
+        copy = caption("en", "Meeting", "Meeting", 300)
+        final = caption("en", "회의", "Meeting", 1600, True)
+        measured = replay([copy, final], [final])
+        self.assertEqual(measured["samples"]["first_sustained_translation"], [None])
+        self.assertNotIn("translation_interruptions", measured["counts"])
 
     def test_withdrawal_discards_the_early_translation_clock(self):
         early = caption("en", "안녕", "Hello", 300)
@@ -176,6 +258,22 @@ class MeetingTimingTest(unittest.TestCase):
         removal = {"event": "caption_removed", "id": "1", "wall_ms": 500, "withdrawn": True}
         measured = replay([early, removal, final], [final])
         self.assertEqual(measured["samples"]["first_translated"], [1000])
+        self.assertEqual(measured["samples"]["first_sustained_translation"], [1000])
+        self.assertEqual(measured["counts"]["translation_interruptions"], 1)
+        self.assertEqual(measured["counts"]["interrupted_translation_ms"], 200)
+        self.assertNotIn("translation_interruptions", report.FAILURES)
+
+    def test_between_tick_withdrawal_resets_time_without_inventing_a_visible_gap(self):
+        early = caption("en", "안녕", "Hello", 300)
+        withdrawal = {"event": "asr_withdraw", "source": "system", "source_id": "1", "wall_ms": 450}
+        final = caption("en", "회의", "Meeting", 1600, True)
+        measured = replay([early, withdrawal, final], [final])
+        self.assertEqual(measured["samples"]["first_sustained_translation"], [1500])
+        self.assertNotIn("translation_interruptions", measured["counts"])
+        removal = {"event": "caption_removed", "id": "1", "wall_ms": 600, "withdrawn": True}
+        measured = replay([early, withdrawal, removal], [])
+        self.assertEqual(measured["counts"]["interrupted_translation_ms"], 300)
+        self.assertNotIn("first_sustained_translation", measured["samples"])
 
     def test_asr_source_ids_must_match_journal_with_legacy_single_id_fallback(self):
         asr = {"event": "asr", "source": "system", "source_id": "1", "english": "private source", "wall_ms": 140}
@@ -290,4 +388,6 @@ class MeetingTimingTest(unittest.TestCase):
         card = report.compare(plan, [case], [(measured, measured)])
         self.assertEqual(card["baseline"]["latency_ms"], timings)
         self.assertEqual(card["paired"]["p95_deltas_ms"]["first_candidate"]["missing"], 1)
+        self.assertEqual(card["paired"]["p95_deltas_ms"]["first_sustained_translation"]["missing"], 1)
+        self.assertNotIn("first_sustained_translation", report.TIMINGS)
         self.assertNotIn("private", json.dumps(card))

@@ -34,6 +34,7 @@ MEETING_TIMINGS = (
     "eligible_wait",
     "dispatch_to_result",
     "first_translated",
+    "first_sustained_translation",
 )
 QUALITY = {
     "wer": ("wer_units", ("wer_edits",)),

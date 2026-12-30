@@ -357,6 +357,10 @@ def caption_state(row):
     return start, it.signature(row), row["final_input"], row["status"], speaker_id(row), tuple(ids)
 
 
+def translated_pair(source, text, target):
+    return text != source.strip() and has_script(text, target) and has_script(source, "ko" if target == "en" else "en")
+
+
 class ReplayTiming:
     """Keep only timestamps and identifiers until the retained captions are known."""
 
@@ -367,7 +371,7 @@ class ReplayTiming:
 
     def withdraw(self, key):
         self.requests.pop(key, None)
-        for field in ("source", "target", "translated"):
+        for field in ("source", "target", "translated", "sustained_translation"):
             self.display.pop((key, field), None)
 
     def dispatch(self, event):
@@ -410,6 +414,7 @@ class ReplayTiming:
             "first_dispatch": request.get("dispatch"),
             "first_target": self.display.get((key, "target")),
             "first_translated": self.display.get((key, "translated")),
+            "first_sustained_translation": self.display.get((key, "sustained_translation")),
         }
         for name, wall in walls.items():
             samples[name].append(wall - start if wall is not None and wall >= start else None)
@@ -420,6 +425,53 @@ class ReplayTiming:
 def observe(events, target, counts, timing, quiet, backlog, latest):
     """Measure UI exposure of text that is revised, cleared or withdrawn."""
     visible = {}
+    rendered = {}
+    translations = {}
+    last_tick = 0
+
+    def finish_translation(key, now, interrupted):
+        # A new translation can replace a draft without leaving a blank.
+        # Count the whole uninterrupted run, even for a withdrawn row.
+        since = translations.pop(key, None)
+        if since is None:
+            return
+        if interrupted:
+            counts["translation_interruptions"] += 1
+            counts["interrupted_translation_ms"] += now - since
+        first = timing.display.get((key, "translated"))
+        if first is None:
+            return
+        # ASR can withdraw and reuse a row ID between two visible ticks.
+        since = max(first, since)
+        retained = False
+        if not interrupted:
+            _, (source, text, _), final, status, _, _ = latest[key]
+            retained = (
+                final
+                and status == "final"
+                and text.strip() == rendered[key][1]
+                and translated_pair(source, text.strip(), target)
+            )
+        if now - since >= 1000 or retained:
+            timing.display.setdefault((key, "sustained_translation"), since)
+
+    def show_translation(event, text, previous):
+        key, now, start = event["id"], event["wall_ms"], max(0, event["start_ms"])
+        old_start, prior = rendered.get(key, (None, ""))
+        # Mirror translationState in ui/caption-render.js for continuity only.
+        # Older logs did not distinguish a retry from an explicit clear.
+        hold = not event["target_text"] and event.get("clear_translation") is False and start == old_start
+        shown = prior if hold else text
+        rendered[key] = start, shown
+        if not translated_pair(event["source_text"], shown, target):
+            finish_translation(key, now, True)
+        elif text != previous and not hold:
+            # Keep the original journal clock. A copied draft still on screen
+            # through a retry cannot start a continuous run by changing source.
+            timing.display.setdefault((key, "translated"), now)
+            if shown != prior:
+                translations.setdefault(key, now)
+
     finalizing, confirmed, withdrawn, filtered = set(), set(), set(), set()
     wall = 0
     for event in events:
@@ -453,6 +505,7 @@ def observe(events, target, counts, timing, quiet, backlog, latest):
             timing.asr.pop(source_id, None)
             # A replacement can reuse the ID between ticks, without a caption_removed.
             timing.withdraw(source_id)
+            rendered.pop(source_id, None)
         if kind == "health":
             backlog.append((event["wall_ms"], unsigned(event["pending_translations"])))
         if (kind == "error" and event.get("component") == "speaker") or (
@@ -490,6 +543,13 @@ def observe(events, target, counts, timing, quiet, backlog, latest):
                         counts[field + "_revised_ms"] += now - since
                 if not removed and event["visibility"] != "ui_tick":
                     continue
+                if field == "target":
+                    last_tick = now
+                    if removed:
+                        finish_translation(key, now, event["withdrawn"])
+                        rendered.pop(key, None)
+                    else:
+                        show_translation(event, text, previous)
                 # Only a visible replacement or removal closes a measured interval.
                 if repeating and (removed or text != previous):
                     counts[field + "_draft_repetition_ms"] += now - since
@@ -500,18 +560,13 @@ def observe(events, target, counts, timing, quiet, backlog, latest):
                     if repeating:
                         counts[field + "_draft_repetitions"] += 1
                     visible[index] = text, now, repeating
-                    # A verbatim draft can appear before the recognizer
-                    # identifies the language. Time each new target once.
-                    if (
-                        field == "target"
-                        and text != event["source_text"].strip()
-                        and has_script(text, target)
-                        and has_script(event["source_text"], "ko" if target == "en" else "en")
-                    ):
-                        timing.display.setdefault((key, "translated"), now)
                 if text:
                     timing.display.setdefault(index, now)
         yield event
+    # The journal records changes. A drain or health event provides no
+    # evidence that an open draft spent more time on screen.
+    for key in list(translations):
+        finish_translation(key, last_tick, False)
     # A final decode may contain only noise. Speech coverage needs a reference.
     if finalizing:
         counts.update(asr_finalizing=len(finalizing), asr_unconfirmed=len(finalizing - confirmed))

@@ -112,6 +112,34 @@ or intermittent failures. Use the full run below for paired timing, blind
 review and promotion decisions. Quick checks use development data only
 and never write scorecards or update the app's recommendations.
 
+### Checking short replies
+
+Use the public development recordings listed in
+[`short-replies.json`](../../tests/fixtures/short-replies.json). Map each video
+ID to the corresponding fixture WAV. The helper verifies the recording and
+excerpt hashes before writing a new directory. Keep the original nine
+replies separate from the eight additional examples.
+
+```python
+from pathlib import Path
+from tools.model_lab.short_replies import build
+
+recordings = {p.stem: p for p in Path(".local/recordings").glob("*.wav")}
+models = {"wsmall": "models/wsmall", "wsmallq8": "models/wsmallq8"}
+build(".local/replies-original", recordings, models)
+build(".local/replies-extended", recordings, models, extended=True)
+```
+
+```sh
+for group in original extended; do
+  python3 -B -m tools.model_lab.quick ".local/replies-$group/manifest.json" --stage asr --all-cases --binary "$APP"
+done
+```
+
+Compare complete replies (`checks["term/source_text"]`) and omissions
+(`counts.missing_reference_turns`) separately. A confident but unrelated
+phrase counts as a mismatch even if the recognizer returned some text.
+
 ### Reading a meeting replay
 
 The `first_*` samples use the start of each retained caption as time zero.
@@ -126,6 +154,7 @@ to recognition, scheduling or translation.
 | `first_dispatch` | First request sent to the translation worker |
 | `first_target` | First nonempty text on the target line, including verbatim drafts |
 | `first_translated` | First changed target containing the target script, with a distinct source containing the other script |
+| `first_sustained_translation` | Start of the first uninterrupted translation visible for at least one second or retained as the final translation |
 | `eligible_wait` | Time the dispatched wording waited after it was ready |
 | `dispatch_to_result` | Time from the first dispatch to the result for that request and revision |
 
@@ -136,6 +165,14 @@ This script check cannot establish meaning or fluency. Numbers alone and
 verbatim output have no such timing. The existing `first_target` threshold
 still applies to the first visible output.
 Unavailable timings, including fields absent from older logs, stay missing.
+
+`translation_interruptions` counts runs of translated text that ended in a
+blank, a withdrawal or a return to untranslated output. The sum of their
+durations is `interrupted_translation_ms`. A translation can change wording
+without a gap. A retry that explicitly keeps the previous text at the same
+start time also preserves continuity. Older logs may lack this signal.
+Draining the worker alone gives no evidence of additional display time.
+These diagnostics describe visibility and do not affect model eligibility.
 
 Check `source_draft_repetitions` and `target_draft_repetitions` even when
 the final rows are clean. They count changes to visible drafts that trip

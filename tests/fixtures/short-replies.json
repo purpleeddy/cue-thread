@@ -1,0 +1,153 @@
+{
+  "annotation": "Labeled by listening. Half-open millisecond intervals relative to each public development fixture, at the original level.",
+  "original": [
+    {
+      "fixture": "meeting-public",
+      "video": "qIQENmPIs_U",
+      "replies": [
+        {
+          "start_ms": 13000, "end_ms": 13480, "text": "Yes",
+          "pcm_sha256": "040d6fc81b0b47cc3ae9aa4965b4a6de0712e977a4a93e534f0d97423458f919"
+        },
+        {
+          "start_ms": 14000, "end_ms": 14400, "text": "Okay",
+          "pcm_sha256": "5d97cde74e14dcab0cd3818f4f3bb7b77465fbb93c5ca1493b785596cee71bb0"
+        },
+        {
+          "start_ms": 28200, "end_ms": 28620, "text": "Sure",
+          "note": "Quiet. A second voice is faintly audible near the end.",
+          "pcm_sha256": "008d3afade4c397e9c2275a31dde09240f9bafbd344d16f8ac5bcdadb2eaa34a"
+        },
+        {
+          "start_ms": 32080, "end_ms": 32580, "text": "Okay",
+          "pcm_sha256": "74aae78a7b8c27cd833ddc19212f8dad92a364eaf3593fa880d5da59806e4ec0"
+        }
+      ]
+    },
+    {
+      "fixture": "meeting-public",
+      "video": "UWmUTkAdIg4",
+      "replies": [
+        {
+          "start_ms": 45100, "end_ms": 45740, "text": "Yes",
+          "pcm_sha256": "c58cefc256c4ec549b2bf0dd90c82fca6b16938cf1e12015c650aa74261b8fff"
+        }
+      ]
+    },
+    {
+      "fixture": "meeting-committee",
+      "video": "d90Z3gvOREU",
+      "replies": [
+        {
+          "start_ms": 6520, "end_ms": 7160, "text": "네",
+          "note": "Quiet, distant group response with soft edges trimmed.",
+          "pcm_sha256": "7db45ac52700ce2e0fdb43f39c22d8f5a91c0c970e4f67659971074e354000ec"
+        }
+      ]
+    },
+    {
+      "fixture": "meeting-committee",
+      "video": "JtPq0vx7qk0",
+      "replies": [
+        {
+          "start_ms": 7180, "end_ms": 7660, "text": "네",
+          "pcm_sha256": "aab7fbd86baf9a53d7068019eb1dd7557b79b171756ba88eac5ffcae885ea244"
+        },
+        {
+          "start_ms": 11520, "end_ms": 12000, "text": "예",
+          "note": "Speech continues to the fixture cutoff.",
+          "pcm_sha256": "9a12f2e355ff9a326a1ca622ca9c89ed4e53993d533ad7859cf8df7b8041b000"
+        }
+      ]
+    },
+    {
+      "fixture": "it_round4",
+      "video": "1d9tejkK6ZM",
+      "replies": [
+        {
+          "start_ms": 7540, "end_ms": 8020, "text": "네네",
+          "note": "A faint chuckle overlaps the response.",
+          "pcm_sha256": "604370ec5cbd3637b645637c6af4416e46907a54f860fd64bdfaff238cd12512"
+        }
+      ]
+    }
+  ],
+  "extended": [
+    {
+      "fixture": "meeting-public",
+      "video": "LlBoV5QuboQ",
+      "replies": [
+        {
+          "start_ms": 3540, "end_ms": 4080, "text": "Yeah",
+          "note": "Quiet reply to a screen sharing question.",
+          "pcm_sha256": "efbc4325937ae37eedfff7541acc086417df4f7a9eb22b047c03affea9e5ed6d"
+        },
+        {
+          "start_ms": 4720, "end_ms": 5320, "text": "Okay",
+          "note": "The other speaker replies. A faint breath follows.",
+          "pcm_sha256": "cd95fc7667926ce743183c2a8efba2f221ec527aab5b9200ce6a6225f3097a32"
+        }
+      ]
+    },
+    {
+      "fixture": "meeting-public",
+      "video": "HFwi1NdcYxY",
+      "replies": [
+        {
+          "start_ms": 2660, "end_ms": 3300, "text": "Thank you",
+          "note": "A short click precedes the reply.",
+          "pcm_sha256": "69e5831598243ad68007e2eebf0dfc8858d28addecef3dd9f7c40865fcd66e28"
+        }
+      ]
+    },
+    {
+      "fixture": "meeting-public",
+      "video": "LvDdR5YYSd0",
+      "replies": [
+        {
+          "start_ms": 15420, "end_ms": 16040, "text": "Second",
+          "note": "Quiet response to a request for a second. Light background rustle.",
+          "pcm_sha256": "0d8e02e33c98aae0445b5b940489e3ae77d93852e1367cb2fa49654f3e3e58e5"
+        },
+        {
+          "start_ms": 25800, "end_ms": 26340, "text": "Yes",
+          "note": "Very quiet response during a roll call.",
+          "pcm_sha256": "8ef77a7e8e016072f6174407cddf719270b47c4e06bae64c820463d27d6b2c23"
+        }
+      ]
+    },
+    {
+      "fixture": "meeting-public",
+      "video": "K63OQnf8qDg",
+      "replies": [
+        {
+          "start_ms": 44680, "end_ms": 45200, "text": "Sure",
+          "note": "Room noise and a second voice close to the onset.",
+          "pcm_sha256": "db58710654d3b97035d54541830f53c286b972fc6f36c3f08e9a28fe3139b5cd"
+        }
+      ]
+    },
+    {
+      "fixture": "it_generalization",
+      "video": "y8u2W9AnZTk",
+      "replies": [
+        {
+          "start_ms": 16880, "end_ms": 17480, "text": "네",
+          "note": "Faint room noise near the end of the recording.",
+          "pcm_sha256": "9b1d8716a49a0a0aa7b6a826335424cc7fb6c59f3fabc465b863961a87234447"
+        }
+      ]
+    },
+    {
+      "fixture": "it_round4",
+      "video": "tYvQq-MRyx0",
+      "replies": [
+        {
+          "start_ms": 8020, "end_ms": 8640, "text": "네",
+          "note": "A new speaker responds and pauses before continuing.",
+          "pcm_sha256": "9396f89538fd61a5b986d4a25b55f4ff28b5d3ba6bf4a22c4380c74342bdd059"
+        }
+      ]
+    }
+  ]
+}
