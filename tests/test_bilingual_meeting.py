@@ -65,6 +65,21 @@ class BilingualMeetingTest(unittest.TestCase):
         self.assertEqual(result["ko-en"]["videos"]["meeting"], 20)
         self.assertEqual(meeting.suite("holdout"), meeting.suite("holdout", committee=True))
 
+    def test_cloud_name_must_survive_in_the_same_caption(self):
+        case = next(c for c in meeting.suite("development") if c["id"] == "7ssJqq0hmBM")
+        for source, target, expected in (
+            ("애저를 써야", "use Azure", True),
+            ("Azure", "Azure", True),
+            ("애절을 써야", "use Azure", False),
+            ("애저를 써야", "use Ajeol", False),
+        ):
+            with self.subTest(source=source, target=target):
+                rows = [dict(source_text=source, target_text=target)]
+                self.assertEqual(meeting.it.checks(case, rows)["aligned/2"], expected)
+        split = [dict(source_text="애저를 써야", target_text="use it"),
+                 dict(source_text="클라우드", target_text="Azure")]
+        self.assertFalse(meeting.it.checks(case, split)["aligned/2"])
+
     def test_meaning_checks(self):
         cases = {(case["suite"], case["id"]): case for case in meeting.suite("all")}
         for suite, key, source, correct, wrong in (

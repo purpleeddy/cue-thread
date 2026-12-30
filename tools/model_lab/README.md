@@ -360,10 +360,29 @@ python3 -B tests/bilingual_meeting.py "$PUBLIC" "$FRESH" "$IT" "$ROUND4" \
 For the [Whisper comparison](../../docs/design/MODEL_SCREENING.md), set the
 baseline to `{"asr":"wsmall","mt":"hy18q4","policy":"adaptive"}`. Give each
 of `wsmallq8`, `wmediumq5` and `turboq5` its own candidate, changing only
-`asr`. Run `check` and `run` with `--stage meeting --cycles 1`. This schedules
-240 replays of 20 clips. Each clip has two checks that require the source and
-translation to match on the same row. These checks cannot establish overall
-translation quality.
+`asr`. The 20 clips have 43 checks that require the source and translation
+to match on the same row. They cannot establish overall translation quality.
+
+For a quick check of Korean lead-ins, start with case 18 (`InsntOcybLU`).
+This plays 13.5 seconds once per recognizer. Run each build with the same
+manifest and compare sustained translation delays, interruptions and
+aligned checks.
+
+```sh
+python3 -B -m tools.model_lab.quick "$M" --stage meeting --candidate wsmallq8 --case 18 --row-times --binary "$APP"
+```
+
+`--row-times` adds `first_sustained_translation_ms` to progress on stderr
+in retained caption order, with `null` for a missing time. This keeps the
+second caption visible in the results even when the first one is fast.
+The summary on stdout stays unchanged. Confirm the same source text and
+time boundaries in a replay before comparing rows by position.
+
+Add `--case 11 --case 13 --case 17` to include the Azure name, a sentence
+boundary and a long technical explanation. With both Small variants, these
+four cases take 113 seconds of paced audio per build, plus model loading
+and finalization. To compare all three candidates in both orders, use
+`check` and `run` with `--stage meeting --cycles 1` for 240 replays.
 
 ### Mixed-language recordings
 

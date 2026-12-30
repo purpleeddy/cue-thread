@@ -73,6 +73,10 @@
       [
         "시스템\\s*엔지니어|system engineer",
         "systems? engineer"
+      ],
+      [
+        "\\b(?:애저|에저|azure)(?:를|을|로|가|이)?\\b",
+        "\\bazure\\b"
       ]
     ],
     "pcm_sha256": "003dbed0698b78089db78922b536b7dbd3b1537d8cea1f3e2bf8c036247a4585",

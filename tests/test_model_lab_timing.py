@@ -363,6 +363,23 @@ class MeetingTimingTest(unittest.TestCase):
         for metric in ("first_asr", "first_candidate", "dispatch_to_result"):
             self.assertEqual(timings[metric], [None])
 
+    def test_quick_row_times_preserve_missing_captions_without_exposing_text(self):
+        first = caption("en", "회의", "Private meeting", 600, True)
+        last = dict(caption("en", "안내", "안내", 1400, True), id="private-row", source_ids=["private-voice"])
+        measured = replay([first, last], [first, last])
+        for enabled in (False, True):
+            runner = nullcontext((lambda *_: (measured, [first, last]), {"executable": "a" * 64}, {}))
+            with patch.object(quick, "runner", return_value=runner), redirect_stderr(io.StringIO()) as progress:
+                result = quick.screen(None, "meeting", {"baseline": {}}, {}, [{}], [1], row_times=enabled)
+            event = json.loads(progress.getvalue())
+            if enabled:
+                self.assertEqual(event["first_sustained_translation_ms"], [500, None])
+            else:
+                self.assertNotIn("first_sustained_translation_ms", event)
+            self.assertNotIn("first_sustained_translation_ms", json.dumps(result))
+            for value in ("Private meeting", "회의", "안내", "private-row", "private-voice"):
+                self.assertNotIn(value, json.dumps(event, ensure_ascii=False))
+
     def test_quick_screen_keeps_legacy_missing_values_and_counter_only_alerts(self):
         final = dict(caption("en", "private", "output", 1300, True), id="private-row", source_ids=["private-voice"])
         legacy = {"event": "translation_dispatch", "id": "private-row", "wall_ms": 400, "candidate_age_ms": 50}

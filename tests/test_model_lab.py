@@ -472,6 +472,7 @@ class LabTest(unittest.TestCase):
         self.assertEqual(quick.select(cases, [6, 1, 6], False), [6, 1])
 
     def test_quick_screen_rejects_unknown_cases_and_failed_trials(self):
+        self.run_quick("--stage", "asr", "--row-times", "--binary", str(self.binary), code=2)
         for flag, value in [("--case", "0"), ("--case", "2"), ("--candidate", "missing")]:
             self.run_quick("--binary", str(self.binary), flag, value, code=2)
         self.assertFalse(self.calls)

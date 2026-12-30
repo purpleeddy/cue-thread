@@ -27,7 +27,7 @@ def select(cases, numbers, all_cases):
     return sorted(n for _, n in shortest.values())
 
 
-def screen(binary, stage, profiles, models, cases, numbers):
+def screen(binary, stage, profiles, models, cases, numbers, *, row_times=False):
     results = {name: [] for name in profiles}
     with runner(binary, models) as (run, files, _):
         for n in numbers:
@@ -35,6 +35,10 @@ def screen(binary, stage, profiles, models, cases, numbers):
                 measured, _ = run(stage, cases[n - 1], arm)
                 counts = measured["counts"]
                 event = {"case": n, "profile": name, "rows": counts.get("rows", 0)}
+                if row_times:
+                    event["first_sustained_translation_ms"] = measured.get("samples", {}).get(
+                        "first_sustained_translation", []
+                    )
                 if issues := trial_alerts(counts):
                     event["alerts"] = issues
                 misses = sum(not hit for hit in measured["checks"].values())
@@ -72,8 +76,12 @@ def main(argv=None):
     subset.add_argument("--case", type=int, action="append", help="One-based development case number, repeatable")
     subset.add_argument("--all-cases", action="store_true")
     parser.add_argument("--binary", type=Path, help="Omit to preview the workload without starting a model")
+    parser.add_argument(
+        "--row-times", action="store_true", help="Include per-caption translation delays in meeting progress"
+    )
     args = parser.parse_args(argv)
     try:
+        require(not args.row_times or args.stage == "meeting", "--row-times requires --stage meeting")
         started = time.monotonic()
         stamp = spec.digest(args.manifest)
         plans, models, cases = spec.prepare(
@@ -98,7 +106,7 @@ def main(argv=None):
         }
         if args.binary:
             print(json.dumps(summary), file=sys.stderr, flush=True)
-            summary.update(screen(args.binary, args.stage, profiles, models, cases, numbers))
+            summary.update(screen(args.binary, args.stage, profiles, models, cases, numbers, row_times=args.row_times))
             summary["wall_seconds"] = round(time.monotonic() - started, 2)
         require(spec.digest(args.manifest) == stamp, "Manifest changed during screening")
         print(json.dumps(summary, allow_nan=False))
