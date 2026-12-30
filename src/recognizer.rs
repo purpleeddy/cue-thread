@@ -1,5 +1,7 @@
 //! Private, bounded JSON-lines protocol for local recognizers. A worker owns
 //! one copy of the weights and independent utterance state for each input.
+#[cfg(all(feature = "model-lab", target_os = "macos", target_arch = "aarch64"))]
+pub(crate) mod cohere;
 #[cfg(target_os = "macos")]
 mod mlx;
 #[cfg(any(test, feature = "model-lab"))]
@@ -21,9 +23,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-const RATE: usize = 16_000;
+pub(crate) const RATE: usize = 16_000;
+pub(crate) const MAX_WINDOW_PENDING: usize = 8 * RATE;
 const MAX_LINE: usize = 1_400_000;
-const MAX_SAMPLES: usize = 30 * RATE;
+pub(crate) const MAX_SAMPLES: usize = 30 * RATE;
 const INPUT_ERROR: &str = "음성 인식 입력을 확인하세요.";
 const LOAD_ERROR: &str = "음성 인식 모델을 불러올 수 없습니다.";
 const DECODE_ERROR: &str = "음성을 인식하지 못했습니다.";
@@ -50,6 +53,11 @@ enum Operation {
         #[serde(default)]
         protect_terms: bool,
     },
+    #[cfg(target_os = "macos")]
+    StreamResume {
+        channel: usize,
+        pcm_s16le: String,
+    },
     StreamAppend {
         channel: usize,
         pcm_s16le: String,
@@ -75,6 +83,10 @@ struct Transcript {
 trait Recognizer {
     fn recognize(&mut self, samples: &[f32]) -> Result<String>;
     fn start(&mut self, channel: usize, context: &str, protect: bool) -> Result<()>;
+    #[cfg(target_os = "macos")]
+    fn resume(&mut self, _channel: usize, _audio: Vec<f32>) -> Result<()> {
+        Err(STREAM_ERROR)
+    }
     fn append(
         &mut self,
         channel: usize,
@@ -125,6 +137,11 @@ fn invoke(engine: &mut dyn Recognizer, operation: Operation) -> Result<Value> {
             engine.start(channel, &context, protect_terms)?;
             json!({"text":"","started":true,"stable_text":"","is_final":false})
         }
+        #[cfg(target_os = "macos")]
+        Operation::StreamResume { channel, pcm_s16le } if channel < 2 => {
+            engine.resume(channel, pcm(&pcm_s16le, MAX_SAMPLES, true)?)?;
+            json!({"text":"","resumed":true})
+        }
         Operation::StreamDiscard { channel } if channel < 2 => {
             engine.discard(channel);
             json!({"text":""})
@@ -137,11 +154,7 @@ fn invoke(engine: &mut dyn Recognizer, operation: Operation) -> Result<Value> {
         } if channel < 2 => {
             let samples = pcm(&pcm_s16le, RATE, finish)?;
             let t = engine.append(channel, &samples, finish, behind)?;
-            let limit = if t.windowed {
-                windowed::MAX_INTERVAL
-            } else {
-                RATE
-            };
+            let limit = if t.windowed { MAX_WINDOW_PENDING } else { RATE };
             if t.pending >= limit || (finish && t.pending > 0) {
                 return Err(DECODE_ERROR);
             }
@@ -228,6 +241,10 @@ fn server_available() -> bool {
 }
 
 pub(crate) fn is_checkpoint(root: &Path) -> bool {
+    #[cfg(all(feature = "model-lab", target_os = "macos", target_arch = "aarch64"))]
+    if cohere::candidate(root) {
+        return cohere::checkpoint(root);
+    }
     if root.join("model.bin").is_file() || root.join("config.json").is_file() {
         return true;
     }
@@ -307,6 +324,11 @@ pub(crate) fn worker() -> i32 {
     if !root.is_absolute() || !root.is_dir() {
         return 2;
     }
+    #[cfg(any(test, feature = "model-lab"))]
+    if mode == "hy-probe" {
+        println!("{}", server_available());
+        return 0;
+    }
     if mode == "probe" || mode == "verify" {
         println!(
             "{}",
@@ -314,10 +336,21 @@ pub(crate) fn worker() -> i32 {
         );
         return 0;
     }
-    if mode != "qwen" {
-        return 2;
-    }
-    match open(&root) {
+    let engine = match mode.to_str() {
+        Some("qwen") => open(&root),
+        #[cfg(all(feature = "model-lab", target_os = "macos", target_arch = "aarch64"))]
+        Some("cohere-lab") => cohere::open(&root),
+        #[cfg(all(feature = "model-lab", target_os = "macos", target_arch = "aarch64"))]
+        Some("cohere-probe") => {
+            println!(
+                "{}",
+                json!({"hy":server_available(),"qwen":cohere::available(&root)})
+            );
+            return 0;
+        }
+        _ => return 2,
+    };
+    match engine {
         Ok(mut engine) => {
             i32::from(serve(engine.as_mut(), io::stdin().lock(), io::stdout().lock()).is_err())
         }

@@ -77,6 +77,11 @@ jobs:
         run: |
           app=dist/CueThread.app
           codesign --verify --deep --strict "$app"
+          report_dir=$(mktemp -d)
+          CUETHREAD_MODEL_HOME="$report_dir/Models" CUETHREAD_SPEAKER_HOME="$report_dir/Speaker" \
+            "$app/Contents/MacOS/CueThread" --model-report --target ko --recognition auto > "$report_dir/fresh.json"
+          xcrun swift -suppress-warnings tests/ui/test_setup.swift --wk --reports="$report_dir" --fresh-only \
+            --executable="$app/Contents/MacOS/CueThread"
           ditto -c -k --keepParent dist/CueThread.app dist/CueThread-macos-arm64.zip
           cd dist
           shasum -a 256 CueThread-macos-arm64.zip > CueThread-macos-arm64.zip.sha256

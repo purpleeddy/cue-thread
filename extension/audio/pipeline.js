@@ -7,6 +7,7 @@ export async function createPipeline(options) {
 }
 
 const MAX_PENDING = 12;
+const MAX_DISPLAYED = 129; // The assembler keeps 128 completed sentences and one open draft.
 
 export async function translateChecked(core, translator, input, { current = () => true, confirmed = () => true } = {}) {
   const output = (await translator.translate(input)).trim();
@@ -54,6 +55,7 @@ export function stream({ asr, translator, emit, fail, speakers }, core) {
   const firstPreview = asr.gpu ? 1120 : 1440;
   const queue = [];
   const pending = new Map();
+  const displayed = new Map();
   const frame = new Int16Array(1280);
   let filled = 0, elapsed = 0, id = 1, revision = 0, next = firstPreview;
   let running, translating, failed = false, last, closing;
@@ -76,6 +78,15 @@ export function stream({ asr, translator, emit, fail, speakers }, core) {
   }
   function publish(part, output, final) {
     const row = { ...part, type: 'caption', target_text: output, final };
+    // A mirror can skip both the withdrawal and its first replacement.
+    // Once a value changes, empty frames for this row must evict cached text.
+    const previous = displayed.get(row.id);
+    if (row.clear_translation || previous === null
+        || previous && core.measurementsChanged(previous, row.source_text)) {
+      if (!output) row.clear_translation = true;
+      displayed.set(row.id, null);
+    } else if (output) displayed.set(row.id, row.source_text);
+    if (displayed.size > MAX_DISPLAYED) displayed.delete(displayed.keys().next().value);
     voices?.annotate(row);
     send(row);
   }
@@ -109,6 +120,7 @@ export function stream({ asr, translator, emit, fail, speakers }, core) {
     if (part.type === 'invalidate' || part.type === 'remove') {
       pending.delete(part.id);
       if (part.type === 'invalidate') return;
+      displayed.delete(part.id);
       voices?.annotate(part);
       return send(part);
     }

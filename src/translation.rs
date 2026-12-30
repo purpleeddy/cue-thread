@@ -27,7 +27,7 @@ pub(crate) use context::{
 };
 #[cfg(test)]
 pub(crate) use context::{Experiment, translation_context};
-pub(crate) use measurements::important_numbers;
+pub(crate) use measurements::{important_numbers, measurements_changed};
 pub(crate) use retry::TranslationDiagnostics;
 #[cfg(test)]
 use retry::translate_checked_with;
@@ -61,11 +61,24 @@ impl Review {
 
 pub(crate) const CONTEXT_ECHO_REVIEW: &str = Review::ContextEcho.message();
 pub(crate) const SCRIPT_REVIEW: &str = "한국어 번역에 원문이나 용어집에 없는 일본어 표기가 섞였습니다. 원문을 확인하거나 다시 번역해 주세요.";
+pub(crate) const INVALID_KOREAN: &str = "번역 모델이 한국어 문장을 반환하지 않았습니다.";
+pub(crate) const EMPTY_SOURCE: &str = "번역할 원문이 없습니다.";
+pub(crate) const LONG_SOURCE: &str = "번역 입력이 너무 깁니다. 발화를 더 짧게 나누세요.";
+pub(crate) const INVALID_TERMS: &str = "전문 용어와 이름을 확인하세요.";
+pub(crate) const INVALID_OUTPUT: &str = "번역 결과가 비어 있거나 너무 깁니다.";
 
+// An invalid turn says nothing about whether a different model can load.
 pub(crate) fn is_caption_review(message: &str) -> bool {
     matches!(
         message,
-        CONTEXT_ECHO_REVIEW | SCRIPT_REVIEW | english::INVALID
+        CONTEXT_ECHO_REVIEW
+            | SCRIPT_REVIEW
+            | INVALID_KOREAN
+            | INVALID_ENGLISH
+            | EMPTY_SOURCE
+            | LONG_SOURCE
+            | INVALID_TERMS
+            | INVALID_OUTPUT
     )
 }
 
@@ -112,7 +125,7 @@ pub(crate) fn korean(result: Result<String, String>) -> Result<String, String> {
     if text.chars().any(|c| ('가'..='힣').contains(&c)) {
         Ok(text)
     } else {
-        Err("번역 모델이 한국어 문장을 반환하지 않았습니다.".into())
+        Err(INVALID_KOREAN.into())
     }
 }
 

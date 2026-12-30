@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn stopped_replay_waits_for_the_last_dirty_ui_tick() {
+    // The translation stops the pipeline 1 ms after its source frame.
+    let result_at = |elapsed| {
+        let dirty = !crate::frame_wait(true, elapsed, false).is_zero();
+        stopped_replay_result(true, false, dirty)
+    };
+    assert_eq!(result_at(Duration::from_millis(1)), None);
+    assert_eq!(result_at(TICK - Duration::from_millis(1)), None);
+    assert_eq!(result_at(TICK), Some(true));
+
+    // An incomplete drain or expired stop cannot become a successful run.
+    assert_eq!(stopped_replay_result(false, false, true), Some(false));
+    assert_eq!(stopped_replay_result(true, true, true), Some(false));
+}
+
+#[test]
 fn reference_input_binds_exact_utf8_without_recording_prompt_text() {
     let source = "공유 15";
     let input = reference_input(source, &TranslationDiagnostics::default());

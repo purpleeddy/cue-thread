@@ -1,0 +1,131 @@
+{
+  "models": {
+    "CohereLabs/cohere-transcribe-2.0-nano": {
+      "revision": "d99838e261282b5198596c33d7a106ca66230ff0",
+      "license": "apache-2.0"
+    },
+    "mlx-community/Qwen3-ASR-0.6B-5bit": {
+      "revision": "782e765bd462bbe565586d6e55588a3bf0e3750a",
+      "license": "apache-2.0"
+    },
+    "mlx-community/Qwen3-ASR-0.6B-6bit": {
+      "revision": "468b9b6d692d3397d5d17b84a1166876a00c9bfa",
+      "license": "apache-2.0"
+    },
+    "mlx-community/Qwen3-ASR-1.7B-5bit": {
+      "revision": "af6ce82200cac21fecc1b8f9e4e5184bde2e1fab",
+      "license": "apache-2.0"
+    },
+    "mlx-community/Qwen3-ASR-1.7B-6bit": {
+      "revision": "edd077a475c4da058e25b6e6ec1199115ca1be2b",
+      "license": "apache-2.0"
+    },
+    "google/translategemma-4b-it": {
+      "revision": "10042cb0e6e7fdce748996a71dc3dc432a4e0c89",
+      "license": "gemma",
+      "gated": "manual"
+    },
+    "voxnexusai/VoxNexus-MT-0.6B-GGUF": {
+      "revision": "e54bff3b497290a952ad50dfab281529ab684441",
+      "license": "voxnexus-mt-community-1.0",
+      "gated": "auto",
+      "files": {
+        "VoxNexus-MT-0.6B-Q4_0.gguf": {
+          "size": 362850848,
+          "sha256": "8e5bb02399d158d5d4ddf0f9a705115b60d8c2af4f301de43d2bcea7e2b9cd97"
+        }
+      }
+    },
+    "Singlate/Singlate-Realtime-Translate-KoEn-1.7B": {
+      "revision": "58fcf39b4ccbc69d04a8b12cf76017a8328ddb0e",
+      "license": "cc-by-nc-4.0",
+      "files": {
+        "model.safetensors": {
+          "size": 3573092200,
+          "sha256": "2e69dd229c20a5044dacdcf5f7291efe0c57fdf15a43c378e696254c51bc6c49"
+        }
+      }
+    },
+    "k08200/gaon-1.7b-v2-translate": {
+      "revision": "45c63d1cc1b99082105f179815636a75a1fe279d",
+      "license": "apache-2.0",
+      "files": {
+        "model.safetensors": {
+          "size": 6882335328,
+          "sha256": "722063d67459ad697118ee50faf6fcd2e2f8307dc62db78cb45aa2921f2eea1b"
+        }
+      }
+    }
+  },
+  "families": {
+    "Qwen/Qwen3-ASR-": ["0.6B-hf", "1.7B-hf"],
+    "mlx-community/Qwen3-ASR-": ["0.6B-bf16", "1.7B-bf16"],
+    "tencent/Hy-MT3-": ["1.8B", "1.8B-FP8", "7B", "7B-FP8", "30B-A3B", "30B-A3B-FP8", "30B-A3B-GGUF"],
+    "CohereLabs/cohere-transcribe-": ["2.0", "2.0-vllm", "2.0-nano-vllm", "03-2026", "arabic-07-2026"],
+    "google/translategemma-": ["12b-it", "27b-it"],
+    "voxnexusai/VoxNexus-MT-": ["0.6B"],
+    "Singlate/Singlate-Realtime-Translate-KoEn-": [],
+    "k08200/gaon-1.7b-v2-": ["base", "instruct", "instruct-GGUF", "translate-big"]
+  },
+  "pool_files": {
+    "hymt2_125": "Hy-MT2-1.8B-1.25Bit.gguf",
+    "hymt2_2": "Hy-MT2-1.8B-2Bit.gguf"
+  },
+  "releases": {
+    "asr-models": {
+      "prefixes": ["sherpa-onnx-cohere-transcribe-", "sherpa-onnx-nemotron-3.5-asr-"],
+      "assets": {
+        "sherpa-onnx-cohere-transcribe-2.0-nano-int8.tar.bz2": {"size": 515904224}
+      },
+      "known": [
+        "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01.tar.bz2",
+        "sherpa-onnx-cohere-transcribe-2.0-nano.tar.bz2",
+        "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-80ms-int8-2026-06-11.tar.bz2",
+        "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-320ms-int8-2026-06-11.tar.bz2",
+        "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-1120ms-int8-2026-06-11.tar.bz2"
+      ]
+    },
+    "speaker-recongition-models": {
+      "prefixes": ["wespeaker_en_voxceleb_", "nemo_en_titanet_"],
+      "assets": {
+        "wespeaker_en_voxceleb_resnet34_LM.onnx": {
+          "size": 26530589,
+          "sha256": "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b"
+        },
+        "wespeaker_en_voxceleb_resnet152_LM.onnx": {
+          "size": 79158509,
+          "sha256": "4ff3f07cad88fb4697ecf3358ab5634f7217e8398b24bd6da43bf48dd3567423"
+        },
+        "wespeaker_en_voxceleb_resnet221_LM.onnx": {
+          "size": 95037638,
+          "sha256": "e6a9d43b06333420cf01b36c98b0c9b07ed3b07ed401c2eb164c1dd5577b3803"
+        },
+        "wespeaker_en_voxceleb_resnet293_LM.onnx": {
+          "size": 114336566,
+          "sha256": "2aabeca5e19cc249b2cffe709953ca7302e7eb6477b9e2ce81ab919be7e9ddcd"
+        },
+        "checksum.txt": {
+          "size": 3477,
+          "sha256": "121cc53dbe7b26d76c3a33f32407b9bc32d5511d85181cdda14ee03b497ac251"
+        },
+        "wespeaker_en_voxceleb_CAM++.onnx": {
+          "size": 29281675,
+          "sha256": "00eddc01af58afef93d870df1138e41711619b4b7c1c505b48106ee003daa833"
+        },
+        "wespeaker_en_voxceleb_CAM++_LM.onnx": {
+          "size": 29281678,
+          "sha256": "0be5daa2973ccf935ff75016ac908e78a2b8bba6b0d92a4d51474a6f4e767704"
+        },
+        "nemo_en_titanet_small.onnx": {
+          "size": 40257283,
+          "sha256": "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e"
+        },
+        "nemo_en_titanet_large.onnx": {
+          "size": 101405493,
+          "sha256": "d51abcf31717ef28162f26acb9d44dd4127c3d44c9b8624f699f3425daca8e77"
+        }
+      },
+      "known": []
+    }
+  }
+}

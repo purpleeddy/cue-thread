@@ -1,11 +1,12 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const CAPACITY = 65536;
 
 export function rules(core, target) {
   const en = target === 'en';
   const buffer = n => new Uint8Array(core.memory.buffer, core.buffer(), n);
   function write(bytes, offset = 0) {
-    if (bytes.length + offset > 65536) throw Error('Caption size limit exceeded');
+    if (bytes.length + offset > CAPACITY) throw Error('Caption size limit exceeded');
     buffer(bytes.length + offset).set(bytes, offset);
     return offset + bytes.length;
   }
@@ -37,6 +38,14 @@ export function rules(core, target) {
     retry(input) {
       const n = !en && core.currency_retry(write(encoder.encode(input)));
       return n ? JSON.parse(read(n)) : null;
+    },
+    measurementsChanged(previous, current) {
+      if (previous === current) return false;
+      const left = encoder.encode(previous), right = encoder.encode(current);
+      // Two valid captions may exceed the shared buffer together. Clear conservatively.
+      if (left.length + right.length > CAPACITY) return true;
+      const n = write(left);
+      return !!core.measurements_changed(n, write(right, n));
     },
     checked(source, translation) {
       const n = write(encoder.encode(source));

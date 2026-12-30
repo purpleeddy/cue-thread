@@ -141,6 +141,7 @@ fn model_actions_validate_future_and_current_profile_ids() {
             "download_models",
             "pause_install",
             "resume_install",
+            "resume_test",
             "cancel_install",
             "verify_models",
             "benchmark_models",
@@ -162,15 +163,116 @@ fn model_actions_validate_future_and_current_profile_ids() {
 }
 
 #[test]
+fn speaker_settings_require_booleans_and_only_install_can_bundle() {
+    for enabled in [true, false] {
+        valid(json!({"type":"set_speaker_labels","enabled":enabled}));
+        valid(json!({"type":"install_models","id":"light","include_speaker":enabled}));
+    }
+    reject(json!({"type":"set_speaker_labels"}));
+    for invalid in [Value::Null, json!(1), json!("true"), json!([])] {
+        reject(json!({"type":"set_speaker_labels","enabled":invalid}));
+        reject(json!({"type":"install_models","id":"light","include_speaker":invalid}));
+    }
+    for action in [
+        "resume_install",
+        "download_models",
+        "trial_models",
+        "activate_profile",
+    ] {
+        assert_eq!(
+            check(&json!({"type":action,"id":"light","include_speaker":true})),
+            Some(json!({"type":action,"id":"light"}))
+        );
+    }
+}
+
+#[test]
+fn component_removals_require_bounded_strictly_ordered_model_keys() {
+    let token = "a".repeat(64);
+    let keys: Vec<_> = (0..65).map(|n| format!("model_{n:02}")).collect();
+    for action in ["preview_model_removal", "remove_model_components"] {
+        let mut request = json!({"type":action});
+        if action == "remove_model_components" {
+            request["token"] = token.clone().into();
+        }
+        reject(request.clone());
+        for invalid in [
+            Value::Null,
+            json!("speaker"),
+            json!([]),
+            json!(keys),
+            json!(["a", 1]),
+            json!(["a", "a"]),
+            json!(["b", "a"]),
+            json!([""]),
+            json!(["1key"]),
+            json!(["A"]),
+            json!(["한글"]),
+            json!(["../file"]),
+            json!(["a", "b/file"]),
+            json!(["a\n"]),
+            json!(["x".repeat(65)]),
+        ] {
+            request["keys"] = invalid;
+            reject(request.clone());
+        }
+        for valid_keys in [
+            json!(["speaker"]),
+            json!(["a", "a-", "a0", "a_", "future_v2-3", "x".repeat(64)]),
+            json!(&keys[..64]),
+        ] {
+            request["keys"] = valid_keys;
+            valid(request.clone());
+            let mut extra = request.clone();
+            extra["id"] = "speaker".into();
+            extra["token"] = token.clone().into();
+            assert_eq!(check(&extra), Some(request.clone()));
+        }
+    }
+}
+
+#[test]
+fn only_local_activation_and_switches_carry_a_validated_warning_token() {
+    let token = "0123456789abcdef".repeat(4);
+    valid(json!({"type":"activate_profile","id":"light","warning_token":token}));
+    valid(
+        json!({"type":"select_translation","id":"local:hy18q4","confirmed":true,"warning_token":token}),
+    );
+    for invalid in [
+        Value::Null,
+        json!(1),
+        json!(false),
+        json!(""),
+        json!(token.to_uppercase()),
+        json!([token]),
+    ] {
+        reject(json!({"type":"activate_profile","id":"light","warning_token":invalid}));
+        reject(
+            json!({"type":"select_translation","id":"local:hy18q4","confirmed":true,"warning_token":invalid}),
+        );
+    }
+    for action in ["install_models", "benchmark_models", "trial_models"] {
+        let input = json!({"type":action,"id":"light","warning_token":token});
+        assert_eq!(check(&input), Some(json!({"type":action,"id":"light"})));
+    }
+}
+
+#[test]
 fn removals_require_an_exact_lowercase_preview_token() {
     let token = "0123456789abcdef".repeat(4);
     for action in [
         "remove_profile",
         "remove_current_profile",
+        "remove_model_components",
         "clear_models",
         "clear_partials",
+        "dismiss_pending",
     ] {
-        let mut payload = json!({"type":action,"id":"speaker"});
+        let mut payload = if action == "remove_model_components" {
+            json!({"type":action,"keys":["speaker"]})
+        } else {
+            json!({"type":action,"id":"speaker"})
+        };
         reject(payload.clone());
         for invalid in [
             Value::Null,
@@ -188,10 +290,13 @@ fn removals_require_an_exact_lowercase_preview_token() {
             reject(payload.clone());
         }
         payload["token"] = token.clone().into();
-        if matches!(action, "clear_models" | "clear_partials") {
+        if matches!(
+            action,
+            "clear_models" | "clear_partials" | "dismiss_pending"
+        ) {
             assert_eq!(check(&payload), Some(json!({"type":action,"token":token})));
             payload.as_object_mut().unwrap().remove("id");
-        } else {
+        } else if action != "remove_model_components" {
             reject(json!({"type":action,"token":token}));
             reject(json!({"type":action,"token":token,"id":"../file"}));
         }

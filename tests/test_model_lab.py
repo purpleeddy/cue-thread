@@ -4,14 +4,15 @@ import hashlib
 import io
 import json
 import os
+import platform
 import tempfile
 import unittest
 import wave
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.model_lab import manifest, pool, report, score
+from tools.model_lab import clips, manifest, pool, quick, reference, report, runtime, score
 from tools.model_lab.__main__ import main
 
 
@@ -40,32 +41,57 @@ def caption(target, source_text, target_text, wall, final=False):
     )
 
 
-def meeting_metadata(target, recognition, asr, mt):
+def meeting_metadata(folder, target, recognition, asr, mt):
+    wav = str(folder.parent / "audio.wav")
     return {
         "event": "metadata",
+        "evaluator": "macos-aarch64",
+        "source_path": wav,
+        "source_probe": {"format": {"filename": wav}},
+        "model_start": "cold_process",
         "measurement": "production_path_paced",
+        "sample_rate": 16000,
+        "channels": 1,
+        "sample_format": "s16le",
         "stop_at_eof": True,
         "speed": 1,
         "clip_start_ms": 0,
+        "requested_duration_ms": None,
+        "microphone_track": None,
+        "microphone_looped": False,
+        "speaker_labels_enabled": False,
+        "speaker_timeline_enabled": False,
+        "speaker_vad_requested": False,
+        "audio_wake_experiment": "event",
+        "asr_cadence_experiment": None,
+        "speaker_experiment": None,
+        "preview_experiment": None,
+        "translation_experiment": None,
         "target": target,
         "recognition": recognition,
+        "bilingual": recognition == "auto",
+        "asr": "Whisper",
+        "translation": "Hy-MT3",
+        "policy": "baseline",
+        "translator": "hy",
         "evaluation_qwen_model": str(asr),
         "evaluation_hy_model": str(mt),
     }
 
 
 def meeting_summary(meta, samples, rows):
+    padding = (16 - samples % 16) % 16
     audio = {
         "overwritten_unconsumed_samples": 0,
         "unavailable_reads": 0,
         "unavailable_requested_samples": 0,
-        "produced_samples": samples,
-        "consumed_samples": samples,
+        "produced_samples": samples + padding,
+        "consumed_samples": samples + padding,
     }
     return {
         "audio": audio,
         "audio_samples": samples,
-        "padding_samples": 0,
+        "padding_samples": padding,
         "completed": True,
         "asr_drained": True,
         "caption_count": rows,
@@ -77,6 +103,8 @@ def meeting_summary(meta, samples, rows):
         "stop_timed_out": False,
         "speaker_notice": "",
         "recognition": meta["recognition"],
+        "policy": meta["policy"],
+        "translator": meta["translator"],
         "target": meta["target"],
     }
 
@@ -90,6 +118,16 @@ class LabTest(unittest.TestCase):
         self.out = self.root / "run"
         self.binary = self.root / "private-app"
         self.binary.write_bytes(b"test")
+        folder = self.root / "resources"
+        (folder / "runtime").mkdir(parents=True)
+        ext = {"Darwin": "dylib", "Windows": "dll", "Linux": "so"}[platform.system()]
+        self.server = folder / ("llama-server.exe" if ext == "dll" else "llama-server")
+        self.server.touch()
+        (folder / "runtime" / f"ct_whisper.{ext}").touch()
+        for lib in ("sherpa-onnx-c-api", "onnxruntime"):
+            (folder / "runtime" / f"{'' if ext == 'dll' else 'lib'}{lib}.{ext}").touch()
+        if ext == "dll":
+            (folder / "runtime" / "onnxruntime_providers_shared.dll").touch()
         self.audio = self.root / "private-recording.pcm"
         self.audio.write_bytes(b"\1\0" * 16000)
         self.turn = {"start_ms": 100, "end_ms": 900, "text": "Never share 15", "speaker": "Alice", "critical": True}
@@ -175,6 +213,108 @@ class LabTest(unittest.TestCase):
                 with self.assertRaisesRegex(manifest.Invalid, "catalog"):
                     manifest.model(name, local, self.root)
 
+    def test_catalog_whisper_variants_share_one_pin_with_the_lab(self):
+        names = {"wsmallq8", "wmediumq5", "turboq5"}
+        self.assertEqual(manifest.WHISPER_VARIANTS.keys(), names)
+        self.assertEqual(manifest.CATALOG.keys() & manifest.RESEARCH.keys(), names)
+        for name in names:
+            with self.subTest(name=name):
+                entry = manifest.POOL["candidates"][name]
+                self.assertEqual(entry, {"catalog": name, "path": f"assets/{name}"})
+                component = manifest.CATALOG[name]
+                (file,) = component["files"]
+                model = manifest.RESEARCH[name]
+                self.assertEqual((model["route"], model["adapter"]), ("asr", "whisper"))
+                self.assertEqual(model["path"], entry["path"])
+                self.assertEqual(manifest.asr_pins(model), {"model.bin": file["sha256"]})
+                self.assertEqual(model["size"], file["size"])
+                repo, filename = model["source"].rsplit("/", 1)
+                url = f"https://huggingface.co/{repo}/resolve/{model['revision']}/{filename}"
+                self.assertEqual(url, file["url"].removesuffix("?download=true"))
+                for change in ({"catalog": "turbo"}, {"sha256": file["sha256"]}, {"route": "mt"}):
+                    with self.assertRaises(manifest.Invalid):
+                        manifest.research_candidate(name, dict(entry, **change))
+
+    def test_whisper_catalog_must_match_the_release_variant_and_immutable_source(self):
+        name = "wmediumq5"
+        entry = manifest.POOL["candidates"][name]
+        component = manifest.CATALOG[name]
+        file = component["files"][0]
+        for change in (
+            {"checkpoint": "small"},
+            {"adapter": "qwen_cpu"},
+            {"info": dict(component["info"], precision="Q8_0")},
+            {"files": [file, file]},
+            {"files": [dict(file, path="other.bin")]},
+            {"files": [dict(file, url=file["url"].replace("medium", "small"))]},
+            {"files": [dict(file, url=file["url"].replace(manifest.RESEARCH[name]["revision"], "main"))]},
+        ):
+            with self.subTest(change=change), patch.dict(component, change), self.assertRaises(manifest.Invalid):
+                manifest.research_candidate(name, entry)
+
+    def test_staged_and_installed_whisper_use_only_catalog_bytes(self):
+        name = "wmediumq5"
+        entry = manifest.POOL["candidates"][name]
+        folder = self.root / entry["path"]
+        folder.mkdir(parents=True)
+        weight = folder / "model.bin"
+        weight.write_bytes(b"test")
+        sha = manifest.digest(weight)
+        file = manifest.CATALOG[name]["files"][0]
+        self.enterContext(patch.dict(file, sha256=sha, size=4))
+        self.enterContext(patch.dict(manifest.RESEARCH, {name: manifest.research_candidate(name, entry)}))
+        pin = pool.verify(self.root, name)
+        self.assertEqual(pin, {"path": entry["path"], "sha256": sha})
+        self.data["candidates"] = {"medium": {"asr": name}}
+        for spec in (pin["path"], pin, {"path": pin["path"], "files": {"model.bin": sha}}):
+            self.data["models"][name] = spec
+            self.assertEqual(self.prepare("asr")[1][name]["files"], {"model.bin": sha})
+        for change in (
+            {"sha256": "0" * 64},
+            {"files": {"model.bin": sha}},
+            {"translator": "tri"},
+            {"lab_adapter": "cohere2nano"},
+        ):
+            with self.assertRaisesRegex(manifest.Invalid, "catalog"):
+                manifest.model(name, dict(pin, **change), self.root)
+
+        source = self.root / "clips.jsonl"
+        write_lines(source, [dict(self.case, source="en", reference="hello")])
+        argv = [name, str(source), "--binary", str(self.binary)]
+        with (
+            patch.object(clips, "native", return_value=[("hello", 0.1)]) as native,
+            patch.object(reference, "SPEECH_EN", clips.corpus_digest(clips.clips(source))),
+            patch("builtins.print") as output,
+        ):
+            for args in (["--root", str(self.root)], ["--component", str(folder)]):
+                self.assertEqual(clips.main(argv + args), 0)
+                self.assertEqual(native.call_args.args[1], folder)
+            args = [name, str(folder), "--binary", str(self.binary), "--clips", str(source), "--environment", "CPU"]
+            self.assertEqual(reference.main([*args, "--fixed-english", "--repeat"]), 0)
+            result = json.loads(output.call_args.args[0])
+            self.assertFalse(result["release"])
+            self.assertEqual(result["benchmark"]["artifact_sha256"], reference.artifact_digest(manifest.CATALOG[name]))
+        (folder / "extra.bin").touch()
+        with self.assertRaisesRegex(manifest.Invalid, "unpinned"):
+            pool.verify(self.root, name)
+        (folder / "extra.bin").unlink()
+        weight.write_bytes(b"fake")
+        with self.assertRaisesRegex(manifest.Invalid, "SHA-256"):
+            pool.verify(self.root, name)
+
+    def test_translator_overrides_require_registered_weights_and_cannot_fall_back_to_hy(self):
+        for name, adapter in (("gaonf16", "gaon"), ("hy18i1iq2", "hyi1")):
+            pin = dict(self.data["models"]["x"], translator=adapter)
+            with self.subTest(adapter=adapter):
+                with self.assertRaisesRegex(manifest.Invalid, "registered checkpoint"):
+                    manifest.model("unknown", pin, self.root)
+                with self.assertRaisesRegex(manifest.Invalid, "pin mismatch"):
+                    manifest.model(name, pin, self.root)
+                with patch.dict(manifest.RESEARCH[name], sha256=pin["sha256"]):
+                    self.assertEqual(manifest.model(name, pin, self.root)["translator"], adapter)
+                    with self.assertRaisesRegex(manifest.Invalid, "research route"):
+                        manifest.model("alias", dict(pin, translator="hy"), self.root)
+
     def test_pins_and_axis_deduplication(self):
         self.data["candidates"]["speech"] = {"asr": "b"}
         self.data["candidates"]["policy"] = {"policy": "conservative"}
@@ -242,8 +382,10 @@ class LabTest(unittest.TestCase):
             with wave.open(str(args[2])) as wav:
                 self.assertEqual(wav.readframes(16000), self.audio.read_bytes())
             out.mkdir()
-            meta = meeting_metadata(target, opt("--recognition"), opt("--qwen-model"), opt("--hy-model"))
-            meta.update(policy=opt("--policy") or "baseline", translator=opt("--translator") or "hy")
+            meta = meeting_metadata(out, target, opt("--recognition"), opt("--qwen-model"), opt("--hy-model"))
+            meta.update(policy=opt("--policy") or "baseline", speaker_labels_enabled="speaker" in self.data["models"])
+            if opt("--translator") == "tri":
+                meta.update(translator="tri", translation="Tri-1.8B-Translation")
             source = self.turn["text"]
             final = caption(target, source, "15를 공유하지 않음", 1300, True)
             events = [
@@ -263,7 +405,6 @@ class LabTest(unittest.TestCase):
             write_lines(out / "events.jsonl", events)
             write_lines(out / "captions.jsonl", [final])
             summary = meeting_summary(meta, 16000, 1)
-            summary.update(policy=opt("--policy") or "baseline", translator=opt("--translator") or "hy")
             (out / "summary.json").write_text(json.dumps(summary))
         return type("Process", (), {"returncode": 0})
 
@@ -275,6 +416,70 @@ class LabTest(unittest.TestCase):
             redirect_stdout(io.StringIO()),
         ):
             return main(["run", str(self.path), "--binary", str(self.binary), "--out", str(self.out), *extra])
+
+    def run_quick(self, *extra, code=0):
+        self.path.write_text(json.dumps(self.data))
+        with (
+            patch.dict(os.environ, CUETHREAD_MODEL_HOME="private-home", CUETHREAD_EXPERIMENT_SPEAKER="1"),
+            patch("subprocess.run", side_effect=self.fake_cli),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as events,
+        ):
+            self.assertEqual(quick.main([str(self.path), *extra]), code, events.getvalue())
+        for secret in ("private-", "Alice", "Never", "공유", str(self.root)):
+            self.assertNotIn(secret, output.getvalue() + events.getvalue())
+        self.assertFalse(self.out.exists())
+        if code:
+            self.assertEqual(output.getvalue(), "")
+            return None
+        return json.loads(output.getvalue())
+
+    def test_quick_screen_reuses_baseline_and_never_writes_a_qualification_report(self):
+        self.data["candidates"]["speech"] = {"asr": "b"}
+        preview = self.run_quick("--stage", "meeting")
+        self.assertEqual(self.calls, [])
+        self.assertEqual((preview["processes"], preview["full_processes"], preview["paced_seconds"]), (3, 8, 3))
+        result = self.run_quick("--stage", "meeting", "--binary", str(self.binary), "--case", "1", "--case", "1")
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(result["mode"], "development_screen")
+        self.assertNotIn("scorecards", result)
+        self.assertEqual(set(result["results"]), {"baseline", "combo", "speech"})
+        for row in result["results"].values():
+            self.assertEqual(row["counts"]["verified_replays"], 1)
+            self.assertEqual(row["latency_ms"]["first_target"]["p50_ms"], 400)
+
+    def test_quick_screen_isolates_changed_stage_and_skips_unselected_weights(self):
+        self.data["candidates"]["unused"] = {"asr": "unavailable"}
+        for stage, command in [("asr", "--probe-asr"), ("mt", "--eval-translate")]:
+            self.calls.clear()
+            result = self.run_quick("--binary", str(self.binary), "--candidate", "combo", "--stage", stage)
+            self.assertEqual([a[0] for a in self.calls], [command, command])
+            self.assertEqual(result["paced_seconds"], 0)
+            self.assertNotIn("latency_ms", result["results"]["baseline"])
+
+    def test_quick_screen_preserves_each_direction_condition_and_recognition_mode(self):
+        base = {"source": "en", "target": "ko", "condition": "meeting", "recognition": "auto", "samples": 100}
+        cases = [
+            base,
+            dict(base, samples=50),
+            dict(base, samples=50),
+            dict(base, recognition="en"),
+            dict(base, condition="noisy"),
+            dict(base, source="ko", target="en"),
+        ]
+        self.assertEqual(quick.select(cases, None, False), [2, 4, 5, 6])
+        self.assertEqual(quick.select(cases, None, True), list(range(1, 7)))
+        self.assertEqual(quick.select(cases, [6, 1, 6], False), [6, 1])
+
+    def test_quick_screen_rejects_unknown_cases_and_failed_trials(self):
+        for flag, value in [("--case", "0"), ("--case", "2"), ("--candidate", "missing")]:
+            self.run_quick("--binary", str(self.binary), flag, value, code=2)
+        self.assertFalse(self.calls)
+        with patch("tools.model_lab.__main__.trial", return_value=({"counts": {"trial_errors": 1}, "checks": {}}, [])):
+            self.run_quick("--binary", str(self.binary), code=2)
+        self.case["split"] = "holdout"
+        self.run_quick("--binary", str(self.binary), code=2)
+        self.assertFalse(self.calls)
 
     def test_abba_cli_timing_and_redaction(self):
         self.assertEqual(self.run_lab(), 0)
@@ -292,20 +497,32 @@ class LabTest(unittest.TestCase):
         self.assertEqual(a["candidate"]["rates"]["asr_rtf"], 0.15)
         self.assertEqual(m["candidate"]["latency_ms"]["translation"]["p95_ms"], 140)
         card = live["candidate"]
+        self.assertEqual(card["counts"]["verified_replays"], 2)
+        self.assertNotIn("uncontrolled_experiments", card["counts"])
         self.assertEqual(card["checks"]["negation/speaker"], {"hits": 2, "total": 2})
         self.assertEqual(card["latency_ms"]["first_target"]["p50_ms"], 400)
         self.assertEqual(card["latency_ms"]["stable_from_voice"]["p95_ms"], 600)
         self.assertEqual(card["counts"]["target_revised_ms"], 1600)
         self.assertEqual(card["counts"]["target_revisions"], 2)
         self.assertEqual(live["paired"]["median_deltas_ms"]["first_target"]["p50_ms"], 0)
+        self.assertEqual(live["paired"]["matching_source_pairs"], 2)
         self.assertIn("insufficient_reviews", live["eligibility"]["blockers"])
         self.assertIn("missing_speaker_model", live["eligibility"]["blockers"])
         for isolated in (a, m):
             self.assertNotIn("missing_speaker_model", isolated["eligibility"]["blockers"])
 
+    def test_runner_requires_only_the_engines_in_the_selected_stage(self):
+        self.server.unlink()
+        self.assertEqual(self.run_lab("--stage", "meeting"), 2)
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.calls)
+        self.assertEqual(self.run_lab("--stage", "asr"), 0)
+
     def test_adaptive_is_a_meeting_only_policy(self):
         self.data["candidates"] = {"pressure": {"policy": "adaptive"}}
         self.assertEqual(self.run_lab(), 0)
+        recorded = manifest.load(self.out / "report.json")
+        self.assertEqual(runtime.verify_report(recorded), runtime.fingerprint(runtime.snapshot(self.binary)))
         self.assertEqual([x[-1] for x in self.calls], [None, "adaptive", "adaptive", None])
         self.assertEqual({c[0] for c in self.calls}, {"--eval-meeting"})
 
@@ -370,6 +587,26 @@ class LabTest(unittest.TestCase):
         (export / "private-key.json").write_text(json.dumps(key))
         with self.assertRaisesRegex(manifest.Invalid, "fresh blind export"):
             report.review(export, ratings)
+
+    def test_blind_includes_changed_output_on_reverse_pair(self):
+        original = self.fake_cli
+
+        def changed(args, **kwargs):
+            result = original(args, **kwargs)
+            if len(self.calls) == 3:
+                path = args[args.index("--out") + 1]
+                write_lines(path, [dict(row, korean="15를 공유") for row in score.lines(path)])
+            return result
+
+        self.fake_cli = changed
+        self.assertEqual(self.run_lab("--stage", "mt", "--blind", "--cycles", "2"), 0)
+        tasks = manifest.load(self.out / "blind.json")
+        keys = manifest.load(self.out / "private-key.json")
+        self.assertEqual(len(tasks), 2)
+        self.assertEqual(
+            {task[keys["items"][task["id"]]["candidate"]][0]["target"] for task in tasks},
+            {"15를 공유하지 않음", "15를 공유"},
+        )
 
     def test_reverse_direction_cer_and_passthrough(self):
         self.turn["text"] = "예정 없음"
@@ -485,11 +722,144 @@ class LabTest(unittest.TestCase):
 
         self.fake_cli = malformed
         self.assertEqual(self.run_lab("--blind"), 1)
-        self.assertFalse((self.out / "blind.json").exists())
+        # The reverse pair succeeded in both MT and meeting, the first pair failed.
+        tasks = manifest.load(self.out / "blind.json")
+        self.assertEqual(len(tasks), 2)
+        self.assertTrue(all(t["left"] and t["right"] for t in tasks))
         for card in manifest.load(self.out / "report.json")["scorecards"]:
             self.assertEqual(card["baseline"]["counts"]["invalid_output"], 1)
             self.assertNotIn("trial_errors", card["candidate"]["counts"])
             self.assertIn("invalid_baseline", card["eligibility"]["blockers"])
+
+    def replay(self, *, metadata=None, retained=None, speaker="7", adapter="whisper", translator="hy", extra=()):
+        plans, models, cases = self.prepare("meeting")
+        case, arm = cases[0], plans[0]["arms"][0]
+        asr, mt = models[arm["asr"]], models[arm["mt"]]
+        asr["adapter"], mt["translator"] = adapter, translator
+        meta = meeting_metadata(self.root, case["target"], case["recognition"], asr["path"], mt["path"])
+        meta.update(speaker_labels_enabled="speaker" in models, translator=translator)
+        meta.update(metadata or {})
+        final = dict(caption("ko", self.turn["text"], "15를 공유하지 않음", 1300, True), speaker=speaker)
+        decode = {
+            "event": "asr_decode",
+            "source": "system",
+            "source_end_ms": 900,
+            "trailing_quiet_ms": 200,
+            "decode_us": 50000,
+        }
+        write_lines(self.root / "events.jsonl", [meta, decode, final, *extra])
+        write_lines(self.root / "captions.jsonl", [dict(final, **(retained or {}))])
+        (self.root / "summary.json").write_text(json.dumps(meeting_summary(meta, case["samples"], 1)))
+        return score.meeting(case, self.root, models, arm)[0]
+
+    def test_replay_checks_wav_processing_and_actual_engines(self):
+        for field, wrong in (
+            ("source_path", "/different.wav"),
+            ("source_probe", {"format": {"filename": "/different.wav"}}),
+            ("sample_rate", 8000),
+            ("sample_format", "f32le"),
+            ("channels", 2),
+            ("bilingual", True),
+            ("microphone_looped", True),
+            ("requested_duration_ms", 1000),
+            ("model_start", "warm"),
+            ("asr", "Qwen3-ASR"),
+            ("translation", "Gaon-1.7B-v2-Translate"),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(manifest.Invalid, "Replay profile"):
+                self.replay(metadata={field: wrong})
+        for adapter, name, os_name in (
+            ("whisper", "Whisper", "linux"),
+            ("qwen_cpu", "Qwen3-ASR", "windows"),
+            ("qwen_cpu", "Qwen3-ASR CPU", "macos"),
+            ("qwen_mlx", "Qwen3-ASR", "macos"),
+            ("qwen", "Qwen3-ASR CPU", "macos"),
+            ("nemotron", "Nemotron 3.5", "macos"),
+            ("cohere2nano", "Cohere Transcribe 2.0 Nano", "macos"),
+        ):
+            with self.subTest(adapter=adapter, system=os_name):
+                meta = {"evaluator": manifest.EVALUATORS[os_name], "asr": name}
+                self.assertEqual(self.replay(adapter=adapter, metadata=meta)["counts"]["verified_replays"], 1)
+        with self.assertRaisesRegex(manifest.Invalid, "Replay profile"):
+            self.replay(adapter="qwen_cpu", metadata={"asr": "Qwen3-ASR"})
+        gaon = self.replay(translator="gaon", metadata={"translation": "Gaon-1.7B-v2-Translate"})
+        self.assertEqual(gaon["counts"]["verified_replays"], 1)
+        pin = self.data["models"]["x"]["sha256"]
+        info = {"translation": "Hy-MT3-i1", "translation_sha256": pin, "translation_verify_ms": 31}
+        repaired = self.replay(translator="hyi1", metadata=info)
+        self.assertEqual(repaired["counts"]["verified_replays"], 1)
+        self.assertEqual(repaired["samples"]["translation_verify"], [31])
+        with self.assertRaisesRegex(manifest.Invalid, "checkpoint"):
+            self.replay(translator="hyi1", metadata=dict(info, translation_sha256="0" * 64))
+
+    def test_replay_accepts_only_native_final_millisecond_padding(self):
+        self.audio.write_bytes(b"\1\0" * 16001)
+        self.case["pcm_sha256"] = manifest.digest(self.audio)
+        counts = self.replay()["counts"]
+        self.assertEqual((counts["incomplete_audio"], counts["audio_samples"]), (0, 16001))
+        plans, models, cases = self.prepare("meeting")
+        path = self.root / "summary.json"
+        original = path.read_text()
+        for field in ("padding_samples", "audio_samples", "produced_samples", "consumed_samples"):
+            with self.subTest(field=field):
+                summary = json.loads(original)
+                (summary if field in summary else summary["audio"])[field] -= 1
+                path.write_text(json.dumps(summary))
+                measured, _ = score.meeting(cases[0], self.root, models, plans[0]["arms"][0])
+                self.assertEqual(measured["counts"]["incomplete_audio"], 1)
+
+    def test_replay_experiments_stay_diagnostic(self):
+        legacy = self.replay(
+            adapter="cohere2nano",
+            metadata={
+                "asr": "Cohere Transcribe 2.0 Nano",
+                "evaluator": None,
+                "asr_cadence_experiment": "cohere_steady",
+            },
+        )
+        self.assertNotIn("verified_replays", legacy["counts"])
+        self.assertEqual(legacy["counts"]["uncontrolled_experiments"], 1)
+        for field, value in (
+            ("asr_cadence_experiment", "slow"),
+            ("gate_experiment", "custom"),
+            ("translation_experiment", "context_baseline"),
+            ("audio_wake_experiment", "poll"),
+            ("speaker_timeline_enabled", True),
+            ("speaker_vad_requested", True),
+            ("speaker_labels_enabled", True),
+        ):
+            with self.subTest(field=field):
+                measured = self.replay(metadata={field: value})
+                self.assertEqual(measured["counts"]["uncontrolled_experiments"], 1)
+                self.assertEqual(measured["samples"]["first_source"], [1200])
+
+    def test_retained_rows_match_latest_event_including_corrected_onsets_and_evictions(self):
+        for field, wrong in (
+            ("start_ms", 600),
+            ("source_start_ms", 600),
+            ("source", "microphone"),
+            ("speaker", "8"),
+            ("status", "pending"),
+            ("final_input", False),
+        ):
+            with self.subTest(field=field), self.assertRaises(manifest.Invalid):
+                self.replay(retained={field: wrong})
+        corrected = dict(caption("ko", self.turn["text"], "15를 공유하지 않음", 1500, True), start_ms=300, speaker="7")
+        removed = {"event": "caption_removed", "id": "1", "withdrawn": False, "wall_ms": 1600}
+        result = self.replay(retained={"start_ms": 300}, extra=[corrected, removed])
+        self.assertEqual(result["samples"]["first_source"], [1000])
+        self.assertEqual(result["samples"]["stable_from_voice"], [600])
+        with self.assertRaisesRegex(manifest.Invalid, "event journal"):
+            self.replay(extra=[dict(removed, withdrawn=True)])
+
+    def test_pinned_speaker_needs_enabled_detector_and_output_even_without_references(self):
+        self.pin_speaker()
+        self.turn.pop("speaker")
+        self.assertEqual(self.replay(speaker=None)["counts"]["missing_speaker_labels"], 1)
+        disabled = self.replay(metadata={"speaker_labels_enabled": False})
+        self.assertEqual(disabled["counts"]["speaker_failures"], 1)
+        for failure in ("speaker_failures", "missing_speaker_labels"):
+            self.assertNotIn(failure, self.replay()["counts"])
 
     def test_native_timings_differ_from_offline_batches(self):
         case = self.prepare("mt")[2][0]
@@ -522,9 +892,31 @@ class LabTest(unittest.TestCase):
             with self.assertRaisesRegex(manifest.Invalid, "Unpaired"):
                 score.mt(case, changed, native=True)
 
+    def test_i1_reports_the_verified_quantization_and_one_setup_cost(self):
+        case = self.prepare("mt")[2][0]
+        case["turns"] = [self.turn, self.turn]
+        sha = manifest.RESEARCH["hy18i1q3"]["sha256"]
+        model = {"translator": "hyi1", "files": {"model.gguf": sha}}
+        row = dict(self.turn, source_text=self.turn["text"], korean="공유", error=None, review=None, translation_ms=5)
+        verified = dict(row, translator="hyi1", translation_sha256=sha, translation_verify_ms=17)
+        result, _ = score.mt(case, [verified, verified], native=True, model=model)
+        self.assertEqual(result["samples"], {"translation": [5, 5], "translation_verify": [17]})
+        for bad in (
+            row,
+            dict(verified, translator="hy"),
+            dict(verified, translation_verify_ms=True),
+            dict(verified, translation_verify_ms=18),
+            dict(verified, translation_sha256=manifest.RESEARCH["hy18i1iq2"]["sha256"]),
+        ):
+            with self.assertRaises(manifest.Invalid):
+                score.mt(case, [verified, bad], native=True, model=model)
+        with self.assertRaisesRegex(manifest.Invalid, "adapter"):
+            score.mt(case, [verified, verified], native=True, model={"translator": "hy"})
+
     def test_sustained_pair_excludes_incomplete_captions(self):
         case = {"samples": 30 * 60 * 16000}
-        complete = {"counts": {"rows": 1, "backlog_trials": 1, "reference_turns": 1, "covered_turns": 1}}
+        counts = {"rows": 2, "backlog_trials": 1, "timed_endpoint_trials": 1, "reference_turns": 2, "covered_turns": 2}
+        complete = {"counts": counts}
         self.assertTrue(report.sustained_pair(case, [complete, complete]))
         without_reference = {"counts": {"rows": 1, "backlog_trials": 1}}
         self.assertFalse(report.sustained_pair(case, [complete, without_reference]))
@@ -534,10 +926,18 @@ class LabTest(unittest.TestCase):
 
     def held_out_card(self):
         self.pin_speaker()
-        self.assertEqual(self.run_lab("--stage", "meeting"), 0)
+        self.assertEqual(self.run_lab("--stage", "meeting", "--blind"), 0)
         data = manifest.load(self.out / "report.json")
         card = data["scorecards"][0]
-        card["direction_review"] = {"reviewed": 300, "critical": 100, "wins": 150, "losses": 150, "ties": 0}
+        card["direction_review"] = {
+            "reviewed": 300,
+            "critical": 100,
+            "comparisons": 300,
+            "wins": 150,
+            "losses": 150,
+            "ties": 0,
+            "new_critical_errors": 0,
+        }
         card["candidate"]["counts"].update(backlog_trials=2)
         card["sustained_recordings"] = 3
         data["split"] = "holdout"
@@ -555,8 +955,9 @@ class LabTest(unittest.TestCase):
 
         def unlabeled(args, **kwargs):
             response = original(args, **kwargs)
-            path = args[args.index("--out") + 1] / "captions.jsonl"
-            write_lines(path, [dict(row, speaker=None) for row in score.lines(path)])
+            for name in ("captions.jsonl", "events.jsonl"):
+                path = args[args.index("--out") + 1] / name
+                write_lines(path, [dict(row, speaker=None) if "speaker" in row else row for row in score.lines(path)])
             return response
 
         self.fake_cli = unlabeled
@@ -569,7 +970,7 @@ class LabTest(unittest.TestCase):
             with self.assertRaisesRegex(manifest.Invalid, "speaker"):
                 score.speaker_id({"speaker": {"id": value}})
 
-    def test_speaker_failures_only_block_labeled_meetings(self):
+    def test_speaker_failures_block_labeled_or_pinned_meetings(self):
         self.pin_speaker()
         original = self.fake_cli
 
@@ -585,16 +986,19 @@ class LabTest(unittest.TestCase):
             return response
 
         self.fake_cli = failed
-        for labeled in (True, False):
-            if not labeled:
+        for labeled, pinned in ((True, True), (False, True), (True, False), (False, False)):
+            self.out = self.root / f"run-{labeled}-{pinned}"
+            if labeled:
+                self.turn["speaker"] = "Alice"
+            else:
                 self.turn.pop("speaker")
-                self.data["models"].pop("speaker")
-                self.out = self.root / "unlabeled"
+            if not pinned:
+                self.data["models"].pop("speaker", None)
             self.assertEqual(self.run_lab("--stage", "meeting"), 0)
             card = manifest.load(self.out / "report.json")["scorecards"][0]
             self.assertEqual(card["candidate"]["counts"]["speaker_notices"], 2)
             for blocker in ("speaker_failures", "invalid_baseline"):
-                self.assertEqual(blocker in card["eligibility"]["blockers"], labeled)
+                self.assertEqual(blocker in card["eligibility"]["blockers"], labeled or pinned)
 
     def test_sustained_recordings_count_groups_per_experiment_and_direction(self):
         self.data["candidates"]["other"] = {"policy": "adaptive"}
@@ -606,21 +1010,28 @@ class LabTest(unittest.TestCase):
             dict(long, condition="noise"),
             dict(long, group="second"),
             dict(long, group="third"),
+            dict(long, group="incomplete"),
             dict(long, group="missing", condition="noise", turns=[]),
             reverse,
             dict(reverse, group="short", samples=1800 * 16000 - 1),
             dict(reverse, group="failed"),
         ]
 
+        incomplete = set()
+
         def trial(binary, stage, item, models, arm, env, folder):
             counts = {
                 "rows": 1,
                 "backlog_trials": int(arm["policy"] != "adaptive"),
+                "timed_endpoint_trials": 1,
                 "reference_turns": len(item["turns"]),
                 "covered_turns": len(item["turns"]),
             }
             if item["group"] == "failed":
                 counts["incomplete_audio"] = 1
+            if item["group"] == "incomplete" and arm["policy"] not in incomplete:
+                incomplete.add(arm["policy"])
+                counts["timed_endpoint_trials"] = 0
             return {"counts": counts, "samples": {}, "checks": {}}, []
 
         with patch.object(manifest, "cases_for", return_value=cases), patch("tools.model_lab.__main__.trial", trial):
@@ -696,11 +1107,13 @@ class LabTest(unittest.TestCase):
         data, card = self.held_out_card()
         latency = card["candidate"]["latency_ms"]
         for key, limit in (("first_source", 1500), ("first_target", 3599), ("stable_from_voice", 1599)):
+            card["baseline"]["latency_ms"][key]["p95_ms"] = limit
             latency[key]["p95_ms"] = limit
         report.screen(data)
         self.assertEqual(card["eligibility"], {"blockers": [], "ready_for_manual_review": True})
-        for value in latency.values():
-            value["p95_ms"] += 1
+        self.assertFalse(data["experiment_readiness"]["combo"]["ready_for_manual_review"])
+        for key in report.TIMINGS:
+            latency[key]["p95_ms"] += 1
         card["candidate"]["counts"]["backlog_increases"] = 1
         card["sustained_recordings"] = 2
         card["direction_review"].update(reviewed=299, critical=99)
@@ -743,7 +1156,7 @@ class LabTest(unittest.TestCase):
         case["samples"] = 16000 * 600
         folder = self.root / "journal"
         folder.mkdir()
-        meta = meeting_metadata("ko", "en", models[arm["asr"]]["path"], models[arm["mt"]]["path"])
+        meta = meeting_metadata(folder, "ko", "en", models[arm["asr"]]["path"], models[arm["mt"]]["path"])
         first = caption("ko", "share", "공유", 500, True)
         late = dict(first, id="2", start_ms=500000, end_ms=501000, wall_ms=501200)
         write_lines(
@@ -762,6 +1175,40 @@ class LabTest(unittest.TestCase):
         result, _ = score.meeting(case, folder, models, arm)
         self.assertEqual(result["samples"]["first_target_drift_p95"], [800])
         self.assertEqual(result["counts"]["backlog_increases"], 1)
+
+    def test_sustained_replay_needs_timed_speech_in_both_windows(self):
+        plans, models, cases = self.prepare("meeting")
+        case, arm = cases[0], plans[0]["arms"][0]
+        case["samples"] = 16000 * 1800
+        first = caption("ko", self.turn["text"], "15를 공유하지 않음", 1300, True)
+        late = dict(first, id="2", start_ms=1700000, end_ms=1700900, wall_ms=1701300)
+        meta = meeting_metadata(self.root, "ko", "en", models[arm["asr"]]["path"], models[arm["mt"]]["path"])
+        for end, tail, expected in ((False, 200, False), (True, None, False), (True, 200, True)):
+            rows = [first, late] if end else [first]
+            case["turns"] = [
+                {"start_ms": r["start_ms"], "end_ms": r["end_ms"], "text": self.turn["text"]} for r in rows
+            ]
+            case["checks"] = []
+            events = [meta, {"event": "health", "wall_ms": 0, "pending_translations": 0}]
+            for row in rows:
+                events.append(
+                    {
+                        "event": "asr_decode",
+                        "source": "system",
+                        "source_end_ms": row["end_ms"],
+                        "trailing_quiet_ms": tail if row is late else 200,
+                        "decode_us": 1000,
+                    }
+                )
+                events.append(row)
+            events.append({"event": "health", "wall_ms": 1750000, "pending_translations": 0})
+            write_lines(self.root / "events.jsonl", events)
+            write_lines(self.root / "captions.jsonl", rows)
+            summary = meeting_summary(meta, case["samples"], len(rows))
+            (self.root / "summary.json").write_text(json.dumps(summary))
+            measured, _ = score.meeting(case, self.root, models, arm)
+            self.assertEqual(measured["counts"]["backlog_trials"], 1)
+            self.assertEqual(report.sustained_pair(case, [measured, measured]), expected)
 
     def test_research_pool_exports_relative_verified_pins_and_restricts_english(self):
         pin = self.data["models"]["b"]

@@ -11,13 +11,16 @@ use std::time::{Duration, Instant};
 
 use crate::{
     live::InputSource,
-    sentences::{Finality, Piece, Withdrawal, has_question_ending, with_question_mark},
+    sentences::{
+        Finality, Piece, Withdrawal, complete_clause, has_question_ending, korean_ending,
+        retracted_predicate, with_question_mark,
+    },
     speakers::{Profile, Stage},
     translation::{
         CONTEXT_CANDIDATES, CONTEXT_ECHO_REVIEW, ContextTurn, MAX_CONTEXT_GAP_MS,
         TranslationDiagnostics,
-        amount::{direction_preview, pending_scale_direction},
-        cardinal, important_numbers, is_caption_review,
+        amount::{direction_preview, pending_scale_direction, scale_conflict},
+        cardinal, important_numbers, is_caption_review, measurements_changed,
     },
 };
 
@@ -184,6 +187,7 @@ pub(crate) struct EvaluationCaption<'a> {
     revision: u64,
     has_translation_source: bool,
     translation_was_final: Option<bool>,
+    clear_translation: bool,
     translating: bool,
     pub status: CaptionStatus,
     pub english: Cow<'a, str>,
@@ -201,6 +205,7 @@ impl EvaluationCaption<'_> {
             "revision": self.revision,
             "has_translation_source": self.has_translation_source,
             "translation_was_final": self.translation_was_final,
+            "clear_translation": self.clear_translation,
             "translating": self.translating, "status": self.status,
             "english": self.english, "korean": self.korean, "reason": self.reason,
         })
@@ -218,6 +223,13 @@ impl EvaluationCaption<'_> {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum TranslationUpdate {
+    Ignored,
+    Changed,
+    Confirmed,
+}
+
 #[derive(Clone)]
 pub struct Work {
     pub id: u64,
@@ -229,6 +241,18 @@ pub struct Work {
     pub diagnostics: TranslationDiagnostics,
     pub duration_draft: Option<String>,
     pub rejected_context: Vec<String>,
+}
+
+// Queue timing belongs to the event loop, not the model worker.
+pub(crate) struct TranslationDispatch {
+    pub id: u64,
+    pub revision: u64,
+    pub is_final: bool,
+    pub source_bytes: usize,
+    pub context_turns: usize,
+    pub first_candidate_age: Duration,
+    pub candidate_age: Duration,
+    pub eligible_wait: Duration,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -319,6 +343,9 @@ struct Caption {
     preview_omits_duration: bool,
     rejected_context: Vec<String>,
     preview_text: String,
+    preview_invalidated: bool,
+    first_candidate: Option<Instant>,
+    candidate_since: Instant,
     next_preview: Instant,
     ready_after: Instant,
     unchanged_since: Instant,
@@ -379,6 +406,9 @@ impl Caption {
             preview_omits_duration: false,
             rejected_context: Vec::new(),
             preview_text: String::new(),
+            preview_invalidated: false,
+            first_candidate: None,
+            candidate_since: now,
             next_preview: now + Duration::from_millis(160),
             ready_after: now,
             unchanged_since: now,
@@ -401,6 +431,9 @@ impl Caption {
     }
 
     fn set_source(&mut self, text: &str) {
+        if !self.translated_source.is_empty() && !self.korean.is_empty() {
+            self.discard_cached_translation = measurements_changed(&self.translated_source, text);
+        }
         self.english = text.to_owned();
         self.display_source = if self.english_target {
             crate::translation::display_source(text)
@@ -409,15 +442,30 @@ impl Caption {
         };
     }
 
+    // Retain the prior result for revision tracking and same-source retries.
+    // Never pair an obsolete quantity with a corrected source on screen.
+    fn visible_translation(&self) -> &str {
+        if self.discard_cached_translation {
+            ""
+        } else {
+            &self.korean
+        }
+    }
+
     fn archive(&self) -> ArchivedCaption {
         let view = self.view();
-        // The live view keeps the previous Korean while a correction is pending.
-        // Only pair it with the exact English it translated in saved records.
-        let current = self.finality.is_final() && self.translated_source == self.english;
+        // Save only a visible translation of the exact final source.
+        let current = self.finality.is_final()
+            && !self.discard_cached_translation
+            && self.translated_source == self.english;
+        // Recording checkpoints can run before the final speaker reply.
+        let settled = self.finality.is_final()
+            && !self.speaker_pending
+            && self.speaker_stage != Some(Stage::Preview);
         ArchivedCaption {
             id: view.id,
             source: self.source,
-            speaker: self.speaker.clone(),
+            speaker: if settled { self.speaker.clone() } else { None },
             at_ms: self.start_ms,
             end_ms: self.end_ms,
             english: self.english.clone(),
@@ -439,8 +487,20 @@ impl Caption {
         self.awaits_translation() && self.translation_ready(now)
     }
 
+    fn ready_at(&self) -> Instant {
+        if self.finality.is_final() {
+            self.ready_after
+        } else {
+            self.ready_after.max(self.next_preview)
+        }
+    }
+
     fn translation_ready(&self, now: Instant) -> bool {
-        now >= self.ready_after && (self.finality.is_final() || now >= self.next_preview)
+        now >= self.ready_at()
+    }
+
+    fn translation_pending(&self) -> bool {
+        self.translating || self.awaits_translation()
     }
 
     fn awaits_translation(&self) -> bool {
@@ -470,6 +530,7 @@ impl Caption {
             && self.translated_source == self.candidate()
             && next != self.candidate()
         {
+            self.discard_cached_translation |= measurements_changed(&self.translated_source, "");
             self.translated_source.clear();
         }
     }
@@ -486,6 +547,13 @@ impl Caption {
         self.check = Check::None;
         self.check_source.clear();
         self.check_reason.clear();
+    }
+
+    fn retract_translation(&mut self) {
+        self.translated_source.clear();
+        self.translated_as_final = false;
+        self.korean.clear();
+        self.discard_cached_translation = true;
     }
 
     fn coalesce_preview(&self, now: Instant) -> bool {
@@ -532,9 +600,11 @@ impl Caption {
         self.id == work.id
             && self.revision == work.revision
             && source_prefix(&work.text, &self.english)
+            && !measurements_changed(&work.text, &self.english)
             // A corrected source can need a shorter result. Keep the longer
             // result when both still apply to the restored source.
-            && (!source_prefix(&self.translated_source, &self.english)
+            && (self.discard_cached_translation
+                || !source_prefix(&self.translated_source, &self.english)
                 || !source_prefix(&work.text, &self.translated_source)
                 || source_prefix(&self.translated_source, &work.text))
     }
@@ -675,10 +745,10 @@ impl Caption {
             at_ms: self.start_ms,
             end_ms: self.end_ms,
             english: self.display_source.as_deref().unwrap_or(&self.english),
-            korean: &self.korean,
+            korean: self.visible_translation(),
             // A withdrawal or ASR correction can reuse a display ID. Keep clearing
             // the cached draft even if the first UI update is skipped.
-            clear_translation: self.discard_cached_translation && self.korean.is_empty(),
+            clear_translation: self.discard_cached_translation,
             status: self.status(),
             revised: self.revised,
             reason: self.reason(),
@@ -876,10 +946,10 @@ impl Captions {
                     .display_source
                     .as_deref()
                     .unwrap_or(&caption.english),
-                target: &caption.korean,
+                target: caption.visible_translation(),
                 speaker: caption.speaker.as_ref(),
                 microphone: caption.source == InputSource::Microphone,
-                clear_translation: caption.discard_cached_translation && caption.korean.is_empty(),
+                clear_translation: caption.discard_cached_translation,
                 done: matches!(
                     caption.status(),
                     CaptionStatus::Final | CaptionStatus::Uncertain | CaptionStatus::Untranslated
@@ -899,7 +969,7 @@ impl Captions {
         caption.english = line.source_text;
         caption.korean = line.target_text;
         caption.speaker = line.speaker_profile;
-        caption.discard_cached_translation = line.clear_translation;
+        caption.discard_cached_translation = line.clear_translation && caption.korean.is_empty();
         caption.revision = line.revision;
         if line.r#final {
             caption.finality = Finality::Confirmed;
@@ -960,12 +1030,13 @@ impl Captions {
             local_only_input: caption.finality == Finality::LocalOnly,
             revision: caption.revision,
             has_translation_source: !caption.candidate().is_empty(),
-            translation_was_final: (!caption.korean.is_empty())
+            translation_was_final: (!caption.visible_translation().is_empty())
                 .then_some(caption.translated_as_final),
+            clear_translation: caption.discard_cached_translation,
             translating: caption.translating,
             status: caption.status(),
             english: Cow::Borrowed(&caption.english),
-            korean: Cow::Borrowed(&caption.korean),
+            korean: Cow::Borrowed(caption.visible_translation()),
             reason: Cow::Borrowed(caption.reason()),
         })
     }
@@ -1021,11 +1092,18 @@ impl Captions {
         Duration::from_millis(speech as u64)
     }
 
+    pub fn awaiting_final_translation(&self) -> bool {
+        self.entries
+            .iter()
+            .rev()
+            .any(|c| c.finality == Finality::Confirmed && c.translation_pending())
+    }
+
     pub fn evaluation_pending(&self) -> (usize, usize) {
         let translation = self
             .entries
             .iter()
-            .filter(|caption| caption.translating || caption.awaits_translation())
+            .filter(|caption| caption.translation_pending())
             .count();
         (
             translation,
@@ -1192,19 +1270,20 @@ impl Captions {
         }
         // A verbatim Latin draft or provisional topic must not stay on
         // screen beside a different subject when a replacement fails.
-        if !caption.translated_source.is_empty()
-            && (if self.english_target {
-                crate::translation::latin_only(&caption.translated_source)
-                    || is_topic_preview(&caption.translated_source)
-            } else {
-                direction_preview(&caption.translated_source)
-            })
-            && !source_prefix(&caption.translated_source, text)
+        let provisional = if self.english_target {
+            crate::translation::latin_only(&caption.translated_source)
+                || is_topic_preview(&caption.translated_source)
+        } else {
+            direction_preview(&caption.translated_source)
+        };
+        if (!caption.translated_source.is_empty()
+            && provisional
+            && !source_prefix(&caption.translated_source, text))
+            || (self.english_target
+                && !caption.translated_as_final
+                && retracted_predicate(&caption.translated_source, text))
         {
-            caption.translated_source.clear();
-            caption.translated_as_final = false;
-            caption.korean.clear();
-            caption.discard_cached_translation = true;
+            caption.retract_translation();
         }
         let prefix = stable_prefix(&caption.english, text);
         let min_words = if caption.korean.is_empty() && important_words(&prefix).is_empty() {
@@ -1217,9 +1296,9 @@ impl Captions {
         } else {
             String::new()
         };
-        for candidate in [&caption.preview_text, &complete_clause(text)] {
+        for candidate in [caption.preview_text.as_str(), complete_clause(text)] {
             if source_prefix(candidate, text) && candidate.len() > preview.len() {
-                preview = candidate.clone();
+                preview = candidate.to_owned();
             }
         }
         // Allow an initial Korean phrase only when its first word survived
@@ -1238,10 +1317,24 @@ impl Captions {
             if let Some(body) = preview.strip_suffix('.')
                 && pending_korean_before(body)
             {
-                preview = complete_clause(body);
+                preview = complete_clause(body).to_owned();
             }
-            if !preview.ends_with(['.', '!', '?']) {
+            if !preview.ends_with(['.', '!', '?']) || lost_korean_boundary(&preview, text) {
                 preview.clear();
+                // A longer stable fragment or a later comma can hide a complete
+                // sentence while the worker is busy. Only recover a first draft.
+                if caption.korean.is_empty()
+                    && !caption.risk_changed
+                    && let Some(sentence) = korean_sentence_before_tail(text).or_else(|| {
+                        (!caption.preview_invalidated
+                            && end_ms > caption.end_ms
+                            && !caption.translating)
+                            .then(|| agreed_korean_predicate(&caption.english, text))
+                            .flatten()
+                    })
+                {
+                    preview.push_str(sentence);
+                }
             }
         }
         // A single trailing syllable can grow into a different word or a
@@ -1279,12 +1372,12 @@ impl Captions {
                 caption.cancel_superseded();
             }
             if retract {
-                caption.translated_source.clear();
-                caption.translated_as_final = false;
-                caption.korean.clear();
-                caption.discard_cached_translation = true;
+                caption.retract_translation();
             }
             preview = format!("{direction}...");
+        }
+        if !is_final && measurements_changed(&preview, text) {
+            preview.clear();
         }
         // A full first clause needs no extra debounce. Never shorten the
         // interval between refreshes, or the wait for a sensitive draft.
@@ -1298,6 +1391,9 @@ impl Captions {
             caption.next_preview = now;
         }
         let next_candidate = if is_final { text } else { preview.as_str() };
+        if next_candidate != caption.candidate() || is_final != caption.finality.is_final() {
+            caption.candidate_since = now;
+        }
         caption.discard_stale_review(next_candidate);
         // Growing text does not invalidate work already sent for a usable prefix.
         // Keep that request active until its result, then schedule the longer prefix.
@@ -1312,8 +1408,22 @@ impl Captions {
             } else {
                 direction_preview(&caption.in_flight_source)
             };
-        if !caption.candidate().is_empty()
-            && (!source_prefix(caption.candidate(), text) || same_range_correction || pending_topic)
+        let retracted = self.english_target
+            && caption.translating
+            && !caption.finality.is_final()
+            && (lost_korean_boundary(&caption.in_flight_source, text)
+                || retracted_predicate(&caption.in_flight_source, text));
+        // A queued draft may have grown past the prefix actually being
+        // translated. A change in that suffix alone cannot supersede the work.
+        let pending = if caption.translating {
+            &caption.in_flight_source
+        } else {
+            caption.candidate()
+        };
+        if retracted
+            || measurements_changed(&caption.in_flight_source, text)
+            || (!pending.is_empty()
+                && (!source_prefix(pending, text) || same_range_correction || pending_topic))
         {
             caption.cancel_superseded();
             if !joined_fragment && caption.start_ms != start_ms {
@@ -1373,7 +1483,13 @@ impl Captions {
             caption.retry_requested = false;
         }
         caption.pause_after_preview = false;
+        caption.preview_invalidated = false;
         caption.preview_text = preview;
+        let check_scale = piece.finality == Finality::Confirmed
+            && !qwen_available
+            && !joined_fragment
+            && !caption.finality.is_final()
+            && scale_conflict(&caption.english, text);
         caption.set_source(text);
         // A suffix can restore a longer visible draft. Its prefix may never
         // have been confirmed by ASR, so keep that reconstruction local.
@@ -1401,9 +1517,12 @@ impl Captions {
             caption.translated_as_final = is_final;
             caption.translated_source = text.to_string();
             caption.korean = number.unwrap_or_else(|| text.to_owned());
+            caption.discard_cached_translation = false;
             caption.retry_requested = false;
             caption.preview_text = text.to_string();
             caption.qwen_available = false;
+        } else if !caption.candidate().is_empty() {
+            caption.first_candidate.get_or_insert(now);
         }
         if caption.is_confirmed_question(&caption.translated_source) {
             let marked = with_question_mark(&caption.korean);
@@ -1413,6 +1532,10 @@ impl Captions {
             }
         }
         caption.refresh_check();
+        if check_scale {
+            caption.check = Check::Unresolved;
+            caption.check_reason = "같은 구간에서 1,000배 이상 차이 나는 숫자가 인식됐습니다. 원음에서 숫자와 단위를 확인해 주세요.".into();
+        }
         let waiting = caption.check == Check::Waiting;
         self.limit_pending(now, waiting);
     }
@@ -1426,9 +1549,17 @@ impl Captions {
             .rev()
             .find(|c| c.source == source && c.source_ids.contains(&id))
             && !caption.finality.is_final()
-            && !caption.preview_text.is_empty()
+            && !caption.preview_invalidated
+            && (caption.english_target || !caption.preview_text.is_empty())
         {
+            // A longer partial can have no queued candidate while an earlier
+            // predicate is still on screen or in flight. The retained display
+            // text also cannot serve as the next decode's first observation.
+            caption.preview_invalidated = true;
             caption.pause_after_preview = false;
+            if caption.english_target && korean_ending(&caption.translated_source) {
+                caption.retract_translation();
+            }
             caption.discard_stale_review("");
             caption.cancel_superseded();
             caption.preview_text.clear();
@@ -1538,7 +1669,8 @@ impl Captions {
                 && caption.start_ms < through_ms
         }) {
             let observed_end = caption.end_ms.min(through_ms);
-            let profile = if caption.finality.is_final() && caption.end_ms <= through_ms {
+            let complete = caption.finality.is_final() && caption.end_ms <= through_ms;
+            let profile = if complete {
                 crate::speakers::dominant_profile(spans, caption.start_ms, caption.end_ms)
             } else if caption.speaker.is_none() && observed_end - caption.start_ms >= 1_000 {
                 // Give long utterances a provisional label from committed audio,
@@ -1547,6 +1679,11 @@ impl Captions {
             } else {
                 continue;
             };
+            caption.speaker_stage = Some(if complete {
+                Stage::Final
+            } else {
+                Stage::Preview
+            });
             if caption.speaker != profile {
                 caption.speaker = profile;
                 changed = true;
@@ -1682,6 +1819,7 @@ impl Captions {
             coalesce_previews,
             PreviewPolicy::Baseline,
         )
+        .map(|(work, _)| work)
     }
 
     pub fn next_for_inputs(
@@ -1690,7 +1828,7 @@ impl Captions {
         allow_previews: [bool; 2],
         coalesce_previews: bool,
         policy: PreviewPolicy,
-    ) -> Option<Work> {
+    ) -> Option<(Work, TranslationDispatch)> {
         if self.translation_start == self.entries.len() {
             return None;
         }
@@ -1762,6 +1900,20 @@ impl Captions {
             })
             .collect::<Vec<_>>();
         let caption = &mut self.entries[index];
+        // Snapshot the selected wording before advancing the refresh deadline.
+        let dispatched = TranslationDispatch {
+            id: caption.id,
+            revision: caption.revision,
+            is_final: caption.finality.is_final(),
+            source_bytes: caption.candidate().len(),
+            context_turns: context.len(),
+            first_candidate_age: now.saturating_duration_since(
+                caption.first_candidate.unwrap_or(caption.candidate_since),
+            ),
+            candidate_age: now.saturating_duration_since(caption.candidate_since),
+            eligible_wait: now
+                .saturating_duration_since(caption.ready_at().max(caption.candidate_since)),
+        };
         caption.translating = true;
         caption.in_flight_source = caption.candidate().to_string();
         caption.pause_after_preview = false;
@@ -1770,7 +1922,7 @@ impl Captions {
         // The first preview and confirmed inputs never wait on this interval.
         caption.next_preview =
             now + policy.refresh(caption.english_target && !caption.korean.is_empty());
-        Some(Work {
+        let work = Work {
             id: caption.id,
             onset_ms: caption.onset_ms,
             revision: caption.revision,
@@ -1783,7 +1935,8 @@ impl Captions {
                 && caption.translated_source == caption.english)
                 .then(|| caption.korean.clone()),
             diagnostics: TranslationDiagnostics::default(),
-        })
+        };
+        Some((work, dispatched))
     }
 
     #[cfg(feature = "private-cli")]
@@ -1860,6 +2013,7 @@ impl Captions {
         caption.rejected_context.clear();
         caption.revised |= !caption.korean.is_empty() && caption.korean != text;
         caption.korean = text;
+        caption.discard_cached_translation = false;
         caption.translated_source.clone_from(&line.english);
         caption.translated_as_final = true;
         caption.reviewed_by = model_id.to_owned();
@@ -1867,6 +2021,14 @@ impl Captions {
     }
 
     pub fn translated(&mut self, work: &Work, result: Result<String, String>) -> bool {
+        self.apply_translation(work, result) != TranslationUpdate::Ignored
+    }
+
+    pub(crate) fn apply_translation(
+        &mut self,
+        work: &Work,
+        result: Result<String, String>,
+    ) -> TranslationUpdate {
         let Some((index, caption)) = self
             .entries
             .iter_mut()
@@ -1874,15 +2036,16 @@ impl Captions {
             .rev()
             .find(|(_, caption)| caption.id == work.id)
         else {
-            return false;
+            return TranslationUpdate::Ignored;
         };
-        if caption.revision == work.revision && caption.in_flight_source == work.text {
+        let current = caption.revision == work.revision && caption.in_flight_source == work.text;
+        if current {
             caption.translating = false;
             caption.in_flight_source.clear();
             self.translation_start = self.translation_start.min(index);
         }
         if !caption.can_apply_translation(work) {
-            return false;
+            return TranslationUpdate::Ignored;
         }
         self.translation_start = self.translation_start.min(index);
         let retry_final = caption.finality.is_final() && !work.is_final;
@@ -1897,11 +2060,14 @@ impl Captions {
                     // the last readable translation while a newer candidate waits.
                     if retry_final || caption.candidate() != work.text {
                         caption.retry_requested = true;
-                        return true;
+                        return TranslationUpdate::Changed;
                     }
                     caption.failed = true;
                     caption.needs_review = true;
                     caption.failure_reason = reason.into();
+                    if caption.discard_cached_translation && !caption.korean.is_empty() {
+                        return TranslationUpdate::Changed;
+                    }
                 }
                 let text = if caption.is_confirmed_question(&work.text) {
                     with_question_mark(text.trim())
@@ -1922,10 +2088,18 @@ impl Captions {
                     caption.display_source = (text == amount.ko).then_some(amount.en);
                 }
                 caption.korean = text;
+                caption.discard_cached_translation = false;
                 caption.translated_source = work.text.clone();
                 caption.translated_as_final = work.is_final;
                 if caption.finality.is_final() && caption.english == work.text {
                     caption.rejected_context.clear();
+                    if current
+                        && work.is_final
+                        && !caption.failed
+                        && caption.finality == Finality::Confirmed
+                    {
+                        return TranslationUpdate::Confirmed;
+                    }
                 }
             }
             Err(message) if is_caption_review(&message) => {
@@ -1945,12 +2119,12 @@ impl Captions {
                     if caption.korean.is_empty() {
                         caption.retry_requested = true;
                         caption.next_preview = caption.ready_after;
-                        return true;
+                        return TranslationUpdate::Changed;
                     }
                 }
                 if retry_final || caption.candidate() != work.text {
                     caption.retry_requested = true;
-                    return true;
+                    return TranslationUpdate::Changed;
                 }
                 // Keep the last usable Korean without certifying a rejected result.
                 // A new final source or the existing explicit retry can try again.
@@ -1962,7 +2136,7 @@ impl Captions {
             result if caption.translated_source != work.text || caption.retry_requested => {
                 if retry_final {
                     caption.retry_requested = true;
-                    return true;
+                    return TranslationUpdate::Changed;
                 }
                 caption.failed = true;
                 self.service_failure.set(Some(index));
@@ -1982,7 +2156,7 @@ impl Captions {
             }
             _ => {}
         }
-        true
+        TranslationUpdate::Changed
     }
 
     /// Whether a result or fallback for this request can still apply to the source.
@@ -2160,6 +2334,64 @@ fn is_topic_preview(source: &str) -> bool {
     source.strip_suffix("...").is_some_and(korean_subject)
 }
 
+// Two successive decodes must agree verbatim through the predicate.
+// Keep the original punctuation and leave any continuation out of the request.
+fn agreed_korean_predicate<'a>(previous: &str, text: &'a str) -> Option<&'a str> {
+    // Spelled-out counters can be ambiguous even when the display formatter
+    // leaves them unchanged. Hold these and explicit name, condition, negative
+    // and correction cues for a sentence boundary.
+    static RISK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"[^가-힣 ]|님|씨\b|이름|면\b|기 전|경우|만약|",
+            r"\b안(?:\b|되|돼|됩|하|합|했)|못|않|없|아니|아닙|아닌|정정|취소|말아|마세요|",
+            r"\b(?:[영공일이삼사오육칠팔구십백천만억조점]+|열?[한두세네]|다섯|여섯|일곱|여덟|아홉|열) *",
+            r"(?:원|달러|퍼센트|시간|개월|[시분초년월일명개번대건회])",
+        )).unwrap()
+    });
+    let body = text
+        .match_indices(char::is_whitespace)
+        .map(|(end, _)| &text[..end])
+        .chain(std::iter::once(text))
+        .find(|s| korean_ending(s))?;
+    (body.split_whitespace().nth(2).is_some()
+        && previous
+            .strip_prefix(body)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace))
+        && !retracted_predicate(body, previous)
+        && !retracted_predicate(body, text)
+        && !RISK.is_match(body)
+        && crate::translation::display_source(body).is_none())
+    .then_some(body)
+}
+
+// Word matching ignores punctuation. A Korean predicate may still change if
+// the recognizer retracts its sentence boundary. Topic ellipses are synthetic.
+fn lost_korean_boundary(prefix: &str, text: &str) -> bool {
+    prefix.ends_with(['.', '!', '?'])
+        && !text
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        && prefix.chars().any(|c| ('가'..='힣').contains(&c))
+        && !is_topic_preview(prefix)
+}
+
+fn korean_sentence_before_tail(text: &str) -> Option<&str> {
+    let (end, _) = text
+        .rmatch_indices(['.', '!', '?'])
+        .find(|(i, _)| text[i + 1..].starts_with(char::is_whitespace))?;
+    let body = &text[..end];
+    let mut words = body.split_whitespace();
+    let last = words.next_back()?;
+    // Require a Korean ending, not just punctuation after a number, a
+    // clipped action or a pending negative auxiliary.
+    (last.ends_with(['다', '요', '죠', '까', '네'])
+        && last.chars().nth(1).is_some()
+        && words.nth(1).is_some()
+        && !pending_korean_before(body)
+        && !risky(body))
+    .then_some(&text[..=end])
+}
+
 fn korean_subject(topic: &str) -> bool {
     let Some((first, word)) = topic.split_once(' ') else {
         return false;
@@ -2256,28 +2488,6 @@ fn korean_opening(previous: &str, text: &str) -> bool {
     ]
     .iter()
     .any(|end| last.ends_with(end))
-}
-
-fn complete_clause(text: &str) -> String {
-    text.char_indices()
-        .rfind(|(index, ch)| {
-            matches!(ch, '.' | '?' | '!' | ',' | ';' | ':')
-                && text[index + ch.len_utf8()..]
-                    .chars()
-                    .next()
-                    .is_none_or(char::is_whitespace)
-        })
-        .map(|(index, ch)| &text[..index + ch.len_utf8()])
-        .filter(|clause| {
-            clause.split_whitespace().count()
-                >= if clause.ends_with(['.', '?', '!']) {
-                    3
-                } else {
-                    4
-                }
-        })
-        .unwrap_or("")
-        .to_string()
 }
 
 fn merge_final_suffix(

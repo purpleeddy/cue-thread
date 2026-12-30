@@ -256,12 +256,25 @@ pub(crate) fn clarify(text: &str, context: &[&str]) -> (String, bool) {
     if !procedure.is_match(&turns) {
         return (source, false);
     }
-    if rx!(
+    let vote = rx!(
         i,
         r"\b(?:a motion|all (?:those )?in favou?r|roll call vote)\b"
     )
-    .is_match(&turns)
-    {
+    .is_match(&turns);
+    // Whisper may punctuate the chair's call as a noun. Only expand a
+    // standalone call or one followed by a response in a vote.
+    if vote || rx!(i, r"\ba mover for the (?:minutes|motion)\b").is_match(&turns) {
+        replace_if(
+            &mut source,
+            rx!(i, r"^seconder[.?]"),
+            rx!(
+                i,
+                r"^(?:\s*\z|\s+(?:thanks?|I(?: will|['’]ll) second|all in favou?r)\b)"
+            ),
+            "Is there a seconder?",
+        );
+    }
+    if vote {
         replace(
             &mut source,
             rx!(
@@ -451,18 +464,27 @@ fn repeated_bilingual_lead(text: &str, context: &[&str]) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(in crate::models) fn validate_source(raw: &str) -> Result<(), &'static str> {
+    if raw.len() > 6000 {
+        return Err(crate::translation::LONG_SOURCE);
+    }
+    if raw.trim_matches(whitespace).is_empty() {
+        return Err(crate::translation::EMPTY_SOURCE);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn hy_prompt(request: &Request) -> Result<(String, String), String> {
     let raw = request.text.as_str();
-    if raw.len() > 6000 || raw.trim_matches(whitespace).is_empty() {
-        return Err("번역할 문장의 길이를 확인하세요.".into());
-    }
+    validate_source(raw)?;
     if request.terminology.len() > 4
         || request
             .terminology
             .iter()
             .any(|(a, b)| !super::super::valid_term(a) || !super::super::valid_term(b))
     {
-        return Err("전문 용어와 이름을 확인하세요.".into());
+        return Err(crate::translation::INVALID_TERMS.into());
     }
     let context: Vec<_> = request.context.iter().map(String::as_str).collect();
     let mut terms = Vec::new();
@@ -690,6 +712,35 @@ mod tests {
             meeting_source("Do we have a second option?", &["All in favor?"]).0,
             "Do we have a second option?"
         );
+    }
+
+    #[test]
+    fn a_standalone_call_for_a_seconder_keeps_the_reply() {
+        let question = "Is there a seconder?";
+        let motion = ["Could I have a mover for the minutes?"];
+        for (source, context, answer) in [
+            (
+                "Seconder. Thanks Bruce. All in favour?",
+                &[][..],
+                " Thanks Bruce. All in favour?",
+            ),
+            ("Seconder? I'll second it.", &motion[..], " I'll second it."),
+            ("Seconder?", &motion[..], ""),
+        ] {
+            let (text, hint) = meeting_source(source, context);
+            assert_eq!(text, format!("{question}{answer}"));
+            assert!(hint.contains("a seconder = 재청하실 분"));
+        }
+        assert_eq!(meeting_source("Seconder?", &[]).0, "Seconder?");
+        for text in [
+            "Seconder.com",
+            "Seconder. That's my role.",
+            "Who was the seconder?",
+            "Seconder for the previous motion?",
+            "She said ‘Seconder?’",
+        ] {
+            assert_eq!(meeting_source(text, &motion).0, text);
+        }
     }
 
     #[test]

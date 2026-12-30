@@ -1,6 +1,50 @@
 use super::*;
 use windowed::{Decoder, Windowed};
 
+#[cfg(target_os = "macos")]
+#[test]
+fn whisper_resume_buffers_once_without_running_a_decode() {
+    struct Whole;
+    impl Decoder for Whole {
+        type State = ();
+        const FULL_WINDOW: bool = true;
+        fn decode(&mut self, audio: &[f32]) -> Result<String> {
+            assert_eq!(audio[0], -1.);
+            Ok(audio.len().to_string())
+        }
+    }
+    let prefix = [0, 128].repeat(MAX_SAMPLES);
+    let restore = |channel| Operation::StreamResume {
+        channel,
+        pcm_s16le: STANDARD.encode(&prefix),
+    };
+    let mut e = Windowed::new(Whole);
+    assert!(invoke(&mut e, restore(2)).is_err());
+    assert!(invoke(&mut Windowed::new(Counter), restore(0)).is_err());
+    assert!(
+        invoke(
+            &mut e,
+            Operation::StreamResume {
+                channel: 0,
+                pcm_s16le: STANDARD.encode([0]),
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(
+        invoke(&mut e, restore(0)).unwrap(),
+        json!({"text":"","resumed":true})
+    );
+    assert!(invoke(&mut e, restore(0)).is_err());
+    e.resume(1, Vec::new()).unwrap();
+    let b = e.append(1, &[-1., 0.], true, false).unwrap();
+    assert_eq!(b.text, "2");
+    let a = e.append(0, &[], true, false).unwrap();
+    assert_eq!(a.text, MAX_SAMPLES.to_string());
+    assert_eq!(a.chunks, 1);
+    assert!(e.append(0, &[], true, false).is_err());
+}
+
 struct Counter;
 impl Decoder for Counter {
     type State = ();

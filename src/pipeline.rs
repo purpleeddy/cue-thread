@@ -8,7 +8,7 @@ pub(crate) mod ptt;
 
 use crate::{
     Event, TranslationCommand,
-    captions::{AudioEvent, Captions, PreviewPolicy},
+    captions::{self, AudioEvent, Captions, PreviewPolicy, TranslationDispatch},
     capture::Capture,
     live::{self, AsrCommand, AsrEvent, AudioFeed, InputSource},
     sentences::{Piece, SentenceAssembler},
@@ -31,6 +31,7 @@ const FINISH_TIMEOUT: Duration =
     Duration::from_secs(if cfg!(target_os = "macos") { 5 } else { 15 });
 const COLD_FINISH_TIMEOUT: Duration =
     Duration::from_secs(if cfg!(target_os = "macos") { 12 } else { 45 });
+const FINAL_TRANSLATION_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -142,14 +143,6 @@ impl InputLane {
     }
 }
 
-pub(super) struct TranslationDispatch {
-    pub(super) id: u64,
-    pub(super) revision: u64,
-    pub(super) is_final: bool,
-    pub(super) source_bytes: usize,
-    pub(super) context_turns: usize,
-}
-
 pub(super) struct Pipeline {
     #[cfg(all(feature = "private-cli", target_os = "macos"))]
     direct: Option<direct::Session>,
@@ -174,6 +167,8 @@ pub(super) struct Pipeline {
     pub(super) asr: Sender<AsrCommand>,
     pub(super) translator: Sender<TranslationCommand>,
     speaker_jobs: SyncSender<speakers::Command>,
+    pub(super) speaker_enabled: bool,
+    speaker_deadline: Option<Instant>,
     pub(super) speaker_notice: String,
     pub(super) speaker_timeline: bool,
     pub(super) speaker_corroboration: bool,
@@ -181,10 +176,13 @@ pub(super) struct Pipeline {
     pub(super) preview_policy: PreviewPolicy,
     pcm_wakeups: bool,
     pacing: pacing::Pacing,
+    pub(super) defer_translation_warmup: bool,
     pub(super) translation_warm: bool,
     pub(super) translating: Option<u64>,
     pub(super) started_at: Option<Instant>,
     stop_deadline: Option<Instant>,
+    drain_progress: Option<drain::Progress>,
+    final_translation_deadline: Option<Instant>,
     pub(super) stop_timed_out: bool,
     pub(super) elapsed_ms: u64,
 }
@@ -221,6 +219,8 @@ impl Pipeline {
             asr,
             translator,
             speaker_jobs,
+            speaker_enabled: true,
+            speaker_deadline: None,
             speaker_notice: String::new(),
             speaker_timeline: speaker_engine::timeline_models().is_some(),
             speaker_corroboration: crate::experiments::OPTIONS.speaker.as_deref()
@@ -229,10 +229,13 @@ impl Pipeline {
             coalesce_previews: crate::experiments::OPTIONS.previews.as_deref() != Some("immediate"),
             pcm_wakeups: live::pcm_wakeups_enabled(),
             pacing: pacing::Pacing::default(),
+            defer_translation_warmup: false,
             translation_warm: false,
             translating: None,
             started_at: None,
             stop_deadline: None,
+            drain_progress: None,
+            final_translation_deadline: None,
             stop_timed_out: false,
             elapsed_ms: 0,
         }
@@ -259,9 +262,16 @@ impl Pipeline {
                 if session == self.session && self.phase.session_active() =>
             {
                 match event {
-                    AsrEvent::Warm if self.phase == Phase::Starting => {
-                        self.phase = Phase::Live;
-                        self.update_input_status();
+                    AsrEvent::Warm => {
+                        // The user can stop while the recognizer is still loading.
+                        // Pending audio still needs a translator in Finishing.
+                        if std::mem::take(&mut self.defer_translation_warmup) {
+                            self.warm_translator(0);
+                        }
+                        if self.phase == Phase::Starting {
+                            self.phase = Phase::Live;
+                            self.update_input_status();
+                        }
                     }
                     AsrEvent::Activity {
                         source,
@@ -330,11 +340,15 @@ impl Pipeline {
                         }
                     }
                     AsrEvent::Drained { source, epoch, .. } if self.draining(source, epoch) => {
+                        self.observe_drain(now, true);
                         self.complete_drain(source, now);
                     }
                     AsrEvent::Drained { source, epoch, .. }
                         if self.phase == Phase::Finishing && self.input_active(source, epoch) =>
                     {
+                        if self.inputs[source.index()].awaiting_asr_drain {
+                            self.observe_drain(now, true);
+                        }
                         self.inputs[source.index()].awaiting_asr_drain = false;
                         self.flush_sentence(source, now);
                     }
@@ -389,7 +403,11 @@ impl Pipeline {
                 }
                 if let Some(work) = work {
                     self.pacing.returned();
-                    self.captions.translated(&work, result);
+                    if self.captions.apply_translation(&work, result)
+                        == captions::TranslationUpdate::Confirmed
+                    {
+                        self.completed_final(now);
+                    }
                 } else {
                     self.translation_warm = result.is_ok();
                     self.translation_warm_error = result.err();
@@ -551,12 +569,13 @@ impl Pipeline {
         self.started_at = Some(self.capture.media_time(now));
         self.translation_warm = false;
         self.speaker_notice.clear();
-        self.speaker_timeline = speaker_engine::timeline_models().is_some();
+        self.speaker_timeline = self.speaker_enabled && speaker_engine::timeline_models().is_some();
         self.translation_warm_error = None;
         self.capture_issue = None;
         self.phase = Phase::Starting;
         #[cfg(all(feature = "private-cli", target_os = "macos"))]
         if self.chooser.live_selected {
+            self.defer_translation_warmup = false;
             self.started_at = None;
             self.speaker_timeline = false;
             self.status = "Codex Live에 연결하는 중입니다.".into();
@@ -584,17 +603,27 @@ impl Pipeline {
             bilingual,
             session: self.session,
         });
-        let _ = self.translator.send(TranslationCommand::Run {
-            english_target: self.target == crate::recognition::Language::En,
-            session: self.session,
-            profile: self.chooser.profile_at(0),
-            work: None,
-        });
+        // Simultaneous Metal startup can stall Whisper for several seconds.
+        // Capture starts immediately in either order.
+        if !self.defer_translation_warmup {
+            self.warm_translator(0);
+        }
         for source in InputSource::ALL {
             if self.inputs[source.index()].enabled {
                 self.enable_input(source);
             }
         }
+    }
+
+    fn warm_translator(&self, onset: i64) -> bool {
+        self.translator
+            .send(TranslationCommand::Run {
+                english_target: self.target == crate::recognition::Language::En,
+                session: self.session,
+                profile: self.chooser.profile_at(onset),
+                work: None,
+            })
+            .is_ok()
     }
 
     pub(crate) fn direct_active(&self) -> bool {
@@ -879,14 +908,29 @@ impl Pipeline {
             return None;
         }
         if let Some(deadline) = self.stop_deadline {
+            let deadline = {
+                self.observe_drain(now, false);
+                self.drain_progress.map_or(deadline, |p| p.deadline)
+            };
             let (translations, speakers) = self.captions.evaluation_pending();
-            let settled = self.inputs.iter().all(|lane| !lane.awaiting_asr_drain)
+            let translated = self.inputs.iter().all(|lane| !lane.awaiting_asr_drain)
                 && !self.has_drains()
                 && translations == 0
-                && self.translating.is_none()
-                && speakers == 0
-                && !self.speaker_timeline_pending();
-            if settled || now >= deadline {
+                && self.translating.is_none();
+            let mut settled = translated && speakers == 0 && !self.speaker_timeline_pending();
+            if translated && !settled {
+                // The final caption is ready. A late label should not hold up saving.
+                let until = self
+                    .speaker_deadline
+                    .get_or_insert(now + Duration::from_millis(500));
+                if now >= (*until).min(deadline) {
+                    settled = true;
+                }
+            }
+            let expired = now >= deadline
+                && !(self.final_translation_deadline.is_some_and(|end| now < end)
+                    && self.captions.awaiting_final_translation());
+            if settled || expired {
                 self.finish(now, settled);
                 return None;
             }
@@ -922,19 +966,12 @@ impl Pipeline {
                     .as_ref()
                     .is_none_or(|feed| feed.processing_lag_ms() <= ASR_BACKLOG_MS)
         });
-        let work = self.captions.next_for_inputs(
+        let (work, dispatched) = self.captions.next_for_inputs(
             now,
             previews,
             self.coalesce_previews,
             self.pacing.policy(self.preview_policy),
         )?;
-        let dispatched = TranslationDispatch {
-            id: work.id,
-            revision: work.revision,
-            is_final: work.is_final,
-            source_bytes: work.text.len(),
-            context_turns: work.context.len(),
-        };
         if let Err(error) = self.translator.send(TranslationCommand::Run {
             english_target: self.target == crate::recognition::Language::En,
             session: self.session,
@@ -1014,6 +1051,9 @@ impl Pipeline {
                     lane.speaker.eof = true;
                 }
             }
+        }
+        if cfg!(target_os = "linux") && !waiting_for_asr {
+            self.watch_drain(now);
         }
     }
 
@@ -1100,6 +1140,13 @@ impl Pipeline {
     pub(super) fn add_caption(&mut self, source: InputSource, piece: Piece, now: Instant) {
         self.captions
             .ingest_piece(source, &piece, Vec::new(), false, now);
+        // A slow recognizer can consume almost the entire stop budget.
+        // Only finals received inside the original window can buy time.
+        if piece.finality == crate::sentences::Finality::Confirmed
+            && self.stop_deadline.is_some_and(|end| now < end)
+        {
+            self.final_translation_deadline = Some(now + FINAL_TRANSLATION_GRACE);
+        }
         let length = piece.end_ms - piece.start_ms;
         let lane = self.drains[source.index()]
             .front()
@@ -1128,7 +1175,8 @@ impl Pipeline {
                 lane.speaker.committed_ms,
                 &lane.speaker.spans,
             );
-        } else if lane.state == InputPhase::Active
+        } else if self.speaker_enabled
+            && lane.state == InputPhase::Active
             && self.active.load(Ordering::Acquire) == self.session
             && self.speaker_notice.is_empty()
             && length >= speakers::minimum_utterance_ms()
@@ -1139,7 +1187,12 @@ impl Pipeline {
             } else {
                 speakers::Stage::Preview
             };
+            let yield_to_translation = self.pacing.limited
+                || (stage == speakers::Stage::Preview && self.input_lag_ms() > ASR_BACKLOG_MS);
             self.captions.queue_speaker(piece.id, stage, || {
+                if yield_to_translation {
+                    return false;
+                }
                 let start = (piece.start_ms - lane.offset_ms).max(0);
                 let end = piece.end_ms - lane.offset_ms;
                 let read = || {
@@ -1193,6 +1246,9 @@ impl Pipeline {
         #[cfg(all(feature = "private-cli", target_os = "macos"))]
         self.close_direct();
         self.stop_deadline = None;
+        self.drain_progress = None;
+        self.final_translation_deadline = None;
+        self.speaker_deadline = None;
         self.close_ptt();
         self.chooser.reset_session();
         self.active.store(0, Ordering::Release);
@@ -1219,8 +1275,10 @@ impl Pipeline {
             session: self.session,
         });
         let _ = self.translator.send(TranslationCommand::Release);
+        self.defer_translation_warmup = false;
         let _ = self.speaker_jobs.try_send(speakers::Command::Reset);
         self.translating = None;
+        self.captions.cancel_pending_speakers();
         self.captions.stop();
         self.elapsed_ms = self.elapsed(now);
         self.started_at = None;
@@ -1253,13 +1311,7 @@ impl Pipeline {
             return;
         }
         if self.translation_warm_error.is_some() {
-            let warm = TranslationCommand::Run {
-                english_target: self.target == crate::recognition::Language::En,
-                session: self.session,
-                profile: self.chooser.profile_at(i64::MAX),
-                work: None,
-            };
-            if self.translator.send(warm).is_err() {
+            if !self.warm_translator(i64::MAX) {
                 return;
             }
             self.translation_warm_error = None;

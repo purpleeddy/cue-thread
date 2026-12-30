@@ -303,10 +303,13 @@ pub(crate) fn worker_path() -> Result<PathBuf, String> {
 
 pub(crate) fn native_library(stem: &str) -> Result<libloading::Library, String> {
     let error = "앱에 포함된 음성 처리 라이브러리를 열지 못했습니다.";
-    if !matches!(
+    let allowed = matches!(
         stem,
         "ct_mlx" | "ct_whisper" | "libsherpa-onnx-c-api" | "sherpa-onnx-c-api"
-    ) {
+    );
+    #[cfg(all(feature = "model-lab", target_os = "macos", target_arch = "aarch64"))]
+    let allowed = allowed || stem == "ct_cohere_lab";
+    if !allowed {
         return Err(error.into());
     }
     let base = resources().ok_or(error)?;

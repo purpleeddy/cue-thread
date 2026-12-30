@@ -7,6 +7,32 @@ set(GGML_OPENMP OFF CACHE BOOL "")
 set(GGML_METAL_EMBED_LIBRARY ON CACHE BOOL "")
 set(WHISPER_CURL OFF CACHE BOOL "")
 add_subdirectory("${WHISPER_SOURCE}" whisper EXCLUDE_FROM_ALL)
+
+# Only this version has been checked for the lifetime of the cross-attention
+# cache during language detection. Patch a build-tree copy, leaving upstream intact.
+set(upstream "${WHISPER_SOURCE}/src/whisper.cpp")
+file(SHA256 "${upstream}" whisper_sha)
+if(NOT whisper_sha STREQUAL "d1e041704c12e20b8eb9596632db3b3b31046348dbb0e493f8a5ab8edd5f4376")
+    message(FATAL_ERROR "Review encoder reuse before changing whisper.cpp 1.8.3")
+endif()
+find_package(Git REQUIRED)
+configure_file("${upstream}" whisper.cpp COPYONLY)
+configure_file(reuse-encoder.patch reuse-encoder.patch @ONLY NEWLINE_STYLE LF)
+execute_process(COMMAND "${GIT_EXECUTABLE}" apply --no-index reuse-encoder.patch
+                WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+                RESULT_VARIABLE patch_result)
+file(SHA256 "${CMAKE_CURRENT_BINARY_DIR}/whisper.cpp" patched_sha)
+if(NOT patch_result STREQUAL "0" OR patched_sha STREQUAL whisper_sha)
+    message(FATAL_ERROR "Failed to apply the whisper.cpp encoder reuse patch")
+endif()
+get_target_property(whisper_sources whisper SOURCES)
+if(NOT "whisper.cpp" IN_LIST whisper_sources)
+    message(FATAL_ERROR "Review the whisper.cpp target before applying encoder reuse")
+endif()
+list(REMOVE_ITEM whisper_sources whisper.cpp)
+list(APPEND whisper_sources "${CMAKE_CURRENT_BINARY_DIR}/whisper.cpp")
+set_property(TARGET whisper PROPERTY SOURCES "${whisper_sources}")
+
 add_library(ct_whisper SHARED bridge.cpp)
 target_compile_features(ct_whisper PRIVATE cxx_std_17)
 target_link_libraries(ct_whisper PRIVATE whisper)

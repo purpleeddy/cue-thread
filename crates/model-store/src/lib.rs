@@ -1,7 +1,7 @@
 //! Offline inventory and explicit, verified model installation for CueThread.
 //!
-//! Only the three transfer actions have a network client. Scans do not create
-//! directories, acquire a file lock, or read the contents of model files.
+//! Scans never use the network, create directories, lock the store, or read
+//! model contents. The optional signed catalog has a separate cache.
 mod catalog;
 mod files;
 mod install;
@@ -10,6 +10,7 @@ mod partials;
 mod removal;
 mod tokens;
 mod transfer;
+pub mod updates;
 
 use std::{
     collections::BTreeMap,
@@ -19,6 +20,10 @@ use std::{
 
 use catalog::{Catalog, Profile};
 use inventory::View;
+pub use inventory::{
+    activation_record, installed_revision, preview_model_removal, recommendable,
+    requires_activation,
+};
 use serde_json::{Value, json};
 use transfer::{Downloader, Https};
 
@@ -27,6 +32,8 @@ const RESERVE: u64 = 64 * CHUNK as u64;
 const STAGE_RESERVE: u64 = 512 * CHUNK as u64;
 const INVALID: &str = "모델 버전을 확인할 수 없습니다. 앱을 업데이트하거나 다른 모델을 선택하세요.";
 const BAD_SELECTION: &str = "모델 선택 정보를 확인할 수 없습니다.";
+const UNREADABLE_SELECTION: &str =
+    "기존 모델 선택 정보를 읽을 수 없습니다. 모델 폴더를 확인하세요.";
 const STALE: &str = "모델 목록이 변경되었습니다. 삭제할 파일을 다시 확인하세요.";
 const CHANGED: &str = "모델 파일이 변경되었습니다. 다시 확인하세요.";
 const PRE_RECEIPT: [&str; 2] = ["advanced", "maximum"];
@@ -87,12 +94,38 @@ pub fn read_selection(root: &Path) -> std::result::Result<Value, String> {
     match files::read_json(&root.join("selection.json"), 32_000) {
         Ok(Some(state)) if state.is_object() => Ok(state),
         Ok(None) => Ok(json!({})),
-        _ => Err("기존 모델 선택 정보를 읽을 수 없습니다. 모델 폴더를 확인하세요.".into()),
+        _ => Err(UNREADABLE_SELECTION.into()),
     }
 }
 
+/// Read only the fixed transfer record. Even damaged JSON needs a preview,
+/// but a link, directory or unreadable file must never produce a token.
+pub fn read_pending(root: &Path) -> std::result::Result<Option<(Vec<u8>, String)>, String> {
+    use io::Read;
+    let read = || -> Result<_> {
+        files::check_root(root)?;
+        let path = root.join("pending.json");
+        let Some(info) = files::info(&path)? else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        files::reader(&path)?.take(32_000).read_to_end(&mut bytes)?;
+        check(files::info(&path)?.as_ref() == Some(&info), CHANGED)?;
+        let token = tokens::token(("pending", root, info, &bytes))?;
+        Ok(Some((bytes, token)))
+    };
+    read().map_err(Error::message)
+}
+
+/// Check the same approval deadline as the worker before reserving a transfer.
+pub fn can_fetch(data: &Value, id: &str) -> bool {
+    Catalog::parse(data)
+        .and_then(|catalog| catalog.profile(id).map(Profile::can_fetch))
+        .unwrap_or(false)
+}
+
 /// All parameters except the root and the import source are catalog identifiers
-/// or confirmation tokens. The caller supplies its compiled-in catalog.
+/// or confirmation tokens. The caller supplies its verified catalog snapshot.
 pub struct Request<'a> {
     pub action: &'a str,
     pub id: &'a str,
@@ -139,12 +172,27 @@ impl Context<'_> {
     fn execute(&self, root: &Path, data: &Value, request: Request<'_>) -> Result<Value> {
         let catalog = Catalog::parse(data)?;
         let id = request.id;
+        let mut keys = Vec::<String>::new();
         match request.action {
             "scan" => return Store::open(root, &catalog, self)?.scan(),
             "import" | "clear" | "clear_partials" => (),
+            "remove_components" => {
+                check(request.token.is_some_and(|t| catalog::digest(t, 64)), STALE)?;
+                for key in id.split(',') {
+                    check(
+                        catalog.parts.contains_key(key)
+                            && keys.last().is_none_or(|last| last.as_str() < key),
+                        STALE,
+                    )?;
+                    keys.push(key.to_owned());
+                }
+            }
             "install" | "stage" | "trial" | "download" | "remove" | "remove_current" | "cancel"
             | "verify" => {
-                catalog.profile(id)?;
+                let profile = catalog.profile(id)?;
+                if request.transfers() {
+                    check(profile.can_fetch(), INVALID)?;
+                }
             }
             _ => return Err("지원하지 않는 모델 작업입니다.".into()),
         }
@@ -156,6 +204,11 @@ impl Context<'_> {
             "import" => store.import(&Store::open(Path::new(id), &catalog, self)?)?,
             "clear" => store.clear(id)?,
             "clear_partials" => store.clear_partials(id)?,
+            "remove_components" => store.remove_components(
+                &keys,
+                request.token.unwrap_or_default(),
+                request.protected,
+            )?,
             "remove" | "remove_current" => store.remove(
                 catalog.profile(id)?,
                 request.action == "remove_current",
@@ -218,6 +271,13 @@ impl<'a> Store<'a> {
 
     fn scan(&self) -> Result<Value> {
         View::read(self)?.scan()
+    }
+
+    fn ensure_no_download(&self) -> Result<()> {
+        check(
+            !files::present(&self.root.join("pending.json"))?,
+            "기존 다운로드를 마치거나 취소하세요.",
+        )
     }
 
     fn target(&self, key: &str) -> PathBuf {

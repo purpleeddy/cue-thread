@@ -350,6 +350,7 @@ def cases():
 
 DIRECTIONS = ("en-ko", "ko-en", "en-en", "ko-ko")
 LABEL = {"synthetic_regression": True, "split": "development"}
+I1 = {name: m for name, m in manifest.RESEARCH.items() if m.get("translator") == "hyi1"}
 
 
 def route(items, direction):
@@ -373,10 +374,16 @@ def export(directory):
     return {**LABEL, "counts": counts}
 
 
-def assess(case, row, peer=None):
+def assess(case, row, peer=None, *, i1=None):
     manifest.require(not row.get("input", {}).get("initial_context_turns"), "Unexpected MT context")
     fingerprint = peer.get("input", {}).get("source_fingerprint") if peer is not None else None
-    result, (translation,) = score.mt(case, [row], paired_fingerprint=fingerprint)
+    model = None
+    if i1 is not None:
+        pin = I1[i1]
+        model = {"translator": pin["translator"], "files": {pin["path"]: pin["sha256"]}}
+    else:
+        manifest.require(row.get("translator") != "hyi1", "Specify the expected i1 checkpoint")
+    result, (translation,) = score.mt(case, [row], paired_fingerprint=fingerprint, model=model)
     counts = result["counts"]
     checks = result["checks"]
     if case["source"] == case["target"]:
@@ -385,7 +392,8 @@ def assess(case, row, peer=None):
     return counts, checks, translation["target_text"]
 
 
-def evaluate(direction, path, baseline=None):
+def evaluate(direction, path, baseline=None, *, i1=None, baseline_i1=None):
+    manifest.require(not baseline_i1 or baseline is not None, "Expected a baseline file")
     groups = defaultdict(Counter)
     regressions = []
     streams = [score.lines(path)]
@@ -393,16 +401,17 @@ def evaluate(direction, path, baseline=None):
         streams.append(score.lines(baseline))
     for case, row, *prior in zip(route(cases(), direction), *streams, strict=True):
         counts = groups[case["condition"]]
-        current, checks, text = assess(case, row, prior[0] if prior else None)
+        current, checks, text = assess(case, row, prior[0] if prior else None, i1=i1)
         counts.update(current)
         if not prior:
             continue
         previous = prior[0]
-        old, before, old_text = assess(case, previous, row)
+        old, before, old_text = assess(case, previous, row, i1=baseline_i1)
         counts.update(
             baseline_matched=old["matched"],
             changed=int(text != old_text),
             improved=int(current["matched"] > old["matched"]),
+            lost_matches=int(current["matched"] < old["matched"]),
         )
         if any(value and not checks[k] for k, value in before.items()) or any(
             current[k] > old[k] for k in ("translation_errors", "uncertain", "untranslated", "replacement_chars")
@@ -410,6 +419,8 @@ def evaluate(direction, path, baseline=None):
             counts["regressed"] += 1
             regressions.append(case["id"])
     result = {**LABEL, "direction": direction, "conditions": groups}
+    if i1 or baseline_i1:
+        result.update(i1=i1, baseline_i1=baseline_i1)
     if baseline is not None:
         result["regressions"] = regressions
     return result
@@ -425,10 +436,14 @@ def main(argv=None):
     check.add_argument("direction", choices=DIRECTIONS)
     check.add_argument("output", type=Path)
     check.add_argument("--baseline", type=Path, help="Compare paired outputs and fail on any lost check")
+    check.add_argument("--i1", choices=I1, help="Verify this i1 checkpoint in every output row")
+    check.add_argument("--baseline-i1", choices=I1, help="Verify the i1 checkpoint in the baseline")
     args = parser.parse_args(argv)
     try:
         result = (
-            export(args.directory) if args.action == "export" else evaluate(args.direction, args.output, args.baseline)
+            export(args.directory)
+            if args.action == "export"
+            else evaluate(args.direction, args.output, args.baseline, i1=args.i1, baseline_i1=args.baseline_i1)
         )
         print(json.dumps(result))
         return 1 if result.get("regressions") else 0

@@ -122,6 +122,17 @@ pub struct Architecture {
 
 impl Architecture {
     pub fn open(root: &Path) -> Result<Self> {
+        Self::read(root, &[4, 8])
+    }
+
+    // Keep the production reader strict even when Cargo unifies features
+    // with another workspace member. Only the MLX lab loader opts in.
+    #[cfg(feature = "model-lab")]
+    pub fn open_mlx_lab(root: &Path) -> Result<Self> {
+        Self::read(root, &[4, 5, 6, 8])
+    }
+
+    fn read(root: &Path, affine_bits: &[usize]) -> Result<Self> {
         if !root.is_absolute() {
             return Err("Expected an absolute local checkpoint".into());
         }
@@ -161,7 +172,9 @@ impl Architecture {
 
         let bits = match config.quantization {
             None => None,
-            Some(q) if matches!(q.bits, 4 | 8) && q.group_size == 64 && q.mode == "affine" => {
+            Some(q)
+                if affine_bits.contains(&q.bits) && q.group_size == 64 && q.mode == "affine" =>
+            {
                 Some(q.bits)
             }
             _ => return Err("Incompatible Qwen quantization".into()),
@@ -172,5 +185,51 @@ impl Architecture {
             text_dim: t.hidden_size,
             bits,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn intermediate_mlx_precisions_require_explicit_lab_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |bits: usize, group_size: usize, mode: &str| {
+            let config = json!({
+                "model_type": "qwen3_asr",
+                "quantization": { "bits":bits, "mode":mode, "group_size":group_size },
+                "thinker_config": {
+                    "audio_config": {
+                        "d_model":896, "encoder_layers":18, "encoder_attention_heads":14,
+                        "encoder_ffn_dim":3584, "output_dim":1024, "downsample_hidden_size":480,
+                        "num_mel_bins":128, "n_window":50, "n_window_infer":800
+                    },
+                    "text_config": {
+                        "hidden_size":1024, "intermediate_size":3072, "tie_word_embeddings":true,
+                        "num_hidden_layers":28, "num_attention_heads":16, "num_key_value_heads":8,
+                        "head_dim":128, "vocab_size":151936, "rope_theta":1000000
+                    }
+                }
+            });
+            std::fs::write(root.join("config.json"), config.to_string()).unwrap();
+        };
+        for bits in 1..=9 {
+            write(bits, 64, "affine");
+            assert_eq!(Architecture::open(root).is_ok(), matches!(bits, 4 | 8));
+            #[cfg(feature = "model-lab")]
+            assert_eq!(
+                Architecture::open_mlx_lab(root).is_ok(),
+                matches!(bits, 4..=6 | 8)
+            );
+        }
+        for (bits, group, mode) in [(5, 32, "affine"), (6, 64, "other"), (8, 128, "affine")] {
+            write(bits, group, mode);
+            assert!(Architecture::open(root).is_err());
+            #[cfg(feature = "model-lab")]
+            assert!(Architecture::open_mlx_lab(root).is_err());
+        }
     }
 }

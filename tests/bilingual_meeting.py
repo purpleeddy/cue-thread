@@ -7,7 +7,8 @@ duration_ms from youtube.com/watch?v=<video> (Korean videos use id) as
 16 kHz mono PCM16 WAV. Checksums cover raw samples, excluding headers.
 Add --committee DIRECTORY for 16 Korean legislative meeting excerpts.
 Their keyword checks are provisional ASR-derived signals, not transcripts.
-Verification alone never runs inference.
+Verification alone never runs inference. Use --lab-cases N to print the
+first N verified development clips per suite as a local model lab cases array.
 Use --results DIR --binary APP to replay serially, then another results
 directory with --baseline DIR to gate changes. Re-score by omitting --binary.
 Keep holdout separate. Checks are targeted alarms, not human quality scores.
@@ -39,7 +40,7 @@ def suite(split, committee=False):
         cases.extend(dict(c, target="en", kind="meeting")
                      for c in json.loads((FIXTURES / "meeting-committee.json").read_text()))
     for case in cases:
-        if len(case["checks"]) != 2 or any(
+        if len(case["checks"]) < 2 or any(
                 len(pair) != 2 or any(re.search(p, "", re.I) for p in pair)
                 for pair in case["checks"]):
             raise ValueError(f"Invalid checks for {case['video']}")
@@ -99,6 +100,16 @@ def report(cases, args):
     return result
 
 
+def lab_case(case, path):
+    source = "en" if case["target"] == "ko" else "ko"
+    return {
+        "id": case["suite"] + "-" + case["id"], "group": case["video"],
+        "condition": "technology" if case["suite"] in ("it", "round4") else "meeting",
+        "split": case["split"], "source": source, "target": case["target"], "recognition": "auto",
+        "audio": str(path), "pcm_sha256": case["pcm_sha256"], "checks": case["checks"],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in SUITES:
@@ -106,6 +117,8 @@ def main():
     parser.add_argument("--committee", type=Path, help="Additional Korean committee WAV directory")
     parser.add_argument("--split", choices=["development", "holdout", "all"], default="development")
     parser.add_argument("--only", choices=(*SUITES, "committee"), help="Run one fixture group")
+    parser.add_argument("--lab-cases", type=int, metavar="N",
+                        help="Export N development cases per suite for tools.model_lab")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--qwen-model", type=Path)
     parser.add_argument("--hy-model", type=Path)
@@ -123,6 +136,14 @@ def main():
         cases = [c for c in cases if c["suite"] == args.only]
         if not cases:
             parser.error("No cases for that split and group. Check --committee and --split.")
+    if args.lab_cases is not None:
+        if args.lab_cases < 1 or args.split != "development" or args.results:
+            parser.error("--lab-cases requires a positive count and development clips without replay or scoring")
+        names = (*SUITES, "committee") if args.committee else SUITES
+        groups = [[c for c in cases if c["suite"] == name] for name in ([args.only] if args.only else names)]
+        if any(len(group) < args.lab_cases for group in groups):
+            parser.error("Not enough development clips in every requested suite")
+        cases = [case for group in groups for case in group[:args.lab_cases]]
     models = []
     for flag, path in (("--qwen-model", args.qwen_model), ("--hy-model", args.hy_model)):
         if path:
@@ -132,6 +153,9 @@ def main():
     clips = [(c, (getattr(args, c["suite"]) / (c["id"] + ".wav")).resolve()) for c in cases]
     for case, path in clips:
         it.verify_audio(path, case)
+    if args.lab_cases is not None:
+        print(json.dumps([lab_case(case, path) for case, path in clips], ensure_ascii=False, indent=2))
+        return 0
     if args.binary:
         args.results.mkdir(mode=0o700, parents=True, exist_ok=False)
         for case, path in clips:

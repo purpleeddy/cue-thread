@@ -21,8 +21,12 @@ struct Choice {
     preset: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning_token: Option<String>,
     #[serde(skip)]
     profile: String,
+    #[serde(skip)]
+    test_first: bool,
     #[cfg(feature = "private-cli")]
     efforts: Vec<String>,
     #[cfg(feature = "private-cli")]
@@ -46,6 +50,7 @@ pub(crate) struct Selection {
     pub consent_version: Option<u64>,
     #[serde(default)]
     pub confirmed: bool,
+    pub warning_token: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -62,6 +67,7 @@ struct Preferences {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LocalProfile {
     pub id: String,
+    pub base: String,
     pub allow_fallback: bool,
     generation: u64,
 }
@@ -97,6 +103,8 @@ fn local_candidate(profile: &Value, base: &Value) -> bool {
         && profile["qwen"] == base["qwen"]
         && profile["failed"] != true
         && profile["needs_review"] != true
+        // A saved translator preference is not approval of a tested pair.
+        && (profile["id"] == base["id"] || !crate::catalog::requires_activation(profile))
 }
 
 /// Resolve the same saved quick pick for the setup worker and the live chooser.
@@ -122,6 +130,15 @@ pub(crate) fn effective_profile<'a>(
 }
 
 impl Chooser {
+    // The companion process can recover from a missing translator locally.
+    // Only the desktop window owns the saved choice.
+    pub(crate) fn read_only(directory: Option<PathBuf>) -> Self {
+        let mut chooser = Self::default();
+        chooser.load(directory);
+        chooser.directory = None;
+        chooser
+    }
+
     pub(crate) fn load(&mut self, directory: Option<PathBuf>) {
         self.directory = directory;
         if let Some(path) = self.directory.as_ref().map(|d| d.join("translations.json"))
@@ -169,10 +186,24 @@ impl Chooser {
         let profiles = data["profiles"].as_array().map_or(&[][..], Vec::as_slice);
         self.local.clear();
         self.default_id.clear();
-        let Some(active) = profiles
-            .iter()
-            .find(|p| p["id"] == data["active"] && installed_profile(p))
-        else {
+        // A read-only error scan cannot establish that the user removed the base.
+        if data["selection_unreadable"] == true {
+            return;
+        }
+        let active = profiles.iter().find(|p| p["id"] == data["active"]);
+        // A temporary runtime probe failure disables new sessions. Keep the
+        // preference for a retry and the translator of any live utterance.
+        if self.prefs.base == data["active"]
+            && active.is_some_and(|p| {
+                p["installed"] == true
+                    && p["available"] != false
+                    && p["suitability"] == "unsupported"
+                    && p["failure_stage"] == "runtime_startup"
+            })
+        {
+            return;
+        }
+        let Some(active) = active.filter(|p| installed_profile(p)) else {
             self.restore_default("");
             return;
         };
@@ -219,7 +250,14 @@ impl Chooser {
                         })
                     })
                     .map(str::to_owned),
+                warning_token: p["warning_token"].as_str().map(str::to_owned),
                 profile: profile.to_owned(),
+                test_first: crate::catalog::requires_activation(p)
+                    || p["test_first"] == true
+                    || p["manual_test"] == true
+                    || p["expired"] == true
+                    || crate::device::Device::untested_deferred(p)
+                    || p["id"] == data["trial"],
                 #[cfg(feature = "private-cli")]
                 efforts: Vec::new(),
                 #[cfg(feature = "private-cli")]
@@ -275,25 +313,16 @@ impl Chooser {
     // A saved quick pick can differ from the installed default. Rebuild the
     // comparison only on inventory/selection changes, never per caption.
     pub(crate) fn sync_comparison(&self, models: &mut Value) {
-        let (Some(current), Some(tiers)) = (self.local_profile(), models["tiers"].as_array())
-        else {
+        let Some(current) = self.local_profile() else {
             return;
         };
-        if tiers.iter().any(|id| id == current) {
+        let Some(defaults) = models["comparison_defaults"].as_array() else {
             return;
-        }
-        let comparison = crate::device::Device::comparison_tiers(
-            tiers.iter().filter_map(Value::as_str),
+        };
+        models["tiers"] = json!(crate::device::Device::comparison_tiers(
+            defaults.iter().filter_map(Value::as_str),
             models["recommended"].as_str().unwrap_or_default(),
             current,
-        );
-        models["tiers"] = json!(crate::device::Device::include_alternatives(
-            comparison,
-            models["recommended"].as_str().unwrap_or_default(),
-            current,
-            models["trial"].as_str().unwrap_or_default(),
-            models["memory_saver"].as_str().unwrap_or_default(),
-            models["profiles"].as_array().map_or(&[], Vec::as_slice),
         ));
     }
 
@@ -304,6 +333,7 @@ impl Chooser {
             .filter(|id| *id != self.prefs.base)
             .map(|id| LocalProfile {
                 id: id.to_owned(),
+                base: self.prefs.base.clone(),
                 allow_fallback: !self.default_id.is_empty(),
                 generation: self.generation,
             });
@@ -334,12 +364,16 @@ impl Chooser {
             .changes
             .partition_point(|(time, _)| *time <= onset.max(0));
         let mut profile = self.changes[..index].last()?.1.clone()?;
-        profile.allow_fallback &= !self.default_id.is_empty();
+        profile.allow_fallback = self.can_fallback(&profile);
         Some(profile)
     }
 
+    fn can_fallback(&self, profile: &LocalProfile) -> bool {
+        profile.allow_fallback && !self.default_id.is_empty() && profile.base == self.prefs.base
+    }
+
     pub(crate) fn fallback(&mut self, profile: &LocalProfile) {
-        if !profile.allow_fallback || self.default_id.is_empty() {
+        if !self.can_fallback(profile) {
             return;
         }
         let Some((_, entry)) = self
@@ -357,8 +391,14 @@ impl Chooser {
         }
     }
 
+    // Keep the saved pair and its fallback when a new context has no timing
+    // data yet. Downloading another translator never authorizes a new switch.
+    fn selectable(&self, choice: &Choice) -> bool {
+        !choice.test_first || choice.id == self.default_id || choice.id == self.prefs.local
+    }
+
     fn choices(&self) -> impl Iterator<Item = &Choice> {
-        let choices = self.local.iter();
+        let choices = self.local.iter().filter(|c| self.selectable(c));
         #[cfg(feature = "private-cli")]
         let choices = choices.chain(self.external.choices());
         choices
@@ -377,6 +417,17 @@ impl Chooser {
         self.save();
     }
 
+    pub(crate) fn changing_local(&self, request: &Selection) -> Option<&str> {
+        self.local
+            .iter()
+            .find(|item| item.id == request.id && item.id != self.prefs.local)
+            .map(|item| item.profile.as_str())
+    }
+
+    pub(crate) fn warn(&mut self, message: String) {
+        self.notice = message;
+    }
+
     pub(crate) fn select(&mut self, request: Selection, boundary_ms: i64) -> bool {
         if self.local_profile().is_none() {
             return false;
@@ -386,7 +437,12 @@ impl Chooser {
             .last()
             .map_or(boundary_ms, |&(last, _)| last.max(boundary_ms));
         if let Some(choice) = self.local.iter().find(|choice| choice.id == request.id) {
-            if self.prefs.local != request.id && choice.warning.is_some() && !request.confirmed {
+            if !self.selectable(choice)
+                || self.prefs.local != request.id
+                    && (choice.warning_token != request.warning_token
+                        || (choice.warning.is_some() || choice.warning_token.is_some())
+                            && !request.confirmed)
+            {
                 return false;
             }
             #[cfg(feature = "private-cli")]
@@ -432,7 +488,8 @@ impl Chooser {
             "selected": self.prefs.local, "local": self.prefs.local,
             "local_profile": local, "default_local": self.default_id,
             "items":self.choices().collect::<Vec<_>>(),
-            "notice":self.notice, "favorites":self.prefs.favorites, "recent":self.prefs.recent,
+            "notice":self.notice, "local_notice":self.notice,
+            "favorites":self.prefs.favorites, "recent":self.prefs.recent,
         });
         // Never advertise a model without a validated recognition/translation pair.
         if local.is_none() {

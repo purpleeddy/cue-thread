@@ -1,11 +1,12 @@
 import hashlib
+from itertools import product
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 import wave
 
-from speaker_quality import diarize, evaluate, word_error
+from speaker_quality import diarize, errors, evaluate, fixed_caption_min_errors_ms, word_error
 
 
 def segment(start, end, speaker):
@@ -25,6 +26,28 @@ class SpeakerQuality(unittest.TestCase):
         self.assertEqual(score["confusion_ms"], 2)
         self.assertEqual(score["false_alarm_ms"], 4)
         self.assertEqual(score["der_percent"], 55)
+        # A saves 10 ms, B saves 3 less 1 ms of silence, the rest stay blank.
+        self.assertEqual(fixed_caption_min_errors_ms(reference, output, 20), 8)
+
+    def test_fixed_captions_match_exhaustive_relabeling(self):
+        reference = [segment(-10, 6, "A"), segment(3, 5, "A"), segment(4, 10, "B"),
+                     segment(12, 13, "A"), segment(18, 30, "B")]
+        # The first caption straddles a turn. A gap misses B at 9–10, and the
+        # second caption contains too much silence to justify naming A again.
+        captions = [segment(-1, 9, None), segment(10, 17, "X"), segment(17, 32, "X")]
+        best = min(errors(diarize(reference, [dict(row, speaker=label)
+                                              for row, label in zip(captions, labels)], 20))
+                   for labels in product(("A", "B", None), repeat=len(captions)))
+        self.assertEqual(best, 8)
+        self.assertEqual(fixed_caption_min_errors_ms(reference, captions, 20), best)
+        self.assertEqual(fixed_caption_min_errors_ms(reference, [], 20), 15)
+
+    def test_fixed_captions_allow_touching_intervals_and_repeated_speakers(self):
+        reference = [segment(0, 4, "A"), segment(4, 7, "B"), segment(7, 10, "A")]
+        captions = [segment(7, 12, None), segment(-2, 4, None), segment(4, 7, None),
+                    segment(-4, 0, "X"), segment(10, 15, "X")]
+        self.assertEqual(fixed_caption_min_errors_ms(reference, captions, 10), 0)
+        self.assertEqual(fixed_caption_min_errors_ms(reference, [segment(0, 10, None)], 10), 3)
 
     def test_word_assignment_is_independent_of_speaker_names(self):
         ref = [dict(segment(i, i + 1, speaker), text=word)
@@ -102,6 +125,35 @@ class ReplayGate(unittest.TestCase):
             (run / "test/captions.jsonl").write_text(json.dumps(dict(self.caption, source_end_ms=end)))
         self.assertEqual(evaluate(self.root, self.after, self.before)["regressions"],
                          ["test false_alarm_ms"])
+
+    def test_fixed_caption_diagnostic_only_uses_final_system_intervals(self):
+        for extra, expected in ((dict(final_input=False), 0), (dict(source="microphone"), 0),
+                                (dict(speaker=None), None), (dict(speaker="X"), None)):
+            with self.subTest(extra=extra):
+                rows = [self.caption, dict(self.caption, english="", **extra)]
+                (self.after / "test/summary.json").write_text(json.dumps(dict(self.summary, caption_count=2)))
+                (self.after / "test/captions.jsonl").write_text("\n".join(map(json.dumps, rows)))
+                report = evaluate(self.root, self.after, self.before)
+                self.assertEqual(report["clips"]["test"]["fixed_caption_min_errors_ms"], expected)
+                self.assertEqual(report["der_percent"], 0)
+                self.assertEqual(report["regressions"], [])
+
+    def test_wrong_name_cannot_replace_a_miss_even_if_der_improves(self):
+        def write_run(run, boundary, second_speaker):
+            rows = [dict(self.caption, source_end_ms=boundary, english="it's"),
+                    dict(self.caption, source_start_ms=boundary, speaker=second_speaker, english="1000")]
+            (run / "test/summary.json").write_text(json.dumps(dict(self.summary, caption_count=2)))
+            (run / "test/captions.jsonl").write_text("\n".join(map(json.dumps, rows)))
+
+        # The reference is one speaker throughout. An unlabeled word and a
+        # wrongly labeled word form equivalent separate streams for cpWER.
+        write_run(self.before, 6, None)
+        for boundary in (6, 7):
+            with self.subTest(boundary=boundary):
+                write_run(self.after, boundary, "Y")
+                result = evaluate(self.root, self.after, self.before)
+                self.assertEqual(result["regressions"], ["test confusion_ms"])
+                self.assertEqual(result["clips"]["test"]["confusion_ms"], 10 - boundary)
 
     def test_incomplete_replays(self):
         for field in ("speaker_notice", "pending_translations", "stop_timed_out", "audio_samples",

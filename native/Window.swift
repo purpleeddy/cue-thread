@@ -56,6 +56,16 @@ enum CueMeetingCommand {
       else { return nil }
       return value
     }
+    func modelID(_ id: String) -> Bool {
+      id.utf8.count <= 64
+        && id.range(of: #"\A[a-z][a-z0-9_-]*\z"#, options: .regularExpression) != nil
+    }
+    func confirmationToken(_ field: String = "token") -> String? {
+      guard let token = payload[field] as? String,
+        token.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+      else { return nil }
+      return token
+    }
     guard let type = payload["type"] as? String else { return nil }
     var request: [String: Any] = ["type": type]
     switch type {
@@ -66,6 +76,9 @@ enum CueMeetingCommand {
     case "edit_ptt":
       guard let editing = boolean("editing") else { return nil }
       request["editing"] = editing
+    case "set_speaker_labels":
+      guard let enabled = boolean("enabled") else { return nil }
+      request["enabled"] = enabled
     case "set_ptt":
       guard let fast = boolean("fast"), let name = payload["key"] as? String,
         CueShortcutKey(name) != nil
@@ -82,20 +95,32 @@ enum CueMeetingCommand {
     case "ptt_permission":
       self = .permission
       return
-    case "remove_profile", "remove_current_profile", "clear_models", "clear_partials":
-      guard let token = payload["token"] as? String,
-        token.range(of: #"\A[a-f0-9]{64}\z"#, options: .regularExpression) != nil
+    case "preview_model_removal", "remove_model_components":
+      guard let keys = payload["keys"] as? [String], (1...64).contains(keys.count),
+        keys.allSatisfy(modelID), zip(keys, keys.dropFirst()).allSatisfy({ $0 < $1 })
       else { return nil }
+      request["keys"] = keys
+      if type == "remove_model_components" {
+        guard let token = confirmationToken() else { return nil }
+        request["token"] = token
+      }
+    case "remove_profile", "remove_current_profile", "clear_models", "clear_partials", "dismiss_pending":
+      guard let token = confirmationToken() else { return nil }
       request["token"] = token
-      if type == "clear_models" || type == "clear_partials" { break }
+      if type == "clear_models" || type == "clear_partials" || type == "dismiss_pending" { break }
       fallthrough
     case "install_models", "download_models", "pause_install", "resume_install", "cancel_install",
-      "verify_models", "trial_models", "benchmark_models", "activate_profile":
-      guard let id = payload["id"] as? String,
-        id.utf8.count <= 64,
-        id.range(of: #"\A[a-z][a-z0-9_-]*\z"#, options: .regularExpression) != nil
-      else { return nil }
+      "resume_test", "verify_models", "trial_models", "benchmark_models", "activate_profile":
+      guard let id = payload["id"] as? String, modelID(id) else { return nil }
       request["id"] = id
+      if type == "activate_profile", payload["warning_token"] != nil {
+        guard let token = confirmationToken("warning_token") else { return nil }
+        request["warning_token"] = token
+      }
+      if type == "install_models", payload["include_speaker"] != nil {
+        guard let include = boolean("include_speaker") else { return nil }
+        request["include_speaker"] = include
+      }
     case "refresh_translation_providers":
       break
     case "connect_translation":
@@ -115,6 +140,10 @@ enum CueMeetingCommand {
         request["confirmed"] = confirmed
       }
       if type == "select_translation" {
+        if id.hasPrefix("local:"), payload["warning_token"] != nil {
+          guard let token = confirmationToken("warning_token") else { return nil }
+          request["warning_token"] = token
+        }
         if payload["consent_version"] != nil {
           guard let version = counter("consent_version") else { return nil }
           request["consent_version"] = version
@@ -222,7 +251,7 @@ private final class CueWindowController: NSObject, NSApplicationDelegate, NSWind
   private let acceptedMessages: Set<String> = [
     "ready", "start", "stop", "share_chrome", "cancel_to_home", "toggle_system", "toggle_microphone",
     "load_older_captions", "load_newer_captions", "pause_caption_follow", "show_latest_captions",
-    "analyze_device", "clear_performance", "reveal_models", "set_theme",
+    "analyze_device", "refresh_model_catalog", "clear_performance", "reveal_models", "set_theme",
     "choose_model_folder", "restore_model_folder",
     "open_permissions", "open_microphone_permissions", "refresh", "retry_system",
     "retry_microphone",

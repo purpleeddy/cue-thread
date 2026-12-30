@@ -65,6 +65,7 @@ struct Sentence {
     deadline: Instant,
     published: Option<(String, Finality)>,
     preview_invalidated: bool,
+    repeated_draft: bool,
 }
 
 // A particle may also be part of an ordinary word. Require the expected
@@ -92,6 +93,55 @@ enum KoreanTail {
     Negative,
     Connective,
     Nominal,
+}
+
+pub(crate) fn korean_ending(text: &str) -> bool {
+    [
+        "니다",
+        "세요",
+        "아요",
+        "어요",
+        "죠",
+        "군요",
+        "거든요",
+        "예요",
+        "돼요",
+        "나요",
+        "까요",
+        "습니까",
+    ]
+    .iter()
+    .any(|ending| text.ends_with(ending))
+}
+
+// An unpunctuated ending can grow into a connective ("합니다만") or
+// be immediately withdrawn. Check even when the new tail stays hidden.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn retracted_predicate(prefix: &str, text: &str) -> bool {
+    korean_ending(prefix)
+        && !text.strip_prefix(prefix).is_some_and(|tail| {
+            let next = tail.trim_start_matches([' ', '.', '?', '!']);
+            (tail.is_empty() || next.len() < tail.len())
+                && !["아니", "아뇨", "정정", "취소", "다시 말"]
+                    .iter()
+                    .any(|marker| next.starts_with(marker))
+        })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn korean_pause_candidate(text: &str) -> bool {
+    let body = text.trim_end_matches(['.', '!', '?']);
+    let last = body.split_whitespace().next_back().unwrap_or_default();
+    body.split_whitespace().nth(2).is_some()
+        && body.chars().all(|c| ('가'..='힣').contains(&c) || c == ' ')
+        && korean_tail(body).is_none()
+        && !["지", " 안", " 못", " 않", " 전에", " 아니", " 말"]
+            .iter()
+            .any(|tail| body.ends_with(tail))
+        && !last
+            .chars()
+            .all(|c| "영공일이삼사오육칠팔구십백천만억조점한두세네열".contains(c))
+        && crate::translation::display_source(body).is_none()
 }
 
 fn korean_tail(text: &str) -> Option<KoreanTail> {
@@ -252,6 +302,10 @@ impl Sentence {
                 self.preview_invalidated |= !text.strip_prefix(body).is_some_and(|rest| {
                     rest.is_empty() || rest.starts_with([' ', '.', '?', '!', ',', ';', ':'])
                 });
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.english_target && retracted_predicate(last, &text) {
+                    self.preview_invalidated = true;
+                }
                 return None;
             }
             if self.all_final() {
@@ -323,9 +377,27 @@ impl Sentence {
         // A later final can correct only punctuation (notably '.' to '?').
         let changed = piece.text != previous.text || piece.finality != previous.finality;
         if !changed {
-            previous.end_ms = previous.end_ms.max(piece.end_ms);
+            // Forward one agreement on a later decode to the local preview
+            // queue. It is still the same draft, with the same deadline.
+            let agrees = !cfg!(target_arch = "wasm32")
+                && self.english_target
+                && !self.repeated_draft
+                && !piece.finality.is_final()
+                && piece.end_ms > previous.end_ms
+                && korean_ending(&piece.text)
+                && self
+                    .published
+                    .as_ref()
+                    .is_some_and(|(text, _)| text == &piece.text);
+            previous.end_ms = piece.end_ms;
+            if agrees {
+                self.repeated_draft = true;
+                self.published = None;
+                return true;
+            }
             return false;
         }
+        self.repeated_draft = false;
         *previous = piece;
         self.deadline = now + COMPLEMENT_WAIT;
         true
@@ -486,6 +558,7 @@ impl SentenceAssembler {
                 deadline: now + COMPLEMENT_WAIT,
                 published: None,
                 preview_invalidated: false,
+                repeated_draft: false,
             });
         }
         self.publish_ready(&mut output);
@@ -535,6 +608,27 @@ impl SentenceAssembler {
             self.history.pop_front();
         }
     }
+}
+
+pub(crate) fn complete_clause(text: &str) -> &str {
+    text.char_indices()
+        .rfind(|(index, ch)| {
+            matches!(ch, '.' | '?' | '!' | ',' | ';' | ':')
+                && text[index + ch.len_utf8()..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace)
+        })
+        .map(|(index, ch)| &text[..index + ch.len_utf8()])
+        .filter(|clause| {
+            clause.split_whitespace().count()
+                >= if clause.ends_with(['.', '?', '!']) {
+                    3
+                } else {
+                    4
+                }
+        })
+        .unwrap_or("")
 }
 
 fn sentence_ending(text: &str) -> (&str, &str) {

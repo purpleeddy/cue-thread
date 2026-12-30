@@ -116,24 +116,7 @@ fn tab_sentence_end(gate: &SpeechGate, draft: &SpeechDraft, now: i64) -> bool {
     }
     let text = &draft.hypothesis;
     let body = text.trim_end_matches(['.', '!', '?']);
-    body.len() < text.len()
-        && !quoted(text)
-        && [
-            "니다",
-            "세요",
-            "아요",
-            "어요",
-            "죠",
-            "군요",
-            "거든요",
-            "예요",
-            "돼요",
-            "나요",
-            "까요",
-            "습니까",
-        ]
-        .iter()
-        .any(|ending| body.ends_with(ending))
+    body.len() < text.len() && !quoted(text) && sentences::korean_ending(body)
 }
 
 #[unsafe(no_mangle)]
@@ -459,14 +442,25 @@ pub extern "C" fn assemble(
     })
 }
 
+fn caption_pair(buf: &[u8], first: usize, total: usize) -> Option<(&str, &str)> {
+    std::str::from_utf8(buf.get(..total)?)
+        .ok()?
+        .split_at_checked(first)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn measurements_changed(previous_len: usize, total: usize) -> bool {
+    BUFFER.with_borrow(|b| {
+        caption_pair(b, previous_len, total)
+            .is_none_or(|(previous, current)| translation::measurements_changed(previous, current))
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn check_translation(source_len: usize, total: usize, en: bool) -> i32 {
     // Zero accepts the existing JS string without a second UTF-8 copy.
     BUFFER.with_borrow_mut(|b| {
-        let Some(pair) = b.get(..total).and_then(|buf| std::str::from_utf8(buf).ok()) else {
-            return -1;
-        };
-        let Some((source, target)) = pair.split_at_checked(source_len) else {
+        let Some((source, target)) = caption_pair(b, source_len, total) else {
             return -1;
         };
         let diagnostics = translation::TranslationDiagnostics {

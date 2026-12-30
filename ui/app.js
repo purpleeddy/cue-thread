@@ -22,7 +22,7 @@
     hint: $('listening-hint'), hintText: $('listening-text'), jump: $('jump-latest'), dropped: $('dropped-note'),
     history: $('history-controls'), older: $('load-older-captions'), newer: $('load-newer-captions'), historyRange: $('history-range'),
     notice: $('notice'), noticeTitle: $('notice-title'), noticeText: $('notice-text'), recovery: $('recovery-button'),
-    speakerNotice: $('speaker-notice')
+    speakerModel: $('speaker-model'), speakerNotice: $('speaker-notice')
   };
   const phases = new Set(['idle', 'starting', 'live', 'finishing', 'stopped', 'error']);
   const inputStates = new Set(['off', 'ready', 'starting', 'active', 'error']);
@@ -179,8 +179,8 @@
   const saveTitle = dom.save.title;
   const translationPicker = createTranslationPicker({
     ...controls, openModelSettings, modelWave, modelAction,
-    componentOptions: part => captionModels.options(part, state, {
-      size, space, enoughSpace: p => enoughSpace(p, state.models.free_bytes, state.phase === 'live'),
+    componentOptions: (part, choices) => captionModels.options(part, state, {
+      choices, size, space, enoughSpace: p => enoughSpace(p, state.models.free_bytes, state.phase === 'live'),
       modelLocked, busy: jobBusy() || pendingModel
     })
   });
@@ -463,7 +463,12 @@
     if (!pendingFrame) pendingFrame = requestAnimationFrame(settleBottom);
   }
   const stages = { get moving() { return uiText('모델 복사 중'); }, get downloading() { return uiText('다운로드 중'); }, get verifying() { return uiText('파일 확인 중'); }, get testing() { return uiText('성능 확인 중'); }, get paused() { return uiText('일시 정지됨'); }, get error() { return uiText('확인 필요'); }, get ready() { return uiText('준비 완료'); } };
-  const stageLabel = job => job.id === 'speaker' && job.stage === 'testing' ? uiText('실행 확인 중') : stages[job.stage];
+  const awaitingTest = job => job?.stage === 'paused' && job.action === 'install' && job.awaiting_test === true;
+  const readyForTest = job => job?.stage === 'ready' && (job.action === 'download' || job.test_deferred === true);
+  const awaitingVerification = job => job?.stage === 'paused' && job.action === 'download' && job.staged === true;
+  const stageLabel = job => awaitingTest(job) ? uiText('성능 검사 대기') :
+    awaitingVerification(job) ? uiText('파일 확인 대기') :
+    job.id === 'speaker' && job.stage === 'testing' ? uiText('실행 확인 중') : stages[job.stage];
   const size = (bytes) => {
     if (!Number.isFinite(bytes) || bytes < 0) return uiText('확인 중');
     if (bytes < 1000) return bytes + ' B';
@@ -475,20 +480,20 @@
     const required = requiredSpace(profile, stage);
     return profile.installed || !Number.isFinite(free) || !Number.isFinite(required) || free >= required;
   }
-  function spaceInfo(profile, stage, offerDownload) {
+  function spaceInfo(profile, stage, showStageCost) {
     if (profile.installed) return profile.installed_bytes
       ? [[uiText('구성 용량'), size(profile.installed_bytes)]] : [[uiText('설치됨')]];
     const parts = [[profile.partial_bytes ? uiText('남은 다운로드') : uiText('추가 다운로드'), size(profile.download_bytes)]];
-    if (!stage) parts.push([uiText('설치에 필요한 여유 공간'), size(profile.required_bytes)]);
-    if (stage || (offerDownload && profile.stage_required_bytes > profile.required_bytes)) {
-      parts.push([uiPhrase('다운로드만 할 때 필요한 여유 공간', 'Free space for download only'), size(requiredSpace(profile, true))]);
+    if (!stage) parts.push([uiText('필요한 디스크 공간'), size(profile.required_bytes)]);
+    if (stage || (showStageCost && profile.stage_required_bytes > profile.required_bytes)) {
+      parts.push([uiPhrase('다운로드만 할 때 필요한 공간', 'Disk space needed for download only'), size(requiredSpace(profile, true))]);
     }
     return parts;
   }
   const space = (profile, stage = state.phase === 'live') => [...spaceInfo(profile, stage).map(pair => pair.join(' ')),
     !enoughSpace(profile, state.models.free_bytes, stage) && uiText('공간 부족')].filter(Boolean).join('  ·  ');
-  function renderSpace(container, profile, stage, offerDownload) {
-    const parts = profile ? spaceInfo(profile, stage, offerDownload) : [];
+  function renderSpace(container, profile, stage, showStageCost) {
+    const parts = profile ? spaceInfo(profile, stage, showStageCost) : [];
     const key = JSON.stringify(parts);
     if (container.dataset.key === key) return;
     container.dataset.key = key;
@@ -505,6 +510,10 @@
   }
   const profileById = (id) => id === 'speaker' ? state.models.speaker_profile : state.models.profiles?.find(p => p.id === id);
   const jobBusy = () => state.models.installing || ['moving', 'downloading', 'verifying', 'testing', 'paused'].includes(state.models.job?.stage);
+  const orphaned = job => job?.stage === 'paused' && job.action === 'orphan';
+  const resumeBlocked = job => job?.stage === 'paused' && (job.resume_blocked || profileById(job.id)?.available === false);
+  let pendingConsent = '';
+  const speakerSettingError = job => job?.stage === 'error' && ['speaker_on', 'speaker_off'].includes(job.action);
   let pendingModel = false;
   // Only a user-requested switch may dismiss the dialog that initiated it.
   // Keep the original button and layout through verification and first use.
@@ -512,7 +521,7 @@
   function beginSwitch(id, command) {
     const dialog = dom.models.open;
     const button = !dialog ? null : modelMode === 'installed'
-      ? dom.models.querySelector('#model-library [data-command="activate_profile"]')
+      ? installedHeading(id)?.parentElement.querySelector('[data-command="activate_profile"]')
       : modelSetup.primary;
     switching = { id, command, dialog, button };
   }
@@ -530,7 +539,7 @@
       (checked?.content_warning || checked?.slow || checked?.limited));
     const applied = m.current === id && m.active === id && !jobBusy() &&
       (command === 'select_translation' || (job.stage === 'ready' && job.id === id &&
-        !pendingWarning && job.action !== 'download' && job.action !== 'benchmark'));
+        !job.speaker_error && !job.test_deferred && !job.confirmation_required && !pendingWarning && job.action !== 'download' && job.action !== 'benchmark'));
     if (applied && dialog && dom.models.open && !$('remove-dialog').open) {
       dom.models.close();
       dom.modelsButton.focus({ preventScroll: true });
@@ -544,8 +553,21 @@
     state.models.current && id !== state.models.current && !!state.translations?.default_local;
   function modelLocked(command, id) {
     const m = state.models, job = m.job || {};
-    if (!nativeReady || m.scanning || pendingModel) return true;
-    if (command === 'activate_profile' && needsRetest(profileById(id))) return true;
+    if (!nativeReady || m.scanning || pendingModel || (m.selection_unreadable && command !== 'analyze_device')) return true;
+    const profile = id && profileById(id);
+    if (captionModels.requiresActivation(profile) && (command === 'install_models' ||
+        (command === 'activate_profile' && testFirst(profile)))) return true;
+    if (command === 'resume_test' && (!awaitingTest(job) || job.id !== id || resumeBlocked(job))) return true;
+    if (command === 'resume_install' && (orphaned(job) || resumeBlocked(job) || awaitingVerification(job))) return true;
+    if (command === 'activate_profile' && (needsRetest(profile) ||
+      (profile?.test_blocked && profile.test_first && !restoresDefault(command, id)))) return true;
+    if (command === 'download_models' && testBlocked(profile)) return true;
+    // A verified pair can switch using a cached sample even while new tests are deferred.
+    const testing = command === 'trial_models' || command === 'benchmark_models' ||
+      command === 'resume_test' || (command === 'resume_install' && job.action === 'trial');
+    if (testing && (profile?.test_blocked || profile?.test_deferred || deferTest(profile))) return true;
+    if (profile?.test_deferred && (command === 'install_models' ||
+      (command === 'activate_profile' && deferTest(profile) && !restoresDefault(command, id)))) return true;
     if (restoresDefault(command, id) && (state.library.selected || state.library.busy)) return true;
     if (!active()) return false;
     if (state.phase !== 'live' || !id || id === 'speaker') return true;
@@ -553,35 +575,46 @@
     return job.action !== 'download' || job.id !== id ||
       !['pause_install', 'resume_install', 'cancel_install'].includes(command);
   }
-  function modelAction(type, id, token) {
-    const clear = type === 'clear_models' || type === 'clear_partials';
+  function modelAction(type, id, removal, confirmed = false) {
+    const clear = type === 'remove_model_components' || type === 'clear_partials';
     const globalAction = clear || type === 'analyze_device' || type === 'clear_performance';
     if (modelLocked(type, id) || (!globalAction && !profileById(id))) return;
     if (type === 'clear_performance' && (!state.models.usage_history || jobBusy())) return;
+    const accepted = confirmed || (id && warningId === warningKey(id));
+    const token = type === 'activate_profile' && accepted && profileById(id)?.warning_token;
     if (restoresDefault(type, id)) {
       // This pair is already verified. Restore it through the same path as a quick pick.
-      if (post('select_translation', { id: state.translations.default_local, confirmed: warningId === id })) {
+      const choice = { id: state.translations.default_local, confirmed: !!accepted };
+      if (token) choice.warning_token = token;
+      if (post('select_translation', choice)) {
         beginSwitch(id, 'select_translation');
-        warningId = pairNote = '';
+        warningId = pairNote = removalNotice = '';
         pendingModel = true;
         renderModels();
       }
       return;
     }
     const payload = globalAction ? {} : { id };
-    if (clear || type === 'remove_profile' || type === 'remove_current_profile') {
-      if (!token) return;
-      payload.token = token;
+    if (token) payload.warning_token = token;
+    if (type === 'install_models' && dom.models.open && !modelSetup.card.hidden &&
+        id === modelSetup.primary.dataset.id && !$('speaker-offer').hidden) {
+      payload.include_speaker = !$('include-speaker').disabled && $('include-speaker').checked;
+    }
+    if (clear) {
+      if (!removal?.token || jobBusy()) return;
+      payload.token = removal.token;
+      if (type === 'remove_model_components') payload.keys = removal.keys;
     }
     if (post(type, payload)) {
+      removalNotice = '';
       if (id !== 'speaker' && ['activate_profile', 'install_models'].includes(type)) beginSwitch(id, type);
       // The optional speaker model is independent of the pair being compared.
       if (id === 'speaker') {
         if (modelSetup.primary.dataset.id !== 'speaker') browsing = modelSetup.primary.dataset.id;
-      } else {
-        const testing = type === 'trial_models' || type === 'benchmark_models' ||
-          (type === 'resume_install' && state.models.job?.action === 'trial');
-        if (clear || (modelMode === 'presets' && !switching && !testing)) browsing = '';
+      } else if (type !== 'analyze_device') {
+        const keepPreview = ['trial_models', 'benchmark_models', 'download_models', 'resume_test'].includes(type) ||
+          (type === 'resume_install' && ['install', 'trial', 'download'].includes(state.models.job?.action));
+        if (clear || (modelMode === 'presets' && !switching && !keepPreview)) browsing = '';
         else if (id) browsing = id;
         pairNote = '';
       }
@@ -603,6 +636,9 @@
   const goodFit = profile => ['estimated_good', 'measured_good'].includes(profile?.suitability);
   const needsRetest = p => !!(p?.failed || p?.needs_review);
   const compatible = p => p.available && p.suitability !== 'unsupported' && !needsRetest(p);
+  const eligible = p => p && compatible(p) && !p.test_blocked && !p.usage_warning &&
+    !p.related_warning && !p.content_warning && !p.slow && !p.limited;
+  const suggestible = p => eligible(p) && !captionModels.directOnly(p);
 
   function readModels(value, translations) {
     const models = modelCopy(value && typeof value === 'object' ? value : {});
@@ -617,42 +653,46 @@
     const base = catalog.get(models.active);
     const local = catalog.get(translations?.local_profile);
     const selected = base && local?.installed && local.qwen === base.qwen ? local : base;
-    const current = models.hy === true && models.qwen === true ? selected?.id : '';
-    const candidate = id => {
-      const p = catalog.get(id);
-      return order.has(id) && p && compatible(p) ? p : null;
-    };
-    const suggested = candidate(models.recommended);
-    const recommended = goodFit(suggested) && !suggested.usage_warning && enoughSpace(suggested, models.free_bytes)
-      ? suggested.id : '';
-    const trial = models.trial !== recommended && candidate(models.trial) ? models.trial : '';
-    // Reserve a separate row for the actual selection, including a quick translation change.
-    // Keep the just-tested setup in place for a retest, even when it cannot be recommended.
+    const current = models.hy === true && models.qwen === true && selected ? selected.id : '';
+    // System recommendations survive a temporary load spike. The live checks
+    // below still guard installation and display any resource warnings.
+    const suggested = catalog.get(models.recommended);
+    const recommended = suggestible(suggested) && order.has(suggested.id) && !suggested.test_first ? suggested.id : '';
+    const test = catalog.get(models.trial);
+    const trial = suggestible(test) && test.id !== recommended ? test.id : '';
+    const other = catalog.get(models.alternative);
+    const alternative = suggestible(other) && other.id !== recommended && !other.test_first ? other.id : '';
     const tested = models.job?.stage === 'ready' && catalog.get(models.job.id);
     const retest = tested?.installed && (tested.needs_review || tested.content_warning) && tested.id;
-    const choices = new Set([recommended, trial, retest, models.memory_saver, ...order]);
-    const tiers = [...choices].filter(id => {
-      if (retest && id === retest) return id !== current;
-      const p = candidate(id);
-      if (!p || id === current) return false;
-      if (id === trial || id === models.memory_saver) return true;
-      return goodFit(p) && !p.usage_warning && enoughSpace(p, models.free_bytes);
-    }).slice(0, 3);
-    if (current) tiers.push(current);
+    const tiers = [...order].filter(id => {
+      const p = catalog.get(id);
+      return p && (id === current || (!captionModels.directOnly(p) && (id === retest || compatible(p))));
+    });
+    // The native host normally sends at most four IDs, including the current pair.
+    if (current && !tiers.includes(current)) tiers.push(current);
+    while (tiers.length > 4) {
+      const index = tiers.findLastIndex(id => id !== current && id !== recommended && id !== retest);
+      tiers.splice(index, 1);
+    }
     return {
       ...models,
-      profiles, tiers, current, trial, recommended,
+      profiles, tiers, current, trial, alternative, recommended,
+      memory_saver: tiers.includes(models.memory_saver) && suggestible(catalog.get(models.memory_saver)) ? models.memory_saver : '',
       speaker_profile: models.speaker_profile?.id === 'speaker' ? modelCopy(models.speaker_profile) : null,
       hy: models.hy === true, qwen: models.qwen === true,
       installing: models.installing === true, message: uiText(text(models.message)), job: modelCopy(models.job)
     };
   }
   // Browsing never posts a command or changes the active model.
-  let browsing = '', warningId = '', dismissedError = null;
-  let modelMode = 'presets', pairNote = '', expandedProfile = '', removalNotice = '';
-  function selectionId(m) {
-    return [browsing, m.recommended, m.trial, m.current].find(id => m.tiers.includes(id));
+  let browsing = '', reviewOnOpen = '', warningId = '', dismissedError = null;
+  function warningKey(id) {
+    const profile = profileById(id);
+    return JSON.stringify([id, profile?.warning_token, confirmationFor(profile), loadWarning(profile)]);
   }
+  let modelMode = 'presets', pairNote = '', expandedProfile = '', removalNotice = '';
+  // A temporary opportunity to run a test never changes the initial choice.
+  const selectionOrder = m => [browsing, m.recommended, m.current, m.memory_saver];
+  const selectionId = m => selectionOrder(m).find(id => m.tiers.includes(id));
   function selectModel(id, pairing = '') {
     if (!profileById(id) || jobBusy() || pendingModel) return;
     browsing = id;
@@ -660,17 +700,37 @@
     warningId = '';
     renderModels();
   }
+  const testFirst = p => captionModels.testFirst(state.models, p);
+  const testBlocked = p => captionModels.testBlocked(state.models, p);
+  const downloadClosed = p => p?.offline_only && !p.installed;
+  const loadWarning = profile => captionModels.loadStatus(state.models, profile)?.message || '';
+  const modelWarning = p => loadWarning(p) || usageWarning(p) || text(p.related_warning);
+  const manualTestReady = p => p.manual_test && Number.isFinite(state.models.available_memory) &&
+    state.models.available_memory >= p.memory_bytes;
+  const deferTest = p => (testFirst(p) && !manualTestReady(p) && !!loadWarning(p)) ||
+    captionModels.untestedDeferred(p) || (p?.test_deferred && needsRetest(p));
   function lagRisk(profile) {
-    return profile?.suitability === 'possible_lag' || !!profile?.load_warning || !!profile?.usage_warning;
+    return profile?.suitability === 'possible_lag' || !!loadWarning(profile) || !!profile?.usage_warning;
   }
   function confirmationFor(profile) {
     if (profile?.content_warning) return uiText('샘플에서 확인하지 못한 표현이 있습니다. 이 구성을 사용할까요?');
-    return lagRisk(profile) ? uiText('자막이 늦게 표시될 수 있습니다. 계속할까요?') : '';
+    return lagRisk(profile) || profile?.warning_token ? uiText('자막이 늦게 표시될 수 있습니다. 계속할까요?') : '';
   }
   function requestModel(command, id) {
+    if (command === 'dismiss_pending') {
+      const job = state.models.job;
+      if (!orphaned(job) || modelLocked() || state.models.installing || !/^[a-f0-9]{64}$/.test(job.dismiss_token)) return;
+      if (pendingConsent !== job.dismiss_token) pendingConsent = job.dismiss_token;
+      else if (post(command, { token: pendingConsent })) {
+        pendingConsent = '';
+        pendingModel = true;
+      }
+      renderModels();
+      return;
+    }
     if (['install_models', 'activate_profile'].includes(command) &&
-        confirmationFor(profileById(id)) && warningId !== id) {
-      warningId = id;
+        confirmationFor(profileById(id)) && warningId !== warningKey(id)) {
+      warningId = warningKey(id);
       renderModels();
       return;
     }
@@ -699,6 +759,10 @@
   function trialReason(reason) {
     switch (reason) {
       case 'memory': return uiText('메모리를 적게 쓰는 구성으로 속도를 확인합니다.');
+      case 'check_recognition': return uiPhrase('번역 모델은 그대로 두고 음성 인식 결과를 비교합니다.',
+        'Compare speech recognition with the same translation model.');
+      case 'check_translation': return uiPhrase('음성 인식 모델은 그대로 두고 번역 결과를 비교합니다.',
+        'Compare translations with the same speech recognition model.');
       case 'recognition': return uiText('음성 인식 지연이 줄어드는지 확인합니다.');
       case 'translation': return uiText('번역 지연이 줄어드는지 확인합니다.');
       case 'upgrade': return uiText('더 큰 모델도 빠르게 실행되는지 확인합니다.');
@@ -712,101 +776,162 @@
     return '';
   }
 
+  const requiredMemory = profile => profile.memory_bytes && Math.round(profile.memory_bytes * 100 / 2 ** 30) / 100 + ' GiB';
+  const currentLabel = () => uiPhrase('사용 중', 'Current');
+
   function choiceReason(profile) {
     const m = state.models;
+    if (profile.content_warning && profile.content_issue === 'recognition')
+      return uiPhrase('인식한 원문에서 샘플의 핵심 표현을 확인하지 못했어요.', 'The transcript missed a key detail in the sample.');
+    if (profile.content_warning && profile.content_issue === 'translation')
+      return uiPhrase('원문에 있던 핵심 표현을 번역에서 확인하지 못했어요.', 'The translation missed a key detail in the transcript.');
+    if (profile.usage_warning && loadWarning(profile)) return usageWarning(profile);
+    if (profile.slow && profile.evidence === 'sample' && !profile.usage_warning && !profile.expired && !needsRetest(profile) &&
+        !profile.content_warning && Number.isFinite(profile.final_ms) && profile.final_ms >= 1000) {
+      const delay = (profile.final_ms / 1000).toFixed(1);
+      const timing = uiPhrase('샘플에서는 말이 끝나고 최대 {delay}초 뒤에 번역이 나왔어요.',
+        'In the test, translations appeared up to {delay} seconds after speech ended.', { delay });
+      return profile.asr_ratio >= 1
+        ? uiPhrase('음성 인식이 밀렸어요.', 'Speech recognition fell behind.') + ' ' + timing : timing;
+    }
+    if (profile.id === m.memory_saver && testFirst(profile)) {
+      const memory = requiredMemory(profile);
+      return memory ? uiPhrase('검사하려면 여유 메모리가 약 {memory} 필요합니다.',
+        'You need about {memory} of free RAM to test this setup.', { memory }) : trialReason('memory');
+    }
+    if (profile.manual_test && testFirst(profile))
+      return uiPhrase('샘플로 번역 속도를 확인한 뒤 이 구성을 선택할 수 있어요.',
+        'Test translation speed with the sample before choosing this setup.');
     if (profile.id === m.trial) return trialReason(m.trial_reason);
     if (profile.id === m.recommended) {
       const reason = text(m.reason);
       const prefix = uiText('예상 추천') + ' · ';
       if (reason) return reason.startsWith(prefix) ? reason.slice(prefix.length) : reason;
     }
-    return text(profile.suitability_reason) || text(profile.description) || text(profile.reason);
+    if (profile.usage_warning || profile.content_warning || needsRetest(profile) || profile.slow || profile.limited)
+      return text(profile.suitability_reason);
+    return text(profile.description) || text(profile.suitability_reason) || text(profile.reason);
   }
 
-  function compareOption(profile) {
+  function tierName(profile, profiles) {
+    if (profile.preset !== false) return profile.name;
+    const [base, variant] = text(profile.name).split(' · ');
+    const name = base === 'Turbo' ? 'Whisper Turbo' : base;
+    const others = profiles.filter(p => p !== profile && p.preset === false);
+    if (!variant || !others.length) return name;
+    const model = variant.replace(/_(K_M|0)$/, '');
+    const [size, precision] = model.split(' ');
+    return name + ' + ' + (precision && others.every(p => p.name.includes(size)) ? precision : model);
+  }
+
+  function compareOption(profile, index, profiles) {
     const m = state.models;
+    const plan = captionModels.setupPlan(m, profile, state.phase !== 'live' && !testFirst(profile), speakerChoice);
     const option = document.createElement('button');
     option.type = 'button';
     option.className = 'model-option';
     option.dataset.id = profile.id;
     option.setAttribute('aria-current', String(profile.id === m.current));
     option.classList.toggle('recommended', profile.id === m.recommended);
-    option.classList.toggle('trial', profile.id === m.trial);
-    option.innerHTML = '<strong></strong><span class="model-fit"></span><span class="model-pair"></span><span class="model-cost"></span>';
-    const tag = profile.id === m.current ? uiText('현재 선택') : profile.id === m.recommended ? uiText('추천') : '';
-    const label = [profile.name, tag].filter(Boolean).join(' · ');
-    const lag = lagRisk(profile);
-    const fit = !profile.available || profile.suitability === 'unsupported' ? 'unsupported' :
-      lag ? 'possible_lag' : profile.suitability;
-    option.dataset.fit = fit || 'unknown';
-    const time = measuredTime(profile.final_ms);
-    const status = profile.id === m.trial ? uiText('검사 후보') : profile.load_warning ? uiText('여유 적음') :
-      fit === 'measured_good' && time ? uiText('샘플 번역 지연 ') + time : (fitLabels[fit] || fitLabels.unknown)[1];
-    setText(option.querySelector('strong'), label);
-    setText(option.querySelector('.model-fit'), status);
-    setText(option.querySelector('.model-pair'), [profile.asr, profile.translation].filter(Boolean).join(' / '));
-    setText(option.querySelector('.model-cost'), profile.installed ? uiText('설치됨') :
-      !enoughSpace(profile, m.free_bytes, state.phase === 'live') ? uiText('공간 부족') : uiText('추가 다운로드 ') + size(profile.download_bytes));
+    option.classList.toggle('trial', !!testFirst(profile));
+    const name = document.createElement('strong');
+    name.textContent = tierName(profile, profiles);
+    const cost = document.createElement('span');
+    cost.className = 'model-cost';
+    cost.textContent = plan.installed_bytes
+      ? uiPhrase('총 {size}', '{size} total', { size: size(plan.installed_bytes) }) : '—';
+    const first = !m.recommended && !m.current && profile.id === m.memory_saver && testFirst(profile);
+    const status = [profile.id === m.current ? currentLabel() :
+      first ? uiPhrase('검사 후보', 'Test candidate') : profile.installed ? uiText('설치됨') : '',
+      captionModels.accessLabel(profile)].filter(Boolean).join(' · ');
+    option.classList.toggle('first-test', first);
+    const recommended = profile.id === m.recommended;
+    if (recommended || status) {
+      const row = document.createElement('span');
+      row.className = 'model-option-state';
+      if (recommended) {
+        const badge = document.createElement('span');
+        badge.className = 'model-badge';
+        badge.textContent = uiPhrase('추천', 'Best fit');
+        row.append(badge);
+      }
+      if (status) {
+        const label = document.createElement('span');
+        label.className = 'model-installed-state';
+        label.textContent = status;
+        row.append(label);
+      }
+      option.append(row);
+    } else option.append(modelWave(index));
+    option.append(name, cost);
+    const names = [profile.asr, profile.translation, plan.speaker_name];
+    option.title = [...names, cost.textContent, status].filter(Boolean).join('\n');
+    option.setAttribute('aria-label', [profile.name, recommended && uiText('추천'), status,
+      cost.textContent, ...names].filter(Boolean).join(' · '));
     return option;
+  }
+
+  function moveOption(event, previous, next) {
+    if (![previous, next, 'Home', 'End'].includes(event.key)) return;
+    const buttons = [...event.currentTarget.querySelectorAll('button:enabled')];
+    if (!buttons.length) return;
+    event.preventDefault();
+    const step = event.key === previous ? -1 : 1;
+    const target = event.key === 'Home' ? buttons[0] : event.key === 'End' ? buttons.at(-1) :
+      buttons[(buttons.indexOf(event.target) + step + buttons.length) % buttons.length];
+    target.focus();
+    return target;
   }
 
   function setupPicker(card) {
     const picker = card.querySelector('.model-picker');
     const heading = picker.querySelector('.model-heading');
-    const compare = $('model-compare'), options = $('model-options');
-    heading.append(modelWave(1));
-    compare.addEventListener('toggle', () => {
-      if (compare.open && !compare.hidden) compare.scrollIntoView({ block: 'nearest' });
-    });
+    const options = $('model-options');
     options.addEventListener('click', event => {
       const option = event.target.closest('button');
-      if (!option || pendingModel || jobBusy()) return;
-      selectModel(option.dataset.id);
-      compare.open = false;
-      dom.models.scrollTop = 0;
-      heading.focus({ preventScroll: true });
+      if (option) selectModel(option.dataset.id);
     });
-    let lastRender, previous;
+    options.addEventListener('keydown', event => moveOption(event, 'ArrowLeft', 'ArrowRight')?.click());
+    let lastRender, lastParts;
     return (visible, selected) => {
-      picker.hidden = !visible;
-      if (!visible) {
-        compare.hidden = true;
-        compare.open = false;
-        lastRender = '';
-        return;
-      }
       const m = state.models;
+      picker.hidden = !visible;
+      options.hidden = !visible || !m.tiers.length;
+      if (!visible) return;
       const profiles = m.tiers.map(profileById);
-      const key = JSON.stringify([document.documentElement.lang, state.language?.target, state.phase, profiles, m.active, m.current,
-        m.recommended, m.trial, m.trial_reason, m.memory_saver, m.reason, m.free_bytes]);
-      const changed = lastRender !== key;
-      if (changed) {
-        lastRender = key;
-        options.replaceChildren(...profiles.map(compareOption));
-      }
       const id = selected?.id;
+      const key = JSON.stringify([document.documentElement.lang, state.phase, profiles, m.current, m.recommended, m.trial,
+        m.memory_saver, m.speaker_profile, m.speaker_enabled, m.speaker_offer, m.speaker_default, speakerChoice, m.free_bytes]);
+      if (lastRender !== key) {
+        lastRender = key;
+        const focus = options.contains(document.activeElement) && document.activeElement.dataset.id;
+        options.replaceChildren(...profiles.map(compareOption));
+        if (focus) [...options.children].find(o => o.dataset.id === focus)?.focus({ preventScroll: true });
+      }
       for (const option of options.children) {
         option.setAttribute('aria-pressed', String(option.dataset.id === id));
         option.disabled = pendingModel;
       }
-      if (!changed && previous === id) return;
-      previous = id;
-      compare.hidden = !profiles.some(p => p.id !== id);
-      const current = profileById(m.current);
-      setText($('compare-current'), current && current.id !== id ? uiText('현재 선택') + ' · ' + current.name : '');
       picker.dataset.id = id || '';
-      picker.classList.toggle('trial', id === m.trial);
-      const compact = selected && id === m.memory_saver && !profiles.some(p => p.id !== id && recognizer(p) === recognizer(selected));
-      const name = compact ? text(selected.name).split(' · ')[0] : selected?.name;
+      picker.classList.toggle('trial', !!testFirst(selected));
+      const review = !selected && profiles.find(p => p.content_warning || p.usage_warning || p.slow || p.limited);
+      const name = selected && tierName(selected, profiles);
       setText(heading.querySelector('strong'), name || uiText('지금은 추천을 보류합니다'));
-      setText(heading.querySelector('.model-tag'), selected ? profileTag(selected) : '');
-      heading.querySelector('.model-wave').hidden = !selected || selected.preset === false;
-      const reason = selected ? choiceReason(selected) : text(m.reason) || uiText('다시 분석하거나 직접 선택에서 모델을 찾아보세요.');
-      setText(picker.querySelector('.model-reason'), reason);
-      const warning = selected ? usageWarning(selected) || text(selected.load_warning) : '';
-      setText(picker.querySelector('.model-load-warning'), warning === reason ? '' : warning);
+      setText(heading.querySelector('.model-tag'), selected ? recommendationTag(selected) : '');
+      const reason = selected ? choiceReason(selected) : review ? [tierName(review, profiles), choiceReason(review)].filter(Boolean).join(' · ')
+        : text(m.reason) || uiText('다시 분석하거나 전체 모델에서 다른 구성을 찾아보세요.');
+      const warning = selected ? modelWarning(selected) ||
+        (selected.suitability === 'possible_lag' ? text(selected.suitability_reason) : '') : '';
+      const repeated = warning && [warning, m.resource_warning, selected?.load_warning].includes(reason);
+      setText(picker.querySelector('.model-reason'), repeated ? '' : reason);
+      setText(picker.querySelector('.model-load-warning'), warning);
+      showAlternative(selected, review, profiles);
       const parts = selected ? captionModels.parts(selected).filter(part => part.name) : [];
-      $('preset-models').replaceChildren(...parts.map(part => profilePart(part, !selected.installed)));
+      const partKey = JSON.stringify([parts, selected?.installed]);
+      if (lastParts !== partKey) {
+        lastParts = partKey;
+        $('preset-pair').replaceChildren(...parts.map(part => profilePart(part, !selected.installed)));
+      }
     };
   }
 
@@ -815,7 +940,12 @@
     const primary = find('.install-button');
     const cancel = find('.setup-cancel');
     primary.addEventListener('click', () => requestModel(primary.dataset.command, primary.dataset.id));
-    cancel.addEventListener('click', () => modelAction('cancel_install', state.models.job.id));
+    cancel.addEventListener('click', () => {
+      if (!orphaned(state.models.job)) return modelAction('cancel_install', state.models.job.id);
+      pendingConsent = '';
+      renderModels();
+      primary.focus();
+    });
     const download = find('.download-only');
     download.addEventListener('click', () => modelAction('download_models', download.dataset.id));
     const other = find('.model-other');
@@ -836,14 +966,20 @@
     ? uiText('기본 구성으로 설정') : uiText('이 구성 사용');
 
   function setupAction(profile, job) {
-    if (job.action === 'clear') return ['', ''];
+    if (orphaned(job)) return ['dismiss_pending', pendingConsent ? uiText('기록 지우기') : uiText('기록 지우기…')];
+    if (resumeBlocked(job) || awaitingVerification(job)) return ['', ''];
+    if (job.action === 'remove_components' || job.action === 'clear_partials') return ['', ''];
     if (!profile) return ['analyze_device', uiText('다시 분석')];
+    if (awaitingTest(job)) return ['resume_test', uiText('검사 계속')];
     if (job.stage === 'paused') return ['resume_install', uiText('이어서 받기')];
     if (job.stage === 'downloading') return ['pause_install', uiText('일시 정지')];
+    if (job.action === 'benchmark' && !profile.installed) return ['download_models', uiText('다운로드만')];
     if (job.action === 'trial' ||
-        (profile.id === state.models.trial && (!job.action || ['install', 'activate'].includes(job.action) ||
+        (testFirst(profile) && (!job.action || ['install', 'activate'].includes(job.action) ||
           (job.action === 'verify' && !profile.installed)))) {
-      return profile.installed ? ['benchmark_models', uiText('성능 측정')] : ['trial_models', uiText('다운로드 후 검사')];
+      if (profile.installed) return ['benchmark_models', uiText('성능 측정')];
+      return state.models.stale_selection ? ['download_models', uiText('다운로드만')] :
+        ['trial_models', uiText('다운로드 후 검사')];
     }
     // A failed execution needs a successful test before it can be selected.
     // A file check alone cannot restore a failed benchmark.
@@ -856,8 +992,6 @@
     // Retrying a diagnostic or activation must never silently turn into a download.
     switch (job.action) {
       case 'download': return ['download_models', uiText('다운로드 다시 시도')];
-      case 'remove_current':
-      case 'remove': return ['', ''];
       case 'cancel': return ['cancel_install', uiText('설치 취소 다시 시도')];
       case 'benchmark': return ['benchmark_models', uiText('다시 측정')];
       case 'activate': return ['activate_profile', uiText('전환 다시 시도')];
@@ -886,63 +1020,125 @@
         ? uiText('디스크 공간이 부족합니다. 공간을 확보한 뒤 다시 분석하세요.') : '';
     }
     if (state.phase === 'live') return uiText('번역을 중지한 뒤 모델을 변경하세요.');
-    if (!profile.installed && !enoughSpace(profile)) return uiText('디스크 공간이 부족합니다. 공간을 확보한 뒤 다시 분석하세요.');
-    if (profile.id === m.trial || command === 'install_models') {
-      const recognition = m.context?.recognition;
-      const bilingual = recognition === 'auto' || (recognition && recognition === m.context.target);
-      const language = uiText(bilingual ? '한국어와 영어' : state.language?.target === 'en' ? '한국어' : '영어');
-      return profile.id === m.trial
+    if (!enoughSpace(profile, m.free_bytes, command === 'download_models')) return uiText('디스크 공간이 부족합니다. 공간을 확보한 뒤 다시 분석하세요.');
+    if (command === 'download_models') return uiPhrase('이전 구성에 필요한 파일이 없습니다. 먼저 파일을 받고 성능을 검사하세요.',
+      'Files for the previous setup are missing. Download the files, then run the performance test.');
+    if (testFirst(profile) || command === 'install_models') {
+      const { recognition, target } = desktop
+        ? { recognition: 'en', target: 'ko' } : m.context || state.language || {};
+      const bilingual = recognition === 'auto' || (recognition && recognition === target);
+      const language = uiText(bilingual ? '한국어와 영어' : target === 'en' ? '한국어' : '영어');
+      return testFirst(profile)
         ? uiPhrase('{language} 음성으로 검사한 뒤 사용할지 직접 선택하세요.', 'Test with {language} audio, then decide whether to use this setup.', { language })
-        : uiPhrase('{language} 음성으로 검사해 통과하면 이 구성을 사용합니다.', 'If the test with {language} audio passes, this setup will be used.', { language });
+        : uiPhrase('{language} 음성으로 검사해 통과하면 이 구성을 사용합니다.', 'If the {language} audio test passes, this setup becomes active.', { language });
     }
     return !m.recommended && !m.trial && profile.id === m.current && m.reason !== profile.suitability_reason ? text(m.reason) : '';
+  }
+
+  function showAlternative(selected, review, profiles) {
+    const button = $('try-alternative');
+    const m = state.models;
+    const p = profileById(m.alternative || m.trial) || review;
+    const limited = selected && (selected.content_warning || selected.limited || lagRisk(selected));
+    const custom = modelMode === 'custom';
+    const anchor = custom ? $('custom-reason') : document.querySelector('.model-picker .model-load-warning');
+    if (button.previousElementSibling !== anchor) anchor.after(button);
+    button.hidden = !p || p === selected || state.phase === 'live' ||
+      (custom && !limited) || (selected && !limited && m.tiers.includes(p.id)) || (p !== review && !!loadWarning(p));
+    button.dataset.id = button.hidden ? '' : p.id;
+    if (button.hidden) return;
+    button.disabled = pendingModel || m.scanning;
+    const name = tierName(p, profiles);
+    setText(button, p === review ? uiPhrase('검사한 구성 보기', 'Review tested setup')
+      : p.id === m.alternative && p.suitability === 'measured_good'
+      ? uiPhrase('검사를 통과한 {name} 보기', 'View tested setup · {name}', { name })
+      : uiPhrase('{name} 비교하기', 'Compare {name}', { name }));
+  }
+
+  let speakerChoice = null;
+  $('include-speaker').addEventListener('change', e => {
+    speakerChoice = e.target.checked;
+    renderModels();
+  });
+
+  function cpuFeatureAdvice(flags) {
+    if (!flags || typeof flags !== 'object' || Array.isArray(flags)) return '';
+    const labels = { avx: 'AVX', avx2: 'AVX2', f16c: 'F16C', fma: 'FMA', bmi2: 'BMI2', sse42: 'SSE4.2' };
+    const features = Object.keys(labels).filter(key => flags[key] === false).map(key => labels[key]).join(', ');
+    return features ? uiPhrase('이 환경에서는 {features} 명령어를 쓸 수 없어요. 일부 엔진에 필요할 수 있으니 내장 음성으로 검사하세요.',
+      'Some engines may need CPU instructions unavailable here ({features}). Run the built-in test to check this setup.', { features }) : '';
   }
 
   function renderSetup(ui) {
     const m = state.models, job = m.job || {};
     const busy = jobBusy();
-    const failed = job.stage === 'error' && dismissedError !== JSON.stringify(job);
-    // A completed test can change the comparison list. Keep its result in view.
-    if (modelMode === 'presets' && job.stage === 'ready' && ['trial', 'benchmark'].includes(job.action) &&
+    const orphan = orphaned(job);
+    if (!orphan || pendingConsent !== job.dismiss_token || active()) pendingConsent = '';
+    const removalError = job.action === 'remove_components';
+    const failed = job.stage === 'error' && !removalError && !speakerSettingError(job) && dismissedError !== JSON.stringify(job);
+    // A completed download or test can change the comparison list. Keep its result in view.
+    if (modelMode === 'presets' && job.stage === 'ready' && ['install', 'activate', 'trial', 'benchmark', 'download'].includes(job.action) &&
         browsing === job.id && profileById(browsing)?.installed && !m.tiers.includes(browsing)) {
+      searchModels.value = '';
       modelMode = 'custom';
     }
     const choosing = !busy && !failed && !!m.profiles.length;
     const custom = renderCustom(choosing);
+    if (choosing && modelMode === 'custom') showAlternative(custom, null, m.tiers.map(profileById));
     const profile = busy || failed ? profileById(job.id) :
       modelMode === 'custom' ? custom : profileById(selectionId(m));
-    const name = job.action === 'clear' ? uiText('모델 삭제') : job.action === 'move' ? uiText('모델 저장 위치') :
+    const name = job.action === 'remove_components' ? uiText('모델 삭제') : job.action === 'move' ? uiText('모델 저장 위치') :
       profile?.name || (job.id === 'speaker' ? uiText('화자 구분') : uiText('음성 인식과 번역'));
     const current = choosing && profile && profile.id === m.current && profile.id === m.active;
     const library = choosing && modelMode === 'installed';
-    ui.card.hidden = library;
+    const blocked = choosing && (testBlocked(profile) || downloadClosed(profile));
+    ui.card.hidden = library || !!catalogRole || (blocked && modelMode === 'custom');
     $('model-library').hidden = !library;
-    $('model-details').hidden = !choosing || library || !profile;
+    $('model-details').hidden = !choosing || library || !profile || !!catalogRole;
     ui.picker(choosing && modelMode === 'presets', profile);
     ui.card.classList.toggle('choosing', choosing);
     const live = state.phase === 'live';
-    ui.download.hidden = !choosing || !profile || profile.installed || current ||
-      (!live && (profile.id === m.trial || modelMode !== 'custom'));
+    const deferred = deferTest(profile);
+    const [command, label] = setupAction(profile, failed || busy ? job : {});
+    const downloadOnly = command === 'download_models';
+    ui.download.hidden = !choosing || !!catalogRole || !profile || profile.installed || current || blocked ||
+      (!live && (downloadOnly || (!deferred && modelMode !== 'custom')));
     ui.download.dataset.id = profile?.id || '';
+    const stageFits = profile && enoughSpace(profile, m.free_bytes, true);
     ui.download.disabled = ui.download.hidden || modelLocked('download_models', profile?.id) ||
-      !profile?.available || !enoughSpace(profile, m.free_bytes, true) || profile.suitability === 'unsupported';
+      !profile?.available || !stageFits || profile.suitability === 'unsupported';
     ui.other.hidden = !failed || !m.profiles?.length;
+    const waitingForTest = awaitingTest(job);
     const transfer = ['downloading', 'paused'].includes(job.stage);
     const total = finiteMs(job.total);
     const received = finiteMs(job.received);
     // Download-only jobs stage files even when translation is idle. A completed
     // stage waits for automatic verification after translation stops.
-    const stage = choosing ? live : job.action === 'download';
+    const stage = downloadOnly || (choosing ? live : job.action === 'download');
     const spaceKnown = job.stage !== 'downloading' && !job.auto_pause && !job.staged;
     const checking = !m.device && !m.reason && !m.profiles?.length && !failed;
-    const device = text(m.device_overview) || text(m.device);
-    const free = spaceKnown && Number.isFinite(m.free_bytes) && uiText('디스크 여유 ') + size(m.free_bytes);
-    setText(ui.device, [device, free].filter(Boolean).join('  ·  '));
-    setText(ui.title, choosing ? '' : checking ? uiText('기기 성능 확인 중') :
+    const device = text(m.device_overview) || text(m.device).split(' · ').slice(0, 2).join(' · ');
+    const free = spaceKnown && Number.isFinite(m.free_bytes) &&
+      uiPhrase('디스크 여유 {size}', '{size} disk free', { size: size(m.free_bytes) });
+    setText(ui.device, [device, free].filter(Boolean).join('\u2002 '));
+    $('device-details').hidden = !device && !free;
+    setText($('device-info'), text(m.device) || uiPhrase('컴퓨터 성능 정보를 확인할 수 없습니다.', 'Performance data unavailable.'));
+    const advice = $('cpu-feature-advice');
+    setText(advice, cpuFeatureAdvice(m.x64));
+    advice.hidden = !advice.textContent;
+    setText(ui.title, orphan ? (pendingConsent ? uiText('다운로드 기록을 지울까요?') : uiText('중단된 다운로드')) :
+      choosing ? '' : checking ? uiText('성능 확인 중') :
       busy || failed ? name + ' · ' + (stageLabel(job) || uiText('준비 중')) : uiText('음성 인식과 번역 준비'));
     setText(ui.description, choosing || busy || failed ? '' : text(m.reason));
-    renderSpace(ui.space, spaceKnown && (choosing || !profile?.installed) ? profile : null, stage, !ui.download.hidden);
-    ui.progress.hidden = !transfer || (job.stage === 'paused' && !total && !received);
+    const offer = choosing && !library && !catalogRole && !live && command === 'install_models';
+    const plan = captionModels.setupPlan(m, profile, offer, speakerChoice);
+    renderSpeakerModel(plan);
+    setText(ui.download.querySelector('small'), !ui.download.hidden && plan?.include
+      ? uiPhrase('화자 구분 제외 · {size}', 'No speaker labels · {size}', { size: size(profile.download_bytes) }) : '');
+    // A separate staging reserve only matters when it limits the second action.
+    const showStageCost = !ui.download.hidden && (!stageFits || !Number.isFinite(m.free_bytes));
+    renderSpace(ui.space, spaceKnown && (choosing || !profile?.installed) ? plan : null, stage, showStageCost);
+    ui.progress.hidden = waitingForTest || !transfer || (job.stage === 'paused' && !total && !received);
     if (!ui.progress.hidden) {
       ui.meter.max = total || 1;
       if (total) ui.meter.value = received;
@@ -953,24 +1149,30 @@
       setText(ui.transfer, info.join('  ·  '));
     }
     ui.card.classList.toggle('has-error', failed);
-    const message = job.stage === 'downloading' && total && job.action !== 'download' ? '' :
+    const message = resumeBlocked(job) ? uiText('이 모델은 현재 이어받을 수 없습니다. 다운로드를 취소하고 다른 모델을 선택하세요.') :
+      job.stage === 'downloading' && total && job.action !== 'download' ? '' :
       text(job.message) || text(m.message);
-    const warning = choosing && !!warningId && profile?.id === warningId;
+    const warning = (choosing || failed) && !!warningId && !!profile && warningKey(profile.id) === warningId;
     const note = completionMessage(job);
-    const completion = note && [profileById(job.id)?.name, note].filter(Boolean).join(' · ');
-    const [command, label] = setupAction(profile, failed || busy ? job : {});
-    const guidance = choosing && setupGuidance(profile, command);
+    const completion = note && (job.id === profile?.id || (!browsing && !readyForTest(job))) &&
+      [profileById(job.id)?.name, note].filter(Boolean).join(' · ');
+    const guidance = m.selection_unreadable ? message : !choosing || blocked ? '' : deferred && !downloadOnly && !live && enoughSpace(profile)
+      ? (loadWarning(profile) ? '' : uiPhrase('다시 분석한 뒤 검사하세요.', 'Check again before testing.'))
+      : setupGuidance(profile, command);
+    const explainLoad = waitingForTest || (deferred && (failed || job.stage === 'paused'));
     setText(ui.message, warning ? confirmationFor(profile) :
-      choosing ? (completion || guidance) : message);
+      choosing ? (completion || guidance) : [message, explainLoad && loadWarning(profile)].filter(Boolean).join(' '));
     ui.message.classList.toggle('warning', warning);
-    ui.cancel.hidden = !transfer && !(failed && ['install', 'download', 'trial'].includes(job.action) && !profile?.installed);
+    ui.cancel.hidden = orphan ? !pendingConsent : !transfer && !(failed && ['install', 'download', 'trial'].includes(job.action) && !profile?.installed);
     ui.cancel.disabled = ui.cancel.hidden || modelLocked('cancel_install', job.id);
-    setText(ui.cancel, job.action === 'download' ? uiText('다운로드 취소') : uiText('설치 취소'));
-    ui.primary.hidden = !profile || library || !command || checking || (current && !needsRetest(profile)) || (live && choosing) ||
-      (busy && (!transfer || job.staged)) || command === 'analyze_device';
+    setText(ui.cancel, orphan ? uiText('취소') : job.action === 'download' ? uiText('다운로드 취소') : uiText('설치 취소'));
+    ui.primary.hidden = orphan ? !/^[a-f0-9]{64}$/.test(job.dismiss_token) :
+      !profile || library || !!catalogRole || !command || checking || (current && !needsRetest(profile)) ||
+      blocked || (choosing && live) ||
+      (busy && !transfer) || command === 'analyze_device';
     ui.primary.dataset.command = command;
     ui.primary.dataset.id = (busy || failed) && job.id ? job.id : profile?.id || '';
-    ui.primary.disabled = ui.primary.hidden || modelLocked(command, ui.primary.dataset.id) ||
+    ui.primary.disabled = ui.primary.hidden || modelLocked(command, ui.primary.dataset.id) || (orphan && m.installing) ||
       (choosing && (!profile.available || profile.suitability === 'unsupported')) ||
       (['install_models', 'trial_models', 'download_models', 'resume_install'].includes(command) &&
         (!profile?.available || !enoughSpace(profile, m.free_bytes, stage)));
@@ -978,25 +1180,246 @@
     return profile;
   }
 
-  const { recognizer, translator, removable } = captionModels;
-  function componentLabel(name, bytes, installed, current) {
-    const amount = bytes >= 1e8 && bytes < 1e9 ? Math.round(bytes / 1e6) + ' MB' : bytes && size(bytes);
-    return [name, current ? uiText('현재 선택') : installed && uiText('설치됨'), amount].filter(Boolean).join(' · ');
+  const { recognizer, translator, accessLabel } = captionModels;
+  let catalogRole = '', preferredTranslation = '', catalogKey = '';
+  const catalogPanel = $('model-catalog');
+
+  function pickerButton(role, choices, profile) {
+    const button = $('model-' + role);
+    const asr = role === 'asr';
+    const component = profile && captionModels.parts(profile)[asr ? 0 : 1];
+    button.value = component ? (asr ? component.id : profile.id) : '';
+    button.disabled = pendingModel || !component;
+    button.setAttribute('aria-expanded', String(role === catalogRole));
+    const current = profileById(state.models.current);
+    button.title = component && current && component.id === (asr ? recognizer(current) : translator(current))
+      ? currentLabel() : '';
+    setText(button.querySelector('small'), String(choices.length));
+    setText(button.querySelector('strong'), component?.name || '—');
+    setText(button.querySelector('.component-size'), component?.bytes ? size(component.bytes) : '');
   }
+
+  const comparePart = part => captionModels.comparison(part, state.models.component_info?.[part.id], desktop);
+  function comparisonMetrics(asr) {
+    const columns = asr ? [
+      [desktop ? uiPhrase('단어 오류율', 'Word error rate') : uiPhrase('영어 단어', 'English'),
+        uiPhrase('영어 단어 오류율', 'English word error rate')],
+      [uiPhrase('한국어 글자', 'Korean'), uiPhrase('한국어 글자 오류율', 'Korean character error rate')]
+    ] : [
+      [uiPhrase('한국어로', 'To Korean'), uiPhrase('한국어 출력', 'Korean output')],
+      [uiPhrase('영어로', 'To English'), uiPhrase('영어 출력', 'English output')]
+    ];
+    return desktop ? columns.slice(0, 1) : columns;
+  }
+
+  function catalogRows(choices, previewPair) {
+    const asr = catalogRole === 'asr';
+    const control = $('model-' + catalogRole);
+    const current = profileById(state.models.current);
+    const items = choices.map(p => {
+      const part = captionModels.parts(p)[asr ? 0 : 1];
+      const id = asr ? part.id : p.id;
+      const active = current && part.id === (asr ? recognizer(current) : translator(current));
+      const unavailable = !p.available || p.suitability === 'unsupported';
+      const blocked = unavailable ? uiText('사용 불가') : needsRetest(p) ? uiText('확인 필요') : '';
+      const status = active ? currentLabel() : blocked || (part.installed ? uiText('설치됨') : '');
+      // A saved test can still allow activation while a new test is on hold.
+      const deferred = !unavailable && !p.test_blocked && (p.test_deferred || deferTest(p));
+      const test = unavailable ? '' : p.test_blocked ? uiPhrase('검사 불가', 'Cannot test') :
+        deferred ? uiPhrase('검사 보류', 'Test on hold') : '';
+      const companion = asr ? p.translation : p.asr;
+      const changed = asr && translator(p) !== translator(previewPair);
+      return { ...comparePart(part), id, active: !!active, status, blocked, test, deferred, companion, changed,
+        access: asr ? accessLabel(p) : '',
+        memory: requiredMemory(p), warning: test && loadWarning(p) };
+    });
+    const key = JSON.stringify([document.documentElement.lang, catalogRole, control.value, items]);
+    if (catalogKey === key) return;
+    catalogKey = key;
+    const focus = catalogPanel.contains(document.activeElement) && document.activeElement.value;
+    const metrics = comparisonMetrics(asr);
+    const sample = captionModels.sharedSample(items);
+    const metric = document.createElement('div');
+    metric.className = 'catalog-metric';
+    const title = document.createElement('strong');
+    title.textContent = sample ? [uiText('고정 샘플 비교'), sample.environment].filter(Boolean).join(' · ')
+      : uiText('비교 자료 없음');
+    metric.append(title);
+    if (sample) {
+      metric.append(asr ? uiPhrase('오류율은 낮을수록 좋습니다.', desktop ? 'Lower is better.' :
+        'English word error rate and Korean character error rate. Lower is better.') :
+        uiPhrase('핵심 표현 검사 · 통과 / 전체', 'Key phrase checks · Passed / total'));
+    }
+    function cells(row, values) {
+      for (const value of values) {
+        const cell = document.createElement('span');
+        cell.textContent = value;
+        row.append(cell);
+      }
+    }
+    const head = document.createElement('div');
+    head.className = 'catalog-head';
+    const heading = asr ? uiPhrase('음성 인식 모델', 'Speech model') : uiPhrase('번역 모델', 'Translation model');
+    cells(head, [heading, uiPhrase('용량', 'Size'), ...metrics.map(([name]) => name)]);
+    const showMemory = items.some(item => item.memory);
+    const memoryLabel = uiPhrase('구성 검사에 필요한 여유 메모리', 'Free RAM needed to test this pair');
+    function addMemory(row, label) {
+      const line = componentText('memory', label);
+      line.title = memoryLabel;
+      row.children[1].append(line);
+    }
+    if (showMemory) addMemory(head, uiPhrase('필요 메모리', 'RAM needed'));
+    metrics.forEach(([, label], i) => {
+      head.children[i + 2].title = label;
+      head.children[i + 2].setAttribute('aria-label', label);
+    });
+    const rows = [metric];
+    // Share only identical temporary holds. Permanent limits and one-off
+    // warnings stay on their own rows, and every row keeps the full reason.
+    const holds = new Map();
+    for (const item of items) {
+      if (!item.deferred) continue;
+      if (!holds.has(item.warning)) holds.set(item.warning, []);
+      holds.get(item.warning).push(item);
+    }
+    const shared = [...holds.values()].filter(group => group.length > 1);
+    shared.forEach((group, index) => {
+      const marker = group.length === items.length ? '' : shared.length === 1 ? '*' : String(index + 1);
+      for (const item of group) item.holdMarker = marker;
+      const note = document.createElement('div');
+      note.className = 'catalog-hold';
+      const { test, warning } = group[0];
+      note.textContent = [marker, test].filter(Boolean).join(' ') + (warning ? ' · ' + warning : '');
+      rows.push(note);
+    });
+    rows.push(head);
+    const groups = new Map();
+    for (const item of items) {
+      if (!groups.has(item.family)) groups.set(item.family, []);
+      groups.get(item.family).push(item);
+    }
+    for (const [family, group] of groups) {
+      if (family) {
+        const title = document.createElement('h4');
+        title.textContent = family;
+        rows.push(title);
+      }
+      for (const item of group.sort((a, b) => a.bytes - b.bytes)) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'catalog-item';
+        row.value = item.id;
+        const preview = item.id === control.value;
+        row.setAttribute('aria-pressed', String(preview));
+        if (item.active) row.setAttribute('aria-current', 'true');
+        const bytes = !item.bytes ? '—' : item.bytes < 1e9 ? Math.round(item.bytes / 1e6) + ' MB' : size(item.bytes);
+        cells(row, [item.name, bytes]);
+        const badges = item.access && document.createElement('span');
+        if (badges) {
+          badges.className = 'component-badges';
+          badges.append(componentText('access', item.access));
+          row.firstChild.append(' ', badges);
+        }
+        if (item.holdMarker !== undefined) {
+          row.title = [item.test, item.warning].filter(Boolean).join(' · ');
+          if (item.holdMarker) (badges || row.firstChild).append(componentText('hold', item.holdMarker));
+        }
+        if (item.status) {
+          const state = document.createElement('small');
+          if (!item.active && item.blocked) state.className = 'warning';
+          state.textContent = item.status;
+          row.firstChild.append(' ', state);
+        }
+        if (item.test && item.holdMarker === undefined) {
+          const test = componentText('test', item.test);
+          if (item.warning) test.title = item.warning;
+          row.firstChild.append(test);
+        }
+        if (item.changed) row.firstChild.append(componentText('companion', '+ ' + item.companion));
+        if (showMemory) addMemory(row, item.memory || '—');
+        const scores = metrics.map(([, label], i) => {
+          const value = sample && item.values?.[i];
+          const description = label + ' ' + (value?.description || uiText('비교 자료 없음'));
+          const cell = document.createElement('span');
+          cell.textContent = value?.text || '—';
+          cell.title = description;
+          row.append(cell);
+          return description;
+        });
+        row.setAttribute('aria-label', [family, item.name, item.access, item.status, preview && uiPhrase('미리 보기', 'Preview'),
+          bytes, item.companion, item.memory && memoryLabel + ' ' + item.memory, item.test, item.warning, ...scores]
+          .filter(Boolean).join(' · '));
+        rows.push(row);
+      }
+    }
+    if (sample) {
+      const note = document.createElement('p');
+      note.textContent = asr ? speechCheckHelp(sample.values) : phraseCheckHelp();
+      if (items.some(item => !item.values)) note.textContent += uiPhrase(' ‘—’는 검증된 결과가 없다는 뜻입니다.', ' A dash means no verified result is available.');
+      rows.push(note);
+    }
+    catalogPanel.replaceChildren(...rows);
+    if (focus) [...catalogPanel.querySelectorAll('button')].find(row => row.value === focus)?.focus({ preventScroll: true });
+  }
+
+  function toggleCatalog(role) {
+    const close = catalogRole === role;
+    catalogRole = close ? '' : role;
+    renderModels();
+    if (close) $('model-' + role).focus({ preventScroll: true });
+    else catalogPanel.querySelector('[aria-pressed=true]')?.focus();
+  }
+  for (const role of ['asr', 'mt']) {
+    $('model-' + role).addEventListener('click', () => toggleCatalog(role));
+  }
+  catalogPanel.addEventListener('click', event => {
+    const row = event.target.closest('button');
+    if (!row || !catalogRole || pendingModel || jobBusy()) return;
+    const control = $('model-' + catalogRole);
+    const asr = catalogRole === 'asr';
+    catalogRole = '';
+    if (asr) {
+      // Accepting the highlighted search result pins its exact preview when the filter clears.
+      const { profile, reason } = row.value === control.value
+        ? { profile: profileById($('model-mt').value), reason: pairNote }
+        : captionModels.recognitionPair(state.models, row.value, preferredTranslation, customProfiles());
+      if (profile && translator(profile) !== preferredTranslation) preferredTranslation = '';
+      selectModel(profile?.id, reason);
+    } else {
+      preferredTranslation = translator(profileById(row.value));
+      selectModel(row.value);
+    }
+    control.focus({ preventScroll: true });
+  });
+  catalogPanel.addEventListener('keydown', event => moveOption(event, 'ArrowUp', 'ArrowDown'));
+  dom.models.addEventListener('cancel', event => {
+    if (!cleanup.hidden) {
+      event.preventDefault();
+      leaveCleanup();
+      return;
+    }
+    if (!catalogRole) return;
+    event.preventDefault();
+    toggleCatalog(catalogRole);
+  });
+
   const modelModes = ['presets', 'custom', 'installed'];
+  $('model-details').addEventListener('toggle', event => {
+    if (event.currentTarget.open && !event.currentTarget.hidden) $('model-summary').scrollIntoView({ block: 'start' });
+  });
+  $('model-modes').addEventListener('keydown', event => moveOption(event, 'ArrowLeft', 'ArrowRight')?.click());
   const searchModels = $('model-search'), installedFilter = $('model-installed-filter');
   function resetModelFilters() {
+    catalogRole = preferredTranslation = '';
     searchModels.value = '';
     installedFilter.setAttribute('aria-pressed', 'false');
   }
+  const selectable = p => compatible(p) && !testBlocked(p);
   function customProfiles() {
-    const terms = searchModels.value.toLowerCase().trim().split(/\s+/);
     const installed = installedFilter.getAttribute('aria-pressed') === 'true';
-    return state.models.profiles.filter(p => {
-      if (installed && !p.installed) return false;
-      const names = [p.name, p.asr, p.translation].join(' ').toLowerCase();
-      return terms.every(term => names.includes(term));
-    }).sort((a, b) => Number(compatible(b)) - Number(compatible(a)));
+    return captionModels.searchProfiles(state.models, searchModels.value)
+      .filter(p => !installed || p.installed)
+      .sort((a, b) => Number(selectable(b)) - Number(selectable(a)));
   }
 
   function renderCustom(choosing) {
@@ -1006,49 +1429,88 @@
     for (const mode of modelModes) {
       $('model-' + mode).setAttribute('aria-pressed', String(mode === modelMode));
     }
-    if ($('model-customize').hidden) return;
-    const update = (select, choices, value) => {
-      const key = JSON.stringify(choices);
-      if (select.dataset.key !== key) {
-        select.replaceChildren(...choices.map(([label, id]) => new Option(label, id)));
-        select.dataset.key = key;
-      }
-      if (select.value !== value) select.value = value;
-      select.disabled = pendingModel || !choices.length;
-    };
+    if ($('model-customize').hidden) {
+      catalogRole = '';
+      catalogPanel.hidden = true;
+      return;
+    }
     searchModels.disabled = installedFilter.disabled = pendingModel;
     const matches = customProfiles();
-    const profile = [browsing, models.recommended, models.trial, models.current, models.memory_saver]
-      .map(id => matches.find(p => p.id === id)).find(p => p && (p.id === browsing || compatible(p))) || matches[0];
-    const recognizers = new Map(matches.map(p => [recognizer(p), p]));
+    const partner = key => captionModels.recognitionPair(models, key, preferredTranslation, matches).profile;
+    const initial = selectionOrder(models)
+      .map(id => matches.find(p => p.id === id)).find(p => p && (p.id === browsing || selectable(p)));
+    // The hardware pick can suggest a recognizer, but a search should keep a compatible translator.
+    const profile = initial && (initial.id === browsing || !searchModels.value.trim())
+      ? initial : matches.length ? partner(recognizer(initial || matches[0])) : undefined;
+    // The checked recognizer keeps the exact preview, including its translator.
+    const recognizers = [...new Set(matches.map(recognizer))].map(key =>
+      key === recognizer(profile) ? profile : partner(key));
     const pairs = profile ? matches.filter(p => recognizer(p) === recognizer(profile)) : [];
+    if (!profile) catalogRole = '';
+    pickerButton('asr', recognizers, profile);
+    pickerButton('mt', pairs, profile);
+    catalogPanel.hidden = !catalogRole;
+    if (catalogRole) catalogRows(catalogRole === 'asr' ? recognizers : pairs, profile);
+    $('custom-name').closest('.custom-result').hidden = !profile || !!catalogRole;
     const current = profileById(models.current);
-    update($('model-asr'), [...recognizers].map(([id, p]) =>
-      [componentLabel(p.asr, p.asr_bytes, p.asr_installed, current && id === recognizer(current)), id]), profile ? recognizer(profile) : '');
-    update($('model-mt'), pairs.map(p =>
-      [componentLabel(p.translation, p.mt_bytes, p.mt_installed ?? p.installed, current && translator(p) === translator(current)), p.id]), profile?.id || '');
-    $('custom-name').closest('.custom-result').hidden = !profile;
-    setText($('model-pair'), profile ? pairNote : uiText('일치하는 구성이 없습니다. 검색어나 설치 필터를 변경하세요.'));
+    const changed = profile && current && recognizer(profile) !== recognizer(current) && translator(profile) !== translator(current);
+    const pairing = changed ? captionModels.translationChange(profile) : pairNote;
+    setText($('model-pair'), profile ? (catalogRole ? '' : pairing) : uiText('일치하는 구성이 없습니다. 검색어나 설치 필터를 변경하세요.'));
     if (!profile) return;
     setText($('custom-name'), [profile.name, profileUsage(profile) || (profile.installed && uiText('설치됨'))].filter(Boolean).join(' · '));
-    const fit = lagRisk(profile) ? 'possible_lag' : profile.suitability;
+    setText($('custom-access'), accessLabel(profile));
+    const unavailable = !profile.available || profile.suitability === 'unsupported';
+    const fit = unavailable ? 'unsupported' : lagRisk(profile) ? 'possible_lag' : profile.suitability;
     $('custom-fit').parentElement.dataset.fit = fit || 'unknown';
+    $('custom-reason').classList.toggle('warning', unavailable || lagRisk(profile) || needsRetest(profile));
+    if (downloadClosed(profile)) {
+      setText($('custom-fit'), uiPhrase('다운로드 불가', 'Download unavailable'));
+      setText($('custom-stats'), '');
+      setText($('custom-reason'), uiPhrase('다운로드 승인 기간이 아닙니다. 다른 음성 인식 모델을 선택하세요.',
+        'This model is outside its approved download period. Choose another speech model.'));
+      return profile;
+    }
     setText($('custom-fit'), recommendationTag(profile) || (fitLabels[fit] || fitLabels.unknown)[0]);
-    $('custom-reason').classList.toggle('warning', lagRisk(profile));
-    setText($('custom-reason'), usageWarning(profile) || text(profile.load_warning) ||
-      (goodFit(profile) ? '' : choiceReason(profile)));
+    const memory = requiredMemory(profile);
+    const time = measuredTime(profile);
+    const stats = [
+      memory && (testFirst(profile) ? uiPhrase('검사에 필요한 여유 메모리 {memory}', 'Test requires {memory} of free RAM', { memory })
+        : uiPhrase('권장 여유 메모리 {memory}', '{memory} of free RAM recommended', { memory })),
+      time ? uiPhrase('이 컴퓨터에서 번역 지연 {time}', 'Translation delay on this computer {time}', { time })
+        : !profile.test_blocked && uiText('이 컴퓨터에서 미측정')
+    ];
+    setText($('custom-stats'), stats.filter(Boolean).join(' · '));
+    const reason = unavailable || (needsRetest(profile) && !loadWarning(profile))
+      ? text(profile.suitability_reason) || text(profile.reason) || uiText('지금은 설치할 수 없습니다.')
+      : modelWarning(profile) || (profile.content_warning ? choiceReason(profile)
+        : goodFit(profile) || profile.suitability === 'unknown' ? '' : text(profile.suitability_reason));
+    setText($('custom-reason'), reason);
     return profile;
   }
   function setModelMode(mode) {
     if (jobBusy() || pendingModel) return;
-    if (mode === 'presets' && (mode === modelMode || !state.models.tiers.includes(browsing))) browsing = '';
+    if (mode === 'presets' && (modelMode !== 'installed' || !state.models.tiers.includes(browsing))) browsing = '';
     modelMode = mode;
+    catalogRole = '';
     if (mode !== 'custom') resetModelFilters();
     warningId = pairNote = removalNotice = '';
     $('model-details').open = false;
     dom.models.scrollTop = 0;
     renderModels();
   }
+  $('try-alternative').addEventListener('click', event => {
+    const id = event.currentTarget.dataset.id;
+    if (!id || !profileById(id) || jobBusy() || pendingModel) return;
+    if (modelMode === 'presets' && state.models.tiers.includes(id)) {
+      selectModel(id);
+      $('model-options').querySelector('[aria-pressed=true]')?.focus({ preventScroll: true });
+    } else {
+      resetModelFilters();
+      browsing = id;
+      setModelMode('custom');
+      $('model-asr').focus({ preventScroll: true });
+    }
+  });
   $('reveal-models').addEventListener('click', () => post('reveal_models'));
   $('choose-model-folder').addEventListener('click', () => post('choose_model_folder'));
   $('restore-model-folder').addEventListener('click', () => post('restore_model_folder'));
@@ -1059,6 +1521,15 @@
     setModelMode('presets');
     $('model-presets').focus();
   });
+  $('choose-installed').addEventListener('click', () => {
+    const id = $('choose-installed').dataset.id;
+    if (!id || modelLocked() || jobBusy()) return;
+    expandedProfile = id;
+    if (!$('other-setups').hidden) $('other-setups').open = true;
+    renderModelLibrary(false);
+    focusInstalled(id, 'activate_profile');
+    document.activeElement.scrollIntoView({ block: 'nearest' });
+  });
   function filterModels() {
     warningId = pairNote = '';
     renderModels();
@@ -1068,66 +1539,167 @@
     installedFilter.setAttribute('aria-pressed', String(installedFilter.getAttribute('aria-pressed') !== 'true'));
     filterModels();
   });
-  $('model-mt').addEventListener('change', e => selectModel(e.target.value));
-  $('model-asr').addEventListener('change', e => {
-    const { profile, reason } = captionModels.recognitionPair({ ...state.models, profiles: customProfiles() }, e.target.value);
-    selectModel(profile?.id, reason);
-  });
+  const cleanup = $('model-cleanup');
+  const reviewRemoval = $('review-removal');
+  const removalDialog = $('remove-dialog');
+  const cleanupKeys = () => [...cleanup.querySelectorAll('input:checked')].map(input => input.value).sort();
+  const changedInventory = () => uiText('설치 상태가 바뀌었습니다. 삭제할 모델을 다시 확인하세요.');
+  let consent = null, requestedRemoval = null;
 
-  function renderRemoveButton(button, profile) {
-    button.classList.add('installed-remove');
-    button.title = profile.id === 'speaker' ? uiText('모델 삭제') : uiText('구성 삭제');
-    button.setAttribute('aria-label', profile.name + ' ' + button.title);
-    if (!button.firstElementChild) {
-      button.replaceChildren($('library-icons').content.lastElementChild.cloneNode(true));
+  function cleanupGroup(title, items) {
+    const group = document.createElement('fieldset');
+    const heading = document.createElement('legend');
+    setText(heading, title);
+    group.append(heading);
+    for (const item of items) {
+      const label = document.createElement('label');
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.value = item.id;
+      check.disabled = !!item.reason;
+      const body = document.createElement('span');
+      const shared = item.presets > 1 && uiPhrase('{n}개 구성에서 사용', 'Used by {n} presets', { n: item.presets });
+      const usage = item.base && !item.selected && uiText('기본 구성');
+      const role = item.role === 'mt' ? uiText('번역') : item.label;
+      body.append(componentText('name', item.name),
+        componentText('note', [role, usage, shared].filter(Boolean).join(' · ')));
+      if (item.reason) body.append(componentText('reason', item.reason));
+      label.append(check, body, componentText('size', size(item.bytes)));
+      group.append(label);
     }
+    return group;
   }
 
-  function confirmRemoval(id) {
+  function updateCleanup() {
+    const keys = cleanupKeys();
+    const plan = captionModels.removalPlan(state.models, keys);
+    reviewRemoval.disabled = !plan;
+    setText($('cleanup-count'), keys.length
+      ? uiCount(keys.length, '{n}개 선택', 'selected', 'selected') : uiText('선택한 모델 없음'));
+    setText($('cleanup-space'), plan
+      ? uiPhrase('{size} 확보 예상', 'Estimated savings · {size}', { size: size(plan.bytes) }) : '');
+    const impact = $('cleanup-impact');
+    impact.classList.toggle('warning', !!plan?.warning);
+    const unavailable = plan?.affected.length && !plan.warning
+      ? uiCount(plan.affected.length, '{n}개 구성 사용 불가', 'preset will be unavailable', 'presets will be unavailable') : '';
+    setText(impact, [plan?.info, unavailable].filter(Boolean).join(' '));
+  }
+
+  function cleanupSignature() {
+    const m = state.models;
+    return JSON.stringify([document.documentElement.lang, m.component_removal?.revision, m.active, m.current, m.speaker_enabled]);
+  }
+
+  function toggleCleanup(on) {
+    cleanup.hidden = $('cancel-cleanup').hidden = !on;
+    dom.models.querySelector('.models-section').hidden = $('close-models').hidden = on;
+    dom.models.scrollTop = 0;
+    if (!on) $('cleanup-items').replaceChildren();
+  }
+
+  function leaveCleanup(notice = '') {
+    toggleCleanup(false);
+    removalNotice = notice;
+    renderModels();
+    const button = $('manage-storage');
+    (button.hidden || button.disabled ? $('models-heading') : button).focus({ preventScroll: true });
+  }
+
+  $('manage-storage').addEventListener('click', () => {
     if ($('model-library').hidden || modelLocked() || jobBusy()) return;
-    const plan = captionModels.removalPlan(state.models, id);
-    if (!plan) return;
-    const dialog = $('remove-dialog');
-    if (removalNotice) {
-      removalNotice = '';
-      setText($('installed-message'), '');
-    }
+    const items = captionModels.cleanupItems(state.models);
+    if (!items.length) return leaveCleanup(changedInventory());
+    const current = items.filter(item => item.selected);
+    const other = items.filter(item => !item.selected);
+    const list = $('cleanup-items');
+    list.replaceChildren();
+    if (other.length) list.append(cleanupGroup(uiText(current.length ? '추가 모델' : '설치된 모델'), other));
+    if (current.length) list.append(cleanupGroup(uiText('현재 구성') + ' · ' + profileById(state.models.current).name, current));
+    cleanup.dataset.signature = cleanupSignature();
+    toggleCleanup(true);
+    setText($('models-heading'), uiText('삭제할 모델 선택'));
+    updateCleanup();
+    $('models-heading').focus({ preventScroll: true });
+  });
+  $('cancel-cleanup').addEventListener('click', () => leaveCleanup());
+  cleanup.addEventListener('change', () => {
+    if (cleanup.hidden || modelLocked() || jobBusy()) return;
+    const keys = cleanupKeys();
+    updateCleanup();
+    if (keys.length) post('preview_model_removal', { keys });
+  });
+
+  function confirmRemoval(plan) {
+    if (!plan || removalDialog.open || modelLocked() || jobBusy()) return;
+    consent = plan;
     setText($('remove-title'), plan.title);
-    const preview = $('remove-components');
-    preview.replaceChildren(...plan.components.map(part => {
-      const remove = plan.keys.includes(part.id);
+    $('remove-components').replaceChildren(...plan.components.map(part => {
       const row = document.createElement('div');
       row.className = 'remove-component';
-      row.dataset.action = remove ? 'remove' : 'keep';
-      row.append(componentText('role', part.label), componentText('name', part.name),
-        componentText('state', remove ? uiText('삭제') : uiText('유지')));
-      if (part.note) row.append(componentText('note', part.note));
+      row.append(componentText('name', part.name));
+      if (plan.command !== 'clear_partials') row.append(componentText('size', size(part.bytes)));
       return row;
     }));
     setText($('confirm-remove'), plan.confirm);
+    $('remove-impact').classList.toggle('warning', !!plan.warning);
     setText($('remove-impact'), plan.info);
-    $('remove-impact').hidden = !plan.info;
-    setText($('remove-space'), plan.bytes ? uiPhrase('확보할 공간 {size}', 'Frees up {size}', { size: size(plan.bytes) }) : '');
-    dialog.dataset.plan = JSON.stringify(plan);
-    dialog.returnValue = '';
-    dialog.showModal();
+    const affected = $('remove-affected');
+    affected.hidden = !plan.affected?.length;
+    affected.open = !affected.hidden && plan.affected.length <= 3;
+    if (!affected.hidden) {
+      setText(affected.firstElementChild, uiCount(plan.affected.length, '삭제 후 사용할 수 없는 구성 {n}개',
+        'preset will be unavailable', 'presets will be unavailable'));
+      affected.lastElementChild.replaceChildren(...plan.affected.map(name => {
+        const li = document.createElement('li');
+        setText(li, name);
+        return li;
+      }));
+    }
+    setText($('remove-space'), uiPhrase('예상 확보 공간 {size}', 'Estimated space freed · {size}', { size: size(plan.bytes) }));
+    removalDialog.returnValue = '';
+    removalDialog.showModal();
+    removalDialog.scrollTop = 0;
   }
+
+  reviewRemoval.addEventListener('click', () => {
+    if (!cleanup.hidden) confirmRemoval(captionModels.removalPlan(state.models, cleanupKeys()));
+  });
+  $('clear-partials').addEventListener('click', () => {
+    if (!$('model-library').hidden && cleanup.hidden) confirmRemoval(captionModels.partialPlan(state.models));
+  });
+  removalDialog.addEventListener('close', () => {
+    if (removalDialog.open || !consent) return;
+    const plan = consent;
+    consent = null;
+    const partial = plan.command === 'clear_partials';
+    if (!dom.models.open || modelLocked() || jobBusy()) return;
+    if (removalDialog.returnValue !== 'remove') {
+      (partial ? $('clear-partials') : reviewRemoval).focus({ preventScroll: true });
+      return;
+    }
+    const current = partial ? captionModels.partialPlan(state.models) : captionModels.removalPlan(state.models, cleanupKeys());
+    if (JSON.stringify(current) !== JSON.stringify(plan)) return leaveCleanup(changedInventory());
+    if (!partial) {
+      requestedRemoval = plan;
+      toggleCleanup(false);
+      expandedProfile = '';
+    }
+    modelAction(plan.command, '', plan);
+  });
 
   function profileUsage(p) {
     const m = state.models;
-    if (p.id === m.current) return uiText('현재 선택');
+    if (p.id === m.current) return currentLabel();
     if (p.id === m.active) return m.current ? uiText('기본 구성') : uiText('실행 확인 필요');
     return '';
   }
   function recommendationTag(p) {
-    if (p.id === state.models.trial) return uiText('검사 후보');
+    if (testBlocked(p)) return uiPhrase('검사 불가', 'Cannot test');
+    if (testFirst(p)) return uiPhrase('검사 후 선택', 'Test before use');
     if (p.id !== state.models.recommended) return '';
-    const basis = p.evidence === 'usage' ? uiText('실제 사용') :
-      p.evidence === 'sample' || p.suitability === 'measured_good' ? uiText('샘플 검사') : uiText('사양 기반');
-    return uiPhrase('이 {device}에 추천 · {basis}', 'For this {device} · {basis}', { device: desktop ? 'PC' : 'Mac', basis });
-  }
-  function profileTag(p) {
-    return [recommendationTag(p), profileUsage(p) || (p.installed && uiText('설치됨'))].filter(Boolean).join(' · ');
+    if (p.evidence === 'usage') return uiPhrase('실제 사용 기록 기반 추천', 'Based on recent use');
+    if (p.evidence === 'sample' || p.suitability === 'measured_good') return uiPhrase('샘플 검사 기반 추천', 'Based on a sample test');
+    return uiPhrase('사양 기반 추천', 'Based on your specs');
   }
   function profileStatus(p) {
     const m = state.models;
@@ -1137,9 +1709,14 @@
     return p.id === m.recommended ? uiText('추천') : '';
   }
   const delayHelp = () => uiText('샘플 음성이 끝난 뒤 번역이 표시되기까지 걸린 시간입니다. 화자 구분 없이 입력 하나로 두 문장을 검사해 더 긴 지연을 표시합니다.');
-  const measuredTime = ms => Number.isFinite(ms) && ms >= 0 ? ms + ' ms' : '';
-  const measuredSpeed = p => Number.isFinite(p.asr_ratio) && p.asr_ratio > 0
-    ? (1 / p.asr_ratio).toFixed(2) + uiText('배') : '';
+  function measuredTime(profile, key = 'final_ms') {
+    const ms = captionModels.measurement(profile, key);
+    return ms === null ? '' : ms + ' ms';
+  }
+  function measuredSpeed(profile) {
+    const ratio = captionModels.measurement(profile, 'asr_ratio');
+    return ratio > 0 ? (1 / ratio).toFixed(2) + uiText('배') : '';
+  }
 
   function profilePart(part, installing = false) {
     const line = document.createElement('div');
@@ -1149,6 +1726,65 @@
     if (installing && part.installed) line.append(componentText('state', uiText('설치됨')));
     else if (part.bytes) line.append(componentText('size', size(part.bytes)));
     return line;
+  }
+
+  function speechCheckHelp(values) {
+    if (desktop) return uiPhrase('인식 언어를 영어로 고정하고 음성 {en}개를 비교했습니다.',
+      'We tested {en} English clips with recognition set to English.', { en: values[0].total });
+    return uiPhrase('언어 자동 감지로 영어 음성 {en}개는 단어, 한국어 음성 {ko}개는 글자 단위로 비교했습니다.',
+      'With automatic language detection, we compared words in {en} English clips and characters in {ko} Korean clips.',
+      { en: values[0].total, ko: values[1].total });
+  }
+
+  function phraseCheckHelp() {
+    return [
+      uiPhrase('미리 정한 필수 표현과 금지 표현을 확인합니다.', 'We check a fixed set of required and forbidden phrases.'),
+      !desktop && uiPhrase('영어 예문 하나는 원문 그대로여야 합니다.', 'One English sample must stay unchanged.'),
+      uiPhrase('번역의 전반적인 정확도나 자연스러움은 평가하지 않습니다.',
+        'These checks don’t measure overall translation accuracy or fluency.')
+    ].filter(Boolean).join(' ');
+  }
+
+  function modelFacts(pairs) {
+    const facts = document.createElement('dl');
+    for (const [label, value, full] of pairs) {
+      if (!text(value)) continue;
+      const term = document.createElement('dt');
+      term.textContent = label;
+      const description = document.createElement('dd');
+      description.textContent = value;
+      if (full && full !== value) {
+        description.title = full;
+        description.setAttribute('aria-label', full);
+      }
+      facts.append(term, description);
+    }
+    return facts;
+  }
+
+  function componentDetails(part) {
+    const info = state.models.component_info?.[part.id] || {};
+    const entry = document.createElement('article');
+    entry.className = 'component-details';
+    entry.dataset.role = part.role;
+    const heading = document.createElement('h4');
+    heading.append(componentText('role', part.label), componentText('name', part.name));
+    const status = part.installed ? uiText('설치됨') : uiPhrase('미설치', 'Not installed');
+    heading.append(componentText('size', [status, part.bytes && size(part.bytes)].filter(Boolean).join(' · ')));
+    entry.append(heading);
+    const codes = Array.isArray(info.languages) ? info.languages.filter(text) : [];
+    const languages = desktop && codes.includes('en') && codes.includes('ko')
+      ? uiText(part.role === 'asr' ? '영어' : '영어 → 한국어')
+      : codes.map(code => code === 'en' ? uiText('영어') : code === 'ko' ? uiText('한국어') : code).join(' · ');
+    const revision = text(info.revision);
+    const facts = modelFacts([
+      [uiText('제공사'), info.publisher], [uiText('실행 엔진'), info.runtime],
+      [uiText('정밀도'), info.precision],
+      [uiText('지원 언어'), languages],
+      [uiPhrase('라이선스', 'License'), info.license], [uiText('버전'), revision.slice(0, 12), revision]
+    ]);
+    if (facts.childElementCount) entry.append(facts);
+    return entry;
   }
 
   function profileDetails(profile, view) {
@@ -1163,6 +1799,7 @@
     };
     if (!library) {
       add('strong', profile.name);
+      if (accessLabel(profile)) add('span', accessLabel(profile)).className = 'component-access';
       const tag = profileStatus(profile) || (profile.installed && uiText('설치됨'));
       if (tag) add('span', tag).className = 'model-state ready';
     }
@@ -1172,22 +1809,37 @@
         if (part.name) row.append(profilePart(part));
       }
     }
-    if (!library && profile.detail) add('p', profile.detail);
-    if ((library || modelMode === 'presets') && profile.suitability_reason) add('p', profile.suitability_reason);
-    const first = measuredTime(profile.first_ms);
-    const final = measuredTime(profile.final_ms);
+    const first = measuredTime(profile, 'first_ms');
+    const final = measuredTime(profile);
     const speed = measuredSpeed(profile);
-    const metrics = [library && space(profile), first && uiText('첫 번역 ') + first,
-      !library && final && uiText('번역 지연 ') + final, !library && speed && uiText('인식 속도 ') + speed].filter(Boolean);
-    if (metrics.length) {
-      const line = add('p', metrics.join(' · '));
-      if (!library && final) line.title = delayHelp();
+    if (!library) {
+      if (profile.detail) add('p', profile.detail);
+      row.append(...captionModels.parts(profile).map(componentDetails));
+      const speaker = state.models.speaker_profile;
+      if (speaker?.model_name) row.append(componentDetails(captionModels.parts(speaker)[0]));
+      const local = add('div', '');
+      local.className = 'local-performance';
+      const metrics = modelFacts([[uiText('첫 번역'), first], [uiText('인식 속도'), speed], [uiText('번역 지연'), final]]);
+      const heading = document.createElement('h4');
+      heading.textContent = metrics.childElementCount ? uiText('이 컴퓨터에서 측정한 성능') : uiText('이 컴퓨터에서 미측정');
+      local.append(heading);
+      if (metrics.childElementCount) local.append(metrics);
+      for (const value of [final && delayHelp(), !downloadClosed(profile) && profile.suitability_reason]) {
+        if (!value) continue;
+        const line = document.createElement('p');
+        line.textContent = value;
+        local.append(line);
+      }
+      return row;
+    }
+    if (view === 'alternative') {
+      add('p', [space(captionModels.setupPlan(state.models, profile)), first && uiText('첫 번역 ') + first].filter(Boolean).join(' · '));
     }
     if (!profile.installed) return row;
-    if (profile.removal_reason) add('p', profile.removal_reason);
-    const caution = usageWarning(profile) || profile.load_warning || (profile.content_warning && profile.suitability_reason);
-    if (library && caution) add('p', caution).className = 'model-load-warning';
-    const confirmation = library && confirmationFor(profile);
+    const caution = modelWarning(profile) ||
+      ((profile.content_warning || profile.suitability === 'possible_lag' || !compatible(profile)) && profile.suitability_reason);
+    if (caution) add('p', caution).className = 'model-load-warning';
+    const confirmation = confirmationFor(profile);
     if (confirmation) {
       const warning = add('p', confirmation);
       warning.className = 'setup-message warning';
@@ -1207,7 +1859,8 @@
       });
       controls.append(button);
     };
-    if (library && !needsRetest(profile) && (profile.id !== state.models.active || profile.id !== state.models.current)) {
+    if (captionModels.canActivate(state.models, profile) &&
+        (profile.id !== state.models.active || profile.id !== state.models.current)) {
       action('activate_profile', activationLabel(profile));
     }
     action('benchmark_models', uiText('성능 측정'));
@@ -1234,40 +1887,28 @@
     row.className = 'installed-row';
     row.setAttribute('role', 'group');
     row.setAttribute('aria-label', profile.name + uiText(' 자막 구성'));
-    const choose = document.createElement('button');
-    choose.type = 'button';
+    const choose = document.createElement(primary ? 'h4' : 'button');
     choose.className = 'installed-grid';
     choose.dataset.id = profile.id;
     choose.innerHTML = '<span><strong></strong><span class="model-state ready"></span></span>';
     setText(choose.querySelector('strong'), profile.name);
+    if (accessLabel(profile)) choose.firstChild.append(componentText('access', accessLabel(profile)));
     const tag = profileStatus(profile);
     const badge = choose.querySelector('.model-state');
     badge.hidden = !tag;
     setText(badge, tag);
     if (profile.id === state.models.current) choose.setAttribute('aria-current', 'true');
     const speed = measuredSpeed(profile);
-    const final = measuredTime(profile.final_ms);
+    const final = measuredTime(profile);
     const metrics = [speed && uiText('인식 속도 ') + speed, final && uiText('번역 지연 ') + final].filter(Boolean);
-    if (!metrics.length) metrics.push(uiText('성능 미측정'));
-    choose.setAttribute('aria-label', [profile.name, tag, ...(primary ? [] : metrics), uiText('구성 관리')].filter(Boolean).join(', '));
-    choose.addEventListener('click', () => {
-      expandedProfile = expandedProfile === profile.id ? '' : profile.id;
-      warningId = '';
-      renderModelLibrary(modelLocked() || jobBusy());
-      if (expandedProfile) row.scrollIntoView({ block: 'nearest' });
-    });
     row.append(choose);
-    if (removable(profile)) {
-      const remove = document.createElement('button');
-      remove.type = 'button';
-      renderRemoveButton(remove, profile);
-      remove.dataset.command = 'remove_profile';
-      remove.addEventListener('click', () => confirmRemoval(profile.id));
-      row.append(remove);
-    }
     if (primary) {
-      choose.append(componentText('manage', uiText('관리')));
+      const plan = captionModels.setupPlan(state.models, profile);
+      if (plan.installed_bytes) choose.append(componentText('size', space(plan)));
       row.append(...captionModels.parts(profile).map(installedComponent));
+      const first = measuredTime(profile, 'first_ms');
+      if (first) metrics.unshift(uiText('첫 번역 ') + first);
+      if (!metrics.length) metrics.push(uiText('성능 미측정'));
       const performance = document.createElement('div');
       performance.className = 'profile-performance';
       for (const label of metrics) {
@@ -1276,8 +1917,17 @@
         if (final && label === metrics.at(-1)) metric.title = delayHelp();
         performance.append(metric);
       }
-      row.append(performance);
+      row.append(performance, profileDetails(profile, 'primary'));
     } else {
+      choose.type = 'button';
+      if (!metrics.length) metrics.push(uiText('성능 미측정'));
+      choose.setAttribute('aria-label', [profile.name, tag, accessLabel(profile), ...metrics, uiText('구성 정보 및 작업')].filter(Boolean).join(', '));
+      choose.addEventListener('click', () => {
+        expandedProfile = expandedProfile === profile.id ? '' : profile.id;
+        warningId = '';
+        renderModelLibrary(modelLocked() || jobBusy());
+        if (expandedProfile) row.scrollIntoView({ block: 'nearest' });
+      });
       const delay = componentText('latency', final || uiText('미측정'));
       if (final) delay.title = delayHelp();
       choose.append(componentText('speed', speed || '—'), delay);
@@ -1285,33 +1935,62 @@
     return row;
   }
 
-  function renderSpeakerModel(locked) {
-    const speaker = state.models.speaker_profile;
-    const row = $('speaker-model');
+  function renderSpeakerModel(plan) {
+    const m = state.models, speaker = m.speaker_profile;
+    const locked = modelLocked() || jobBusy();
+    const row = dom.speakerModel;
     const installed = !!speaker?.installed;
     const library = !$('model-library').hidden;
     const choosing = !$('model-modes').hidden;
     const inLibrary = library && installed;
-    // One row and one set of controls. Management only lists files on disk.
-    const parent = $(inLibrary ? 'installed-models' : 'speaker-setup');
-    if (row.parentElement !== parent) parent.insertBefore(row, inLibrary ? $('installed-heading') : null);
-    row.hidden = !speaker || !choosing || (library && !installed);
+    const custom = modelMode === 'custom';
+    if (!inLibrary) {
+      const parent = $(custom ? 'model-customize' : 'preset-models');
+      if (row.parentElement !== parent) parent.insertBefore(row, custom ? $('model-catalog') : null);
+    }
+    row.hidden = !speaker || !choosing || !!catalogRole || (library ? !installed : !plan);
+    const offer = !row.hidden && plan?.include !== undefined;
+    const input = $('include-speaker');
+    $('speaker-offer').hidden = !offer;
+    input.disabled = !offer || locked || plan.tight;
+    input.checked = offer && plan.include;
     const install = $('install-speaker');
-    const remove = $('remove-speaker');
-    install.hidden = row.hidden || installed;
+    const retry = !!speaker?.needs_retry;
+    install.hidden = row.hidden || offer || (installed && !retry);
+    setText(install, retry ? uiText('다시 확인') : uiText('추가 설치'));
+    install.setAttribute('aria-label', retry ? uiPhrase('화자 구분 다시 확인', 'Verify speaker labels again') : uiText('화자 구분 모델 추가 설치'));
     install.disabled = install.hidden || locked || !speaker.available || !enoughSpace(speaker);
-    $('speaker-installed').hidden = row.hidden || !installed;
-    remove.hidden = !inLibrary || !removable(speaker);
-    remove.disabled = remove.hidden || locked;
+    const status = $('speaker-installed');
+    const off = m.speaker_enabled === false;
+    status.hidden = row.hidden || !installed || retry || (!library && !off && (custom || plan?.installed));
     if (row.hidden) return;
     setText($('speaker-info'), text(speaker.model_name));
+    setText(status, off ? uiText('사용 안 함') : library ? uiText('공용') : uiText('설치됨'));
+    status.title = library && !off ? uiPhrase('모든 구성에서 같은 화자 구분 모델을 사용합니다.',
+      'All presets share this speaker model.') : '';
+    $('speaker-size').hidden = !library && !status.hidden;
     setText($('speaker-size'), size(speaker.installed_bytes));
-    if (!remove.hidden) renderRemoveButton(remove, speaker);
-    const reason = installed ? (library ? text(speaker.removal_reason) : '')
+    const reason = installed ? ''
       : !speaker.available ? text(speaker.reason) || uiText('지금은 설치할 수 없습니다.')
-      : !enoughSpace(speaker) ? uiText('공간 부족 · 필요한 여유 공간 ') + size(speaker.required_bytes)
+      : offer && plan.tight ? uiText('공간 부족')
+      : !offer && !enoughSpace(speaker) ? uiText('공간 부족 · 필요한 여유 공간 ') + size(speaker.required_bytes)
       : speaker.partial_bytes ? uiText('남은 다운로드 ') + size(speaker.download_bytes) : '';
-    setText(dom.speakerNotice, [state.speaker_notice, reason].filter(Boolean).join(' '));
+    const failure = retry ? uiText('화자 구분 실행을 확인할 수 없습니다.') : text(state.models.job?.speaker_error);
+    setText(dom.speakerNotice, [failure || state.speaker_notice, reason].filter(Boolean).join(' '));
+  }
+
+  function installedHeading(id) {
+    return $('installed-models').querySelector('.installed-grid[data-id="' + id + '"]');
+  }
+
+  function focusInstalled(id, command) {
+    if (!dom.models.open || $('model-library').hidden || $('remove-dialog').open) return;
+    const toggle = installedHeading(id);
+    const action = command && toggle?.parentElement.querySelector('[data-command="' + command + '"]');
+    const target = [action, toggle?.matches('button') ? toggle : toggle?.parentElement.querySelector('.profile-actions button:enabled'),
+      $('other-setups').firstElementChild, $('model-installed')]
+      .find(control => control?.offsetHeight && !control.disabled);
+    target?.focus({ preventScroll: true });
   }
 
   function renderModelLibrary(locked) {
@@ -1320,82 +1999,120 @@
     const { installed, components, primary, extra, others } = captionModels.library(models);
     const library = $('installed-models');
     $('reveal-models').hidden = !models.model_folder_available;
-    $('browse-models').hidden = !!installed.length;
     const speaker = models.speaker_profile;
     const speakerInstalled = speaker?.installed ?? !!models.speaker;
     // The native inventory deduplicates recognition and translation files only.
     const bytes = (models.unique_bytes || 0) + (speakerInstalled ? speaker?.installed_bytes || 0 : 0);
     const count = components.length + Number(speakerInstalled);
-    setText($('installed-total'), uiCount(count, '설치된 모델 {n}개', 'model installed', 'models installed') + (bytes ? ' · ' + size(bytes) : ''));
-    setText($('installed-note'), !installed.length && components.length
-      ? uiText('음성 인식과 번역 모델을 모두 설치해야 자막을 만들 수 있습니다.') : '');
-    const onlyPair = installed.length === 1 && removable(installed[0]) && installed[0].removal_parts;
-    $('clear-models').hidden = !captionModels.clearable(models, components) ||
-      (onlyPair && onlyPair.length === models.clear_keys.length && models.clear_keys.every(key => onlyPair.includes(key)));
-    $('clear-models').disabled = locked;
-    setText($('clear-models'), uiText('음성 인식·번역 모델 삭제 · ') + size(models.clear_bytes));
-    setText($('clear-reason'), text(models.clear_reason));
+    const total = $('installed-total');
+    setText(total.firstElementChild, uiCount(count, '설치된 모델 {n}개', 'model installed', 'models installed'));
+    setText(total.lastElementChild, bytes ? ' · ' + size(bytes) : '');
+    const usable = models.active ? [] : installed.filter(p => captionModels.canActivate(models, p));
+    const next = usable.find(p => p.id === models.recommended) || usable[0];
+    $('choose-installed').hidden = !next;
+    $('choose-installed').disabled = locked;
+    $('choose-installed').dataset.id = next?.id || '';
+    $('browse-models').hidden = !!models.active || !!next;
+    setText($('installed-note'), next ? uiText('다음 번역에 사용할 구성을 선택하세요.') :
+      !installed.length && count ? uiText('음성 인식과 번역 모델을 모두 설치해야 자막을 만들 수 있습니다.') : '');
+    const manage = $('manage-storage');
+    manage.hidden = !count;
+    manage.disabled = locked || !models.component_removal?.components?.length;
     const downloads = $('clear-partials');
-    downloads.hidden = !models.partials?.bytes || jobBusy();
+    downloads.hidden = jobBusy() || !captionModels.partialPlan(models);
     downloads.disabled = locked || downloads.hidden;
     if (!downloads.hidden) setText(downloads, uiText('미완료 다운로드 삭제') + ' · ' + size(models.partials.bytes));
     $('performance-history').hidden = models.usage_history !== true;
     $('clear-performance').disabled = locked || !models.usage_history;
-    const key = JSON.stringify([document.documentElement.lang, state.language?.target, installed, extra, models.active, models.current, models.previous, models.recommended]);
+    const storage = $('storage-management');
+    storage.hidden = downloads.hidden && !models.usage_history;
+    if (storage.hidden) storage.open = false;
+    const other = $('other-setups');
+    const focus = document.activeElement;
+    const focusedProfile = focus?.closest('.installed-row')?.querySelector('.installed-grid')?.dataset.id;
+    const key = JSON.stringify([document.documentElement.lang, state.language?.target, installed, extra, models.active,
+      models.current, models.previous, models.recommended, models.trial, models.available_memory, models.resource_warning,
+      speakerInstalled, speaker?.needs_retry, models.speaker_enabled]);
     if (library.dataset.key !== key) {
       library.dataset.key = key;
       $('primary-profile').replaceChildren(...(primary ? [installedRow(primary, true)] : []));
-      $('additional-models').hidden = !extra.length;
-      setText($('additional-title'), primary ? uiText('추가 자막 모델') : uiText('자막 모델'));
+      $('additional-models').hidden = !extra.length && (primary || !speakerInstalled);
+      setText($('additional-title'), uiText('추가 모델'));
+      $('additional-title').hidden = !primary;
       $('installed-components').replaceChildren(...extra.map(installedComponent));
+      other.hidden = !others.length;
+      if (!primary || other.hidden) other.open = !other.hidden;
+      setText(other.firstElementChild, primary
+        ? uiCount(others.length, '다른 구성 {n}개', 'other preset', 'other presets')
+        : uiCount(others.length, '설치된 구성 {n}개', 'installed preset', 'installed presets'));
       const heading = $('installed-heading');
-      heading.hidden = !others.length;
-      setText(heading.firstElementChild, primary ? uiText('다른 자막 구성') : uiText('자막 구성'));
       heading.lastElementChild.title = delayHelp();
-      setText(heading.lastElementChild, others.some(p => measuredTime(p.final_ms)) ? uiText('번역 지연 ↑') : uiText('번역 지연'));
+      setText(heading.lastElementChild, others.some(p => measuredTime(p)) ? uiText('번역 지연 ↑') : uiText('번역 지연'));
       $('installed-profiles').replaceChildren(...others.map(p => installedRow(p, false)));
+    }
+    if (speaker?.installed) {
+      const group = $('primary-profile').firstElementChild || $('additional-models');
+      if (dom.speakerModel.parentElement !== group)
+        group.insertBefore(dom.speakerModel, group.querySelector('.profile-performance, .profile-option'));
     }
     for (const row of library.querySelectorAll('.installed-row')) {
       const choose = row.querySelector('.installed-grid');
-      const remove = row.querySelector('.installed-remove');
-      if (remove) remove.disabled = locked;
       const id = choose.dataset.id;
-      const expanded = expandedProfile === id;
-      choose.setAttribute('aria-expanded', String(expanded));
+      const pinned = primary?.id === id;
+      const expanded = pinned || expandedProfile === id;
+      if (!pinned) choose.setAttribute('aria-expanded', String(expanded));
+      const details = row.querySelector('.profile-option');
       if (!expanded) {
-        row.querySelector('section')?.remove();
+        details?.remove();
         continue;
       }
       const profile = profileById(id);
-      if (!row.querySelector('section')) {
-        row.append(profileDetails(profile, profile === primary ? 'primary' : 'alternative'));
-      }
+      if (!details) row.append(profileDetails(profile, 'alternative'));
       const warning = row.querySelector('.warning');
-      if (warning) warning.hidden = warningId !== id;
+      if (warning) warning.hidden = warningId !== warningKey(id);
       for (const button of row.querySelectorAll('.profile-actions button')) {
         const activate = button.dataset.command === 'activate_profile';
-        button.disabled = locked || (activate && (modelLocked('activate_profile', id) || !profile.available || profile.suitability === 'unsupported'));
+        button.disabled = locked || modelLocked(button.dataset.command, id) ||
+          (activate && (!profile.available || profile.suitability === 'unsupported'));
         if (activate) {
-          const label = warningId === id ? uiText('계속 사용하기') : activationLabel(profile);
+          const label = warningId === warningKey(id) ? uiText('계속 사용하기') : activationLabel(profile);
           setText(button, label);
           button.setAttribute('aria-label', profile.name + ' ' + label);
         }
       }
     }
-    setText($('installed-message'), active() ? uiText('번역을 중지한 뒤 모델을 관리할 수 있습니다.') :
-      removalNotice || completionMessage(models.job));
+    if (focusedProfile && !focus.isConnected) focusInstalled(focusedProfile, focus.dataset.command);
+    const job = models.job;
+    const error = job?.action === 'remove_components' && job.stage === 'error';
+    const message = $('installed-message');
+    if (requestedRemoval && !pendingModel && job?.action === 'remove_components' && (error || job.stage === 'done')) {
+      const { keys, bytes } = requestedRemoval;
+      requestedRemoval = null;
+      const remaining = models.component_removal?.components;
+      const removed = !error && JSON.stringify(job.removed) === JSON.stringify(keys) &&
+        Array.isArray(remaining) && remaining.every(item => item?.key && !keys.includes(item.key));
+      removalNotice = removed ? uiCount(keys.length, '모델 {n}개 삭제', 'model removed', 'models removed') +
+        uiPhrase(' · {size} 확보', ' · {size} freed', { size: size(bytes) }) : changedInventory();
+      dom.models.scrollTop = 0;
+      const target = next ? $('choose-installed') : !models.active ? $('browse-models') : manage;
+      (target.hidden || target.disabled ? $('models-heading') : target).focus({ preventScroll: true });
+    }
+    message.classList.toggle('error', error);
+    message.classList.toggle('success', !error && !!removalNotice && removalNotice !== changedInventory());
+    setText(message, active() ? uiText('번역을 중지한 뒤 모델을 관리할 수 있습니다.') :
+      error ? text(job.message) : removalNotice || completionMessage(job));
   }
 
-  function renderProfiles(profile, locked) {
+  function renderProfiles(profile) {
     if ($('model-details').hidden) return;
     const m = state.models;
-    const key = JSON.stringify([document.documentElement.lang, state.language?.target, profile, modelMode, m.recommended, m.active, m.current, m.previous, m.hy, m.qwen]);
+    const key = JSON.stringify([document.documentElement.lang, state.language?.target, profile, modelMode, m.recommended,
+      m.active, m.current, m.previous, m.hy, m.qwen, m.component_info, m.speaker_profile]);
     const list = $('profile-list');
     if (key !== comparisonKey) {
       comparisonKey = key;
       list.replaceChildren(profileDetails(profile, 'setup'));
     }
-    for (const button of list.querySelectorAll('button')) button.disabled = locked;
   }
 
   function modelStatus() {
@@ -1405,26 +2122,36 @@
       const label = switchingLabel();
       return { kind: 'busy', percent, label, title: label, switching: true };
     }
-    if (m.scanning) return { kind: 'busy', percent, label: uiText('확인 중'), title: uiText('기기와 모델 확인 중') };
+    if (m.scanning) return { kind: 'busy', percent, label: uiText('확인 중'), title: uiPhrase('컴퓨터 사양과 모델 확인 중', 'Checking computer specs and models') };
     if (job.stage === 'downloading' && job.total > 0)
       return { kind: 'progress', percent, label: percent + '%', title: uiText('모델 다운로드 ') + percent + '%' };
+    if (awaitingTest(job)) return { kind: 'paused', percent: 0, label: uiText('검사 계속'), title: stageLabel(job) };
+    if (orphaned(job) || resumeBlocked(job)) return { kind: 'error', percent, label: uiText('확인 필요'), title: uiText('중단된 다운로드') };
+    if (awaitingVerification(job)) return { kind: 'paused', percent: 100, label: stageLabel(job), title: stageLabel(job) };
     if (job.stage === 'paused') return { kind: 'paused', percent, label: uiText('이어받기'), title: uiText('다운로드 일시 정지') };
     if (jobBusy()) return { kind: 'busy', percent, label: job.stage === 'downloading' ? uiText('받는 중') : uiText('확인 중'), title: stageLabel(job) || uiText('모델 준비 중') };
     if (job.stage === 'error' && !dismissedError && job.action === 'activate')
       return { kind: 'error', percent, label: uiText('모델 변경 실패'), title: job.message || uiText('모델 변경 실패') };
-    if (job.stage === 'error' && !dismissedError) return { kind: 'error', percent, label: uiText('확인 필요'), title: uiText('모델 작업 실패') };
+    if (job.stage === 'error' && !dismissedError && !speakerSettingError(job)) return { kind: 'error', percent, label: uiText('확인 필요'), title: uiText('모델 작업 실패') };
     if (m.retest_required) return { kind: 'select', percent, label: uiText('확인 필요'), title: uiText('샘플 번역 확인 필요') };
     if (m.unsupported || (modelsMissing() && !m.active && m.profiles?.some(p => p.installed)))
       return { kind: 'select', percent, label: uiText('모델 선택'), title: uiText('설치한 모델 선택') };
     if (modelsMissing()) return { kind: 'missing', percent, label: uiText('모델 설치'), title: uiText('번역 모델 설치 필요') };
-    const label = profileById(m.current)?.name || uiText('모델');
+    const current = profileById(m.current);
+    const label = [accessLabel(current), current?.name].filter(Boolean).join(' · ') || uiText('모델');
     return { kind: 'ready', percent, label, title: label };
   }
 
-  function renderModels() {
+  function renderModels(opening = false) {
     const m = state.models;
     if (m.job?.stage !== 'error' || pendingModel) dismissedError = null;
     const locked = modelLocked();
+    const labels = $('speaker-labels');
+    $('speaker-setting').hidden = !m.speaker_profile?.installed;
+    labels.checked = m.speaker_enabled ?? !!m.speaker_profile?.installed;
+    labels.disabled = locked || jobBusy() || !m.speaker_profile?.installed || !!m.speaker_profile.needs_retry;
+    setText($('speaker-setting-note'), speakerSettingError(m.job) ? text(m.job.message) :
+      m.speaker_profile?.needs_retry ? uiPhrase('모델 관리에서 화자 구분을 다시 확인하세요.', 'Verify speaker labels in Manage models.') : '');
     const status = modelStatus();
     const button = dom.modelsButton;
     button.style.setProperty('--progress', status.percent + '%');
@@ -1450,27 +2177,38 @@
         control.removeAttribute('aria-label');
       }
     }
-    setText($('models-heading'), modelsMissing() && !jobBusy() && modelMode !== 'installed'
-      ? uiText('번역 모델 선택') : uiText('모델 설치 및 관리'));
-    const profile = renderSetup(modelSetup);
     const managing = locked || jobBusy();
-    renderSpeakerModel(managing);
-    renderModelLibrary(managing);
-    renderProfiles(profile, managing);
     const moving = m.job?.action === 'move' || m.job?.stage === 'moving';
     $('choose-model-folder').disabled = $('restore-model-folder').disabled = managing;
     $('restore-model-folder').hidden = !m.custom_folder;
+    const moveFailed = moving && m.job.stage === 'error';
     setText($('model-folder'), [m.custom_folder ? text(m.model_folder) : uiText('기본 위치'),
-      uiText('새 폴더에 모델을 복사하고 원본은 유지합니다.')].filter(Boolean).join(' · '));
+      moveFailed ? uiPhrase('저장 위치는 그대로입니다. 복사한 모델은 다시 시도할 때 재사용합니다.',
+        'The location hasn’t changed. CueThread will reuse any models already copied when you try again.') :
+        uiText('모델을 복사하고 샘플 번역을 검사합니다. 원본은 유지합니다.')].filter(Boolean).join(' · '));
     setText($('folder-status'), moving ? text(m.job.message) :
       active() ? uiText('번역을 중지한 뒤 변경하세요.') : jobBusy() ? uiText('모델 작업이 끝난 뒤 변경하세요.') : '');
-    $('folder-status').classList.toggle('error', moving && m.job.stage === 'error');
-    setText($('analyze-device'), m.scanning ? uiText('기기 확인 중') : uiText('다시 분석'));
+    $('folder-status').classList.toggle('error', moveFailed);
+    if (!dom.models.open && !opening) return;
+    if (!cleanup.hidden) {
+      if (!managing && cleanup.dataset.signature === cleanupSignature()) {
+        updateCleanup();
+        return;
+      }
+      if (removalDialog.open) removalDialog.close('cancel');
+      toggleCleanup(false);
+      removalNotice = changedInventory();
+    }
+    setText($('models-heading'), modelsMissing() && !jobBusy() && modelMode !== 'installed'
+      ? uiText('모델 선택') : uiText('모델 설치 및 관리'));
+    const profile = renderSetup(modelSetup);
+    renderModelLibrary(managing);
+    renderProfiles(profile);
+    setText($('analyze-device'), m.scanning ? uiPhrase('사양 확인 중', 'Checking specs') : uiText('다시 분석'));
     // Paused jobs have no worker. A scan refreshes free space and retains the pending action.
     const canRescan = !m.installing && m.job?.stage === 'paused';
-    $('analyze-device').disabled = locked || (jobBusy() && !canRescan) || (!m.device && !m.reason && !m.profiles?.length && !m.job?.message);
-    setText($('device-info'), text(m.device));
-    setText($('manage-help'), active() ? uiText('번역을 중지한 뒤 모델을 관리할 수 있습니다.') : '');
+    $('analyze-device').disabled = modelLocked('analyze_device') || (jobBusy() && !canRescan) ||
+      (!m.device && !m.reason && !m.profiles?.length && !m.job?.message);
   }
   // Both hosts report absolute 16-bit PCM peaks, roughly every 80 ms.
   // Keep a short, independent history per input. The host skips silent frames.
@@ -2354,14 +3092,18 @@
       : uiText('번역할 영어 영상이나 회의 소리를 재생하세요.'));
     if (prepareModels) {
       const waiting = scanning || jobBusy();
+      const canUseInstalled = status.kind === 'select' && state.models.profiles.some(p =>
+        p.installed && captionModels.canActivate(state.models, p) && !modelLocked('activate_profile', p.id));
       setText($('empty-title'), waiting || state.models.retest_required ? status.title : status.kind === 'error' ? uiText('설치를 완료하지 못했습니다') : status.kind === 'select' ? uiText('모델을 선택하세요') : uiText('모델 설치가 필요합니다'));
       setText($('empty-instruction'), scanning ? uiText('설치된 모델을 확인하는 중입니다.') :
+        state.models.job?.stage === 'paused' && (status.kind === 'error' || awaitingTest(state.models.job)) ? text(state.models.job.message) :
         status.kind === 'paused' ? uiText('이미 받은 파일은 유지됩니다. 다운로드를 이어서 진행할 수 있습니다.') :
         waiting ? uiText('앱을 종료하지 않으면 창을 닫아도 설치가 계속됩니다.') :
         state.models.retest_required ? uiText('현재 구성을 다시 검사하거나 다른 구성을 선택하세요.') :
         state.models.unsupported ? text(profileById(state.models.active)?.suitability_reason) || uiText('다음 번역을 시작하려면 다른 구성을 선택하세요.') :
         status.kind === 'error' ? uiText('아래 버튼을 눌러 원인을 확인하고 다시 시도하세요.') :
-        status.kind === 'select' ? uiText('설치된 구성으로 바로 시작할 수 있습니다.') : uiText('음성 인식과 번역에 사용할 모델을 설치하세요.'));
+        canUseInstalled ? uiText('설치된 구성으로 바로 시작할 수 있습니다.') :
+        status.kind === 'select' ? uiText('설치한 모델을 확인하세요.') : uiText('음성 인식과 번역에 사용할 모델을 설치하세요.'));
     }
     renderAccess(action);
     renderLibrary(); renderInputs(); syncTimer();
@@ -2384,7 +3126,8 @@
   const termsHelp = $('asr-terms-help').textContent;
   function updateTermSupport() {
     const profile = profileById(state.models.active);
-    const whisper = profile?.recognizer_kind ? profile.recognizer_kind === 'whisper' : ['turbo', 'wsmall'].includes(profile?.qwen);
+    const whisper = profile?.recognizer_kind ? profile.recognizer_kind === 'whisper' :
+      state.models.component_info?.[profile?.qwen]?.runtime === 'whisper.cpp' || ['turbo', 'wsmall'].includes(profile?.qwen);
     $('term-asr').hidden = !asrTermsSupported;
     $('use-asr-terms').disabled = whisper || !asrTermsSupported;
     setText($('asr-terms-help'), whisper ? uiText('Whisper에서는 한국어 표기가 있는 용어만 번역에 사용합니다.') : uiText(termsHelp));
@@ -2574,10 +3317,11 @@
       if (previousView === 'library') awaitingModels = true;
       if (awaitingModels && !state.models.scanning) {
         awaitingModels = false;
-        if (modelsMissing() && !modalOpen()) openModelSettings();
+        if (modelsMissing() && !modalOpen()) openModelSettings('', '', false);
       }
-      if (wasMissing && state.models.job?.action !== 'download' && !modelsMissing() && !jobBusy() && state.models.job?.stage !== 'error') {
-        if (dom.models.open && !$('remove-dialog').open) dom.models.close();
+      if (wasMissing && !state.models.job?.speaker_error && state.models.job?.action !== 'download' && !modelsMissing() && !jobBusy() && state.models.job?.stage !== 'error') {
+        if (dom.models.open && cleanup.hidden && !removalDialog.open &&
+            state.models.job?.action !== 'remove_components') dom.models.close();
         if (!modalOpen()) (noInputs() ? dom.systemInput : dom.record).focus({ preventScroll: true });
       }
     }
@@ -2697,24 +3441,38 @@
   dom.discardDialog.addEventListener('close', () => { discardIntent = ''; });
   // Input toggles stay available while native work is pending; snapshots own their pressed state.
   dom.systemInput.addEventListener('click', () => post('toggle_system'));
-  function openModelSettings(preferred, mode) {
+  function openModelSettings(preferred, mode, explicit = true) {
     if (modalOpen()) return;
     awaitingModels = false;
     const models = state.models;
-    browsing = preferred || (models.retest_required && models.active) || '';
-    if (!browsing && !mode && modelsMissing() && !models.active && !models.recommended && !models.trial) {
-      // Keep a downloaded pair reachable after a cancelled switch or a failed first test.
-      browsing = [models.job?.id, models.previous, ...models.profiles.map(p => p.id)]
-        .find(id => id !== 'speaker' && profileById(id)?.installed) || '';
+    // A test may finish while the picker is closed. Return once to the
+    // requested pair, even when the hardware recommendation is unchanged.
+    const resume = !preferred && reviewOnOpen && profileById(reviewOnOpen) &&
+      (pendingModel || !models.job?.id || models.job.id === reviewOnOpen);
+    browsing = preferred || (resume && reviewOnOpen) || (models.retest_required && models.active) || '';
+    reviewOnOpen = '';
+    if (!browsing && !mode && modelsMissing() && !models.active && !models.recommended) {
+      // Resume an explicit first download without replacing the hardware pick with an unrelated pair.
+      const { job } = models;
+      const downloaded = readyForTest(job) ? job.id : '';
+      const choices = models.memory_saver ? [downloaded] : [job?.id, models.previous, ...models.profiles.map(p => p.id)];
+      browsing = choices
+        .find(id => {
+          const p = profileById(id);
+          return id !== 'speaker' && p?.installed && (id === downloaded ? eligible(p) : suggestible(p));
+        }) || '';
     }
     const direct = browsing && !models.tiers.includes(browsing);
-    modelMode = mode || (direct ? 'custom' : 'presets');
-    warningId = pairNote = expandedProfile = removalNotice = '';
+    modelMode = resume ? 'custom' : mode || (direct ? 'custom' : 'presets');
+    warningId = pairNote = expandedProfile = removalNotice = pendingConsent = '';
     resetModelFilters();
-    $('model-compare').open = $('model-details').open = false;
-    renderModels();
+    $('device-details').open = $('model-details').open = false;
+    $('other-setups').open = $('storage-management').open = false;
+    speakerChoice = null;
+    renderModels(true);
     dom.models.showModal();
     dom.models.scrollTop = 0;
+    if (explicit && models.can_refresh_catalog === true && !modelLocked() && !jobBusy()) post('refresh_model_catalog');
   }
   dom.settingsButton.addEventListener('click', () => {
     if (!modalOpen()) dom.settings.showModal();
@@ -2732,30 +3490,26 @@
   dom.models.addEventListener('close', () => {
     if (dom.models.open) return;
     if (switching) switching.dialog = false;
+    if (!cleanup.hidden) toggleCleanup(false);
+    requestedRemoval = null;
+    const job = state.models.job;
+    const testing = jobBusy() && ['trial', 'benchmark', 'download'].includes(job?.action);
+    const pending = testing ? job.id : pendingModel && !switching && browsing;
+    reviewOnOpen = pending && captionModels.requiresActivation(profileById(pending)) ? pending : '';
     warningId = browsing = '';
     if (currentView() === 'translation' && modelsMissing() && !modalOpen()) dom.record.focus({ preventScroll: true });
   });
   $('analyze-device').addEventListener('click', () => modelAction('analyze_device'));
   $('clear-performance').addEventListener('click', () => modelAction('clear_performance'));
+  $('speaker-labels').addEventListener('change', e => {
+    const input = e.target;
+    if (!input.disabled && post('set_speaker_labels', { enabled: input.checked })) input.disabled = true;
+    else input.checked = !input.checked;
+  });
   $('install-speaker').addEventListener('click', () => {
-    if (!$('install-speaker').disabled && !$('install-speaker').hidden) modelAction('install_models', 'speaker');
-  });
-  $('remove-speaker').addEventListener('click', () => confirmRemoval('speaker'));
-  $('clear-partials').addEventListener('click', () => confirmRemoval('partials'));
-  $('clear-models').addEventListener('click', () => {
-    if (!$('clear-models').hidden) confirmRemoval(null);
-  });
-  $('remove-dialog').addEventListener('close', (event) => {
-    if (event.target.returnValue !== 'remove' || modelLocked() || jobBusy()) return;
-    const plan = JSON.parse(event.target.dataset.plan);
-    const current = captionModels.removalPlan(state.models, plan.id);
-    if (JSON.stringify(current) !== event.target.dataset.plan) {
-      removalNotice = uiText('설치 상태가 바뀌었습니다. 삭제할 모델을 다시 확인하세요.');
-      setText($('installed-message'), removalNotice);
-      $('installed-message').scrollIntoView({ block: 'nearest' });
-      return;
+    if (!$('install-speaker').disabled && !$('install-speaker').hidden) {
+      modelAction(state.models.speaker_profile?.needs_retry ? 'verify_models' : 'install_models', 'speaker');
     }
-    modelAction(plan.command, plan.id, plan.token);
   });
   $('theme').value = document.documentElement.dataset.theme;
   $('theme').addEventListener('change', event => {

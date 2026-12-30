@@ -29,14 +29,7 @@ impl Store<'_> {
     ) -> Result<()> {
         let selection = view.selection.as_ref().ok_or(BAD_SELECTION)?;
         let state = &selection.state;
-        let effective = if selection.active.is_empty() {
-            json!(false)
-        } else {
-            json!({"id":selection.active})
-        };
-        if (state["active"].is_object() || state["previous"].is_object())
-            && state["active"] != effective
-        {
+        if let Some(effective) = selection.fallback() {
             // A trial may neither rewrite selection metadata nor revive an
             // unavailable selection by repairing one of its shared components.
             check(!trial, "이전 모델 선택을 확인한 뒤 다시 시도하세요.")?;
@@ -231,9 +224,13 @@ impl Store<'_> {
             files::mkdir(&partial)?;
             let mut verified = Vec::new();
             for entry in &self.catalog.parts[key].files {
-                if let Some(info) =
-                    self.download(&partial.join(&entry.path), entry, stage, &mut meter)?
-                {
+                if let Some(info) = self.download(
+                    &partial.join(&entry.path),
+                    entry,
+                    profile,
+                    stage,
+                    &mut meter,
+                )? {
                     verified.push(info);
                 }
             }
@@ -285,7 +282,13 @@ impl Store<'_> {
         Ok(())
     }
 
-    fn copy_component(&self, key: &str, origin: &Path, staged: &Path) -> Result<()> {
+    fn copy_component(
+        &self,
+        key: &str,
+        origin: &Path,
+        staged: &Path,
+        check_selection: bool,
+    ) -> Result<()> {
         let target = self.target(key);
         check(!files::present(&target)?, INCOMPLETE)?;
         let mut verified = Vec::new();
@@ -302,6 +305,10 @@ impl Store<'_> {
         }
         self.check_verified(key, staged, &verified)?;
         check(!files::present(&target)?, INCOMPLETE)?;
+        if check_selection {
+            // A prior copy in this move may already supply half the pair.
+            self.pin_before_repair(&View::read(self)?, false, |k| k == key)?;
+        }
         files::unlink(&self.marker(key, false))?;
         fs::rename(staged, target)?;
         Ok(())
@@ -338,9 +345,15 @@ impl Store<'_> {
             "대상 저장 장치의 여유 공간이 부족합니다.",
         )?;
         files::mkdir(&self.root.join("components"))?;
+        let check_selection = destination
+            .selection
+            .as_ref()
+            .ok_or(BAD_SELECTION)?
+            .fallback()
+            .is_some();
         for (key, origin, staged) in jobs {
             files::create_dir(&staged)?;
-            if let Err(error) = self.copy_component(key, origin, &staged) {
+            if let Err(error) = self.copy_component(key, origin, &staged, check_selection) {
                 if files::directory(&staged)? {
                     self.cleanup(key, &staged)?;
                 }

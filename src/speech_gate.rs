@@ -13,7 +13,7 @@ enum Frame {
 
 // Opt-in comparisons. Parse once per input epoch so lane timing and the
 // detector always agree, even when capture stalls or ends between frames.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct GateSettings {
     allow_noise: bool,
     system_floor: u8,
@@ -95,6 +95,8 @@ struct SpeechGate {
     soft_gap_ms: i64,
     formal_gap_ms: i64,
     room_level: f64,
+    #[cfg(not(target_arch = "wasm32"))]
+    level: f64,
     recent_voice_level: f64,
     strong_until_ms: i64,
     silence_ms: i64,
@@ -174,6 +176,10 @@ impl SpeechGate {
             })
             .sum::<i64>();
         let level = (power as f64 / pcm.len() as f64).sqrt();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.level = level;
+        }
         let margin = if self.open { 1.28 } else { 1.65 };
         // Once normal-volume speech is present, keep the original pause
         // threshold through short gaps. Expire across utterances on this
@@ -388,7 +394,14 @@ struct SpeechDraft {
 }
 
 impl SpeechDraft {
-    fn observe(&mut self, mut best: String, end_ms: i64, finish: bool, english: bool, system: bool) {
+    fn observe(
+        &mut self,
+        mut best: String,
+        end_ms: i64,
+        finish: bool,
+        english: bool,
+        system: bool,
+    ) {
         if !best.trim().is_empty() {
             if english {
                 self.technical_drafts.observe(&mut best);
@@ -418,11 +431,15 @@ impl SpeechDraft {
     fn ends_turn(&self, gate: &SpeechGate, end_ms: i64, english: bool, behind: bool) -> bool {
         // Do not infer a boundary from punctuation on an old audio window.
         if self.preview_through_ms + UPDATE_MS >= end_ms - gate.quiet_ms
-            && gate.ends_clause(end_ms, &self.hypothesis) {
+            && gate.ends_clause(end_ms, &self.hypothesis)
+        {
             return true;
         }
-        !behind && english && (gate.soft_gap_ms >= 320 || self.ending_repeats > 0)
+        !behind
+            && english
+            && (gate.soft_gap_ms >= 320 || self.ending_repeats > 0)
             && (gate.korean_sentence_pause(end_ms, self.preview_through_ms, &self.hypothesis)
-                || self.ending_repeats > 0 && gate.formal_pause(end_ms, self.preview_through_ms, self.ending_repeats))
+                || self.ending_repeats > 0
+                    && gate.formal_pause(end_ms, self.preview_through_ms, self.ending_repeats))
     }
 }

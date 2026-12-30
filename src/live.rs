@@ -216,6 +216,7 @@ pub enum AsrEvent {
         samples: usize,
         trailing_quiet_ms: Option<i64>,
         finalizing: bool,
+        filtered_tail: bool,
         decoded_chunks: u64,
         elapsed: Duration,
     },
@@ -284,6 +285,9 @@ pub(crate) fn pcm_wakeups_enabled() -> bool {
 // A shared model owns separate SDK stream states, addressed only by source.
 // The small interface also lets scheduling tests use PCM without opening a mic.
 trait StreamingModel {
+    fn whisper(&self) -> bool {
+        false
+    }
     fn set_bilingual(&mut self, _enabled: bool) {}
     fn set_korean(&mut self, _enabled: bool) {}
     fn set_english_captions(&mut self, _enabled: bool) {}
@@ -301,6 +305,7 @@ trait StreamingModel {
     fn set_session(&mut self, active: Arc<AtomicU64>, session: u64);
     fn start(&mut self, source: InputSource) -> Result<(), String>;
     fn discard(&mut self, source: InputSource) -> Result<(), String>;
+    fn forget_audio(&mut self, _source: InputSource) {}
     fn append(
         &mut self,
         source: InputSource,
@@ -312,6 +317,9 @@ trait StreamingModel {
 }
 
 impl StreamingModel for Models {
+    fn whisper(&self) -> bool {
+        self.whisper_selected()
+    }
     fn english_captions(&self) -> bool {
         self.english_captions
     }
@@ -343,6 +351,10 @@ impl StreamingModel for Models {
     }
     fn discard(&mut self, source: InputSource) -> Result<(), String> {
         self.stream_discard_for(source.index() as u32)
+    }
+    #[cfg(target_os = "macos")]
+    fn forget_audio(&mut self, source: InputSource) {
+        self.forget_stream_audio(source.index() as u32);
     }
     fn append(
         &mut self,
@@ -574,6 +586,7 @@ impl<M: StreamingModel> AsrWorker<M> {
             match result {
                 Ok(progress) => {
                     if lane.finished {
+                        self.models.forget_audio(lane.source);
                         emit(
                             session,
                             AsrEvent::Drained {
@@ -590,6 +603,8 @@ impl<M: StreamingModel> AsrWorker<M> {
                     }
                 }
                 Err(LaneFailure::Input(message)) => {
+                    // Drop the local copy without an RPC that could fail the other input.
+                    self.models.forget_audio(lane.source);
                     emit(
                         session,
                         AsrEvent::Error {
@@ -748,8 +763,11 @@ impl Lane {
             ));
         }
         self.audio_arrived = now;
+        let remaining_ms = end - frame_end;
+        let final_tail = (self.finish_requested && remaining_ms < frame_ms)
+            .then_some(remaining_ms as usize * SAMPLES_PER_MS);
         self.decoder
-            .push(models, self.cursor, &frame, emit)
+            .push(models, self.cursor, &frame, final_tail, emit)
             .map_err(LaneFailure::Model)?;
         self.cursor = frame_end;
         self.feed.processed_ms.store(frame_end, Ordering::Release);
@@ -777,7 +795,7 @@ pub(crate) fn replay_input(
     let frame_ms = decoder.gate.settings.frame_ms;
     let mut frames = pcm.chunks_exact(frame_ms as usize * SAMPLES_PER_MS);
     for frame in &mut frames {
-        decoder.push(models, at_ms, frame, &emit)?;
+        decoder.push(models, at_ms, frame, None, &emit)?;
         at_ms += frame_ms;
     }
     if decoder.gate.open {
@@ -791,8 +809,18 @@ pub(crate) fn replay_input(
 #[path = "system_noise.rs"]
 mod system_noise;
 
+enum Boundary {
+    Pause,
+    Noise,
+    WindowLimit,
+}
+
 struct Decoder {
     behind: bool,
+    windowed: bool,
+    whisper_pauses: bool,
+    boundary: Boundary,
+    noise_gap: system_noise::NoiseGap,
     evidence: system_noise::Evidence,
     late_onset: system_noise::LateOnset,
     response_vad: std::cell::OnceCell<Option<crate::models::MicVad>>,
@@ -806,6 +834,7 @@ struct Decoder {
     speaking: bool,
     quiet_after_split_ms: i64,
     measure_decodes: bool,
+    gap_check_time: Duration,
 }
 
 impl Decoder {
@@ -813,6 +842,10 @@ impl Decoder {
         let settings = GateSettings::parse(&crate::experiments::OPTIONS.gate);
         Self {
             behind: false,
+            windowed: false,
+            whisper_pauses: false,
+            boundary: Boundary::Pause,
+            noise_gap: Default::default(),
             evidence: Default::default(),
             late_onset: Default::default(),
             response_vad: Default::default(),
@@ -833,6 +866,7 @@ impl Decoder {
             speaking: false,
             quiet_after_split_ms: 0,
             measure_decodes: false,
+            gap_check_time: Duration::ZERO,
         }
     }
 
@@ -841,6 +875,7 @@ impl Decoder {
         models: &mut impl StreamingModel,
         at_ms: i64,
         frame: &[i16],
+        final_tail: Option<usize>,
         emit: &impl Fn(AsrEvent) -> bool,
     ) -> Result<(), String> {
         let settings = self.gate.settings;
@@ -860,6 +895,10 @@ impl Decoder {
                 self.activity(true, emit);
                 if self.first_stream {
                     self.first_stream = false;
+                    self.whisper_pauses = self.source == InputSource::System
+                        && settings == GateSettings::default()
+                        && models.english_captions()
+                        && models.whisper();
                 } else {
                     self.recent
                         .retain(|(end, _)| self.gate.start_ms.saturating_sub(*end) <= 30_000);
@@ -872,22 +911,36 @@ impl Decoder {
                 self.quiet_after_split_ms = self.gate.quiet_ms;
                 return self.finish(models, at_ms + settings.frame_ms, speech_ended, emit);
             }
-            Frame::Continuing
-                if self.draft.ends_turn(
+            Frame::Continuing => {
+                let end_ms = at_ms + settings.frame_ms;
+                let ended = self.draft.ends_turn(
                     &self.gate,
-                    at_ms + settings.frame_ms,
+                    end_ms,
                     models.english_captions(),
                     self.behind,
-                ) =>
-            {
-                self.quiet_after_split_ms = self.gate.quiet_ms;
-                return self.finish(models, at_ms + settings.frame_ms, false, emit);
+                );
+                if ended || self.whisper_pauses && self.whisper_pause(end_ms, frame) {
+                    let noise = !ended && self.gate.quiet_ms == 0;
+                    self.quiet_after_split_ms = self.gate.quiet_ms;
+                    self.finish(models, end_ms, false, emit)?;
+                    if noise {
+                        self.boundary = Boundary::Noise;
+                    }
+                    return Ok(());
+                }
             }
-            Frame::Continuing => {}
         }
         let previous = self.draft.preview_through_ms;
         let end_ms = at_ms + settings.frame_ms;
         if self.gate.open && self.gate.pending.len() >= UPDATE_MS as usize * SAMPLES_PER_MS {
+            // Finish is already queued and this was the last complete frame.
+            // Let the final RPC include the tail instead of decoding twice.
+            if self.windowed
+                && final_tail
+                    .is_some_and(|tail| self.gate.pending.len() + tail <= crate::recognizer::RATE)
+            {
+                return Ok(());
+            }
             self.send_result(models, end_ms, false, emit)?;
         }
         // A windowed decoder can hold back seconds of unprocessed audio.
@@ -909,6 +962,34 @@ impl Decoder {
         Ok(())
     }
 
+    fn whisper_pause(&mut self, end_ms: i64, frame: &[i16]) -> bool {
+        let gate = &self.gate;
+        let quiet = gate.quiet_ms > 0;
+        let has_draft = !self.draft.hypothesis.is_empty();
+        if self.behind || quiet != has_draft {
+            self.noise_gap.reset();
+            return false;
+        }
+        // A quiet gap can arrive between two expensive Whisper decodes.
+        // An unfinished negative or quantity must stay with its complement.
+        self.noise_gap.observe(gate, end_ms, frame, |clip| {
+            if quiet
+                && (self.draft.preview_through_ms + 2 * UPDATE_MS < end_ms - gate.quiet_ms
+                    || !crate::sentences::korean_pause_candidate(&self.draft.hypothesis))
+            {
+                return None;
+            }
+            // Detector time belongs to this lane's next decode, including
+            // the cost of starting the worker on its first use.
+            let start = self.measure_decodes.then(Instant::now);
+            let speech = detect_clip(&mut self.response_vad, clip);
+            if let Some(start) = start {
+                self.gap_check_time += start.elapsed();
+            }
+            speech
+        })
+    }
+
     fn finish(
         &mut self,
         models: &mut impl StreamingModel,
@@ -921,10 +1002,16 @@ impl Decoder {
             self.activity(false, emit);
         }
         self.send_result(models, at_ms, true, emit)?;
+        self.boundary = if at_ms - self.gate.start_ms >= MAX_UTTERANCE_MS {
+            Boundary::WindowLimit
+        } else {
+            Boundary::Pause
+        };
         self.draft = SpeechDraft::default();
         self.next_id += 1;
         self.evidence = Default::default();
         self.late_onset = Default::default();
+        self.noise_gap.reset();
         self.gate.reset();
         Ok(())
     }
@@ -960,32 +1047,46 @@ impl Decoder {
             finish,
             self.behind,
         )?;
-        let mut detect = |clip: &[i16]| {
-            self.response_vad
-                .get_or_init(crate::models::MicVad::bundled);
-            let worker = self.response_vad.get_mut()?;
-            let detected = worker.as_mut()?.detect_clip(clip);
-            if detected.is_none() {
-                // A late RPC reply must not be read as the next response.
-                *worker = None;
-            }
-            detected
-        };
+        let mut detect = |clip: &[i16]| detect_clip(&mut self.response_vad, clip);
         let pcm = &self.gate.pending[..sample_count];
         let candidate = if speech.text.is_empty() {
             &speech.stable_text
         } else {
             &speech.text
         };
-        let allow = self.source != InputSource::System
-            || self.gate.settings.allow_noise
-            || self.evidence.allows(pcm)
-            || (finish
-                && (!speech.text.trim().is_empty() || !speech.stable_text.trim().is_empty())
-                && self
-                    .evidence
-                    .short_response()
-                    .is_some_and(|clip| detect(clip).unwrap_or(false)));
+        let tail = finish
+            && self.whisper_pauses
+            && !self.behind
+            && self.draft.hypothesis.is_empty()
+            && self.recent.back().is_some_and(|(end, text)| {
+                *end == self.gate.start_ms && text.chars().any(|c| ('가'..='힣').contains(&c))
+            })
+            && self.evidence.unvoiced_tail(
+                pcm,
+                candidate,
+                end_ms - self.gate.start_ms,
+                matches!(self.boundary, Boundary::WindowLimit),
+                &mut detect,
+            );
+        let allow = !tail
+            && (self.source != InputSource::System
+                || self.gate.settings.allow_noise
+                || self.evidence.allows(pcm)
+                || (finish
+                    && (!speech.text.trim().is_empty() || !speech.stable_text.trim().is_empty())
+                    && self
+                        .evidence
+                        .short_response()
+                        .is_some_and(|clip| detect(clip).unwrap_or(false))));
+        // The energy gate may immediately reopen on the same steady sound.
+        // Wait for voice before showing a Latin draft. Keep every sample in
+        // the decoder so the first real syllable retains its acoustic context.
+        let after_noise = matches!(self.boundary, Boundary::Noise)
+            && !finish
+            && end_ms - self.gate.start_ms <= 1500;
+        if after_noise && !candidate.trim().is_empty() {
+            self.late_onset.require_voice();
+        }
         let withheld = self.source == InputSource::System
             && models.english_captions()
             && !self.gate.settings.allow_noise
@@ -993,13 +1094,16 @@ impl Decoder {
             && !self.behind
             && !self.late_onset.allows(pcm, candidate.trim(), detect);
         let mut consumed = sample_count;
-        if withheld && !finish {
+        let restart = withheld && !finish && !after_noise;
+        if restart {
             // A later spoken word must not release the entire hallucinated
             // prefix. Restart only this lane, keeping 240 ms of onset audio.
             models.discard(self.source)?;
             models.start(self.source)?;
             consumed = sample_count.saturating_sub(240 * SAMPLES_PER_MS);
         }
+        // A new or restarted stream must establish its own packet policy.
+        self.windowed = speech.windowed && !finish && !restart;
         let elapsed = began.map(|started| started.elapsed());
         self.gate.pending.drain(..consumed);
         let end_ms = end_ms - (self.gate.pending.len() / SAMPLES_PER_MS) as i64;
@@ -1012,8 +1116,9 @@ impl Decoder {
                 samples: sample_count,
                 trailing_quiet_ms: finish.then_some(self.gate.quiet_ms),
                 finalizing: finish,
+                filtered_tail: tail,
                 decoded_chunks: speech.decoded_chunks,
-                elapsed,
+                elapsed: elapsed + std::mem::take(&mut self.gap_check_time),
             });
         }
         if speech.rejected {
@@ -1028,15 +1133,20 @@ impl Decoder {
             }
             return Ok(());
         }
-        if withheld || !allow || (!finish && speech.decoded_chunks == 0) {
+        if withheld || !allow {
             return Ok(());
         }
-        let end_ms = end_ms - speech.pending_samples.div_ceil(SAMPLES_PER_MS) as i64;
+        let Some(end_ms) = speech.decoded_end_ms(end_ms) else {
+            return Ok(());
+        };
         let best = if speech.text.is_empty() {
             speech.stable_text
         } else {
             speech.text
         };
+        if !finish && models.english_captions() && best.trim().is_empty() {
+            return Ok(());
+        }
         self.draft.observe(
             best,
             end_ms,
@@ -1071,6 +1181,20 @@ impl Decoder {
         }
         Ok(())
     }
+}
+
+fn detect_clip(
+    vad: &mut std::cell::OnceCell<Option<crate::models::MicVad>>,
+    clip: &[i16],
+) -> Option<bool> {
+    vad.get_or_init(crate::models::MicVad::bundled);
+    let worker = vad.get_mut()?;
+    let detected = worker.as_mut()?.detect_clip(clip);
+    if detected.is_none() {
+        // A late RPC reply must not be read as the next response.
+        *worker = None;
+    }
+    detected
 }
 
 include!("speech_gate.rs");

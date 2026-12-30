@@ -12,6 +12,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) const SNAPSHOT_CHANGED: &str = "모델 목록이 변경되었습니다. 앱을 다시 시작하세요.";
+pub(crate) const TIMEOUT: &str = "모델 작업 시간이 초과되었습니다. 다시 시도하세요.";
+
+// Older workers interpret --catalog-digest as the action and reject it before
+// opening the store. The caller must undo its reservation just as for a mismatch.
+fn digest_worker_error(request: &Request<'_>, message: &Value) -> String {
+    match message.as_str() {
+        Some("지원하지 않는 모델 작업입니다.")
+            if request.transfers() || matches!(request.action, "scan" | "verify") =>
+        {
+            SNAPSHOT_CHANGED
+        }
+        Some(message) => message,
+        None => "설치 오류",
+    }
+    .into()
+}
+
 fn emit(value: Value) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "{value}")?;
@@ -24,6 +42,14 @@ fn execute() -> Result<Value, String> {
     let arguments = args
         .map(|s| s.into_string().map_err(|_| "모델 작업을 확인하세요."))
         .collect::<Result<Vec<_>, _>>()?;
+    let arguments = if arguments.first().is_some_and(|a| a == "--catalog-digest") {
+        if arguments.get(1).map(String::as_str) != Some(crate::catalog::snapshot()?) {
+            return Err(SNAPSHOT_CHANGED.into());
+        }
+        &arguments[2..]
+    } else {
+        arguments.as_slice()
+    };
     let action = arguments.first().ok_or("모델 작업을 확인하세요.")?.as_str();
     let id = arguments.get(1).map(String::as_str).unwrap_or_default();
     let token = arguments.get(2).map(String::as_str);
@@ -80,7 +106,13 @@ pub(crate) fn run_with_token(
     let cancelled = || {
         !matches!(
             action,
-            "cancel" | "scan" | "remove" | "remove_current" | "clear" | "clear_partials"
+            "cancel"
+                | "scan"
+                | "remove"
+                | "remove_current"
+                | "remove_components"
+                | "clear"
+                | "clear_partials"
         ) && interrupted()
     };
     if cancelled() {
@@ -102,8 +134,13 @@ pub(crate) fn run_with_token(
     } else {
         runtime_process::local_command(&executable)
     };
-    command.arg("--model-store").arg(root).args([action, id]);
-    if matches!(action, "remove" | "remove_current") {
+    command.arg("--model-store").arg(root).args([
+        "--catalog-digest",
+        crate::catalog::snapshot()?,
+        action,
+        id,
+    ]);
+    if matches!(action, "remove" | "remove_current" | "remove_components") {
         command.arg(removal_token.ok_or("삭제할 파일을 다시 확인하세요.")?);
     }
     command
@@ -113,6 +150,11 @@ pub(crate) fn run_with_token(
     let mut process = runtime_process::Process::spawn(&mut command)?;
     let lines =
         runtime_process::line_channel(process.child.stdout.take().ok_or("설치기 출력 연결 실패")?);
+    let (timeout, message) = if action == "scan" {
+        (10, "모델 목록 확인 시간이 초과되었습니다. 다시 분석하세요.")
+    } else {
+        (7200, TIMEOUT)
+    };
     let start = Instant::now();
     let mut last = Instant::now() - Duration::from_secs(1);
     let mut stage = String::new();
@@ -121,8 +163,8 @@ pub(crate) fn run_with_token(
         if cancelled() {
             return Err("작업 중단".into());
         }
-        if start.elapsed() > Duration::from_secs(if action == "scan" { 10 } else { 7200 }) {
-            return Err("시간이 초과되었습니다. 이어받기를 선택하세요.".into());
+        if start.elapsed() > Duration::from_secs(timeout) {
+            return Err(message.into());
         }
         match lines.recv_timeout(Duration::from_millis(80)) {
             Ok(line) => {
@@ -131,7 +173,7 @@ pub(crate) fn run_with_token(
                 if value["profiles"].is_array() {
                     result = Some(value);
                 } else if value["stage"] == "error" {
-                    return Err(value["message"].as_str().unwrap_or("설치 오류").into());
+                    return Err(digest_worker_error(&request, &value["message"]));
                 } else if value["stage"] != stage
                     || value["received"] == value["total"]
                     || last.elapsed() >= Duration::from_millis(150)
@@ -151,4 +193,41 @@ pub(crate) fn run_with_token(
         return Ok(scan);
     }
     Err("앱의 실행 환경과 모델 폴더 접근 권한을 확인하세요.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_worker_rejection_maps_to_a_catalog_conflict_before_rollback() {
+        let old = json!({"stage":"error","message":"지원하지 않는 모델 작업입니다.",
+            "received":0,"total":0,"speed":0,"eta":0});
+        let error = |action, message: &Value| {
+            digest_worker_error(
+                &Request {
+                    action,
+                    id: "light",
+                    token: None,
+                    protected: &[],
+                },
+                message,
+            )
+        };
+        for action in ["install", "stage", "download", "trial", "verify", "scan"] {
+            assert_eq!(error(action, &old["message"]), SNAPSHOT_CHANGED);
+        }
+        assert_eq!(
+            error("unknown", &old["message"]),
+            old["message"].as_str().unwrap()
+        );
+        for message in [
+            SNAPSHOT_CHANGED,
+            TIMEOUT,
+            "모델 파일 크기가 다릅니다. 다시 설치하세요.",
+        ] {
+            assert_eq!(error("install", &json!(message)), message);
+        }
+        assert_eq!(error("install", &Value::Null), "설치 오류");
+    }
 }

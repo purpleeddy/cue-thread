@@ -26,6 +26,10 @@ private func testCPUReadings() {
 private func testBridge() {
   let model = "antigravity:gemini-4-neon"
   let valid: [[String: Any]] = [
+    ["type": "install_models", "id": "light", "include_speaker": true],
+    ["type": "install_models", "id": "light", "include_speaker": false],
+    ["type": "set_speaker_labels", "enabled": false],
+    ["type": "set_speaker_labels", "enabled": true],
     ["type": "set_microphone_mode", "mode": "hold"],
     ["type": "set_ptt", "key": "Shift+F8", "fast": true],
     ["type": "select_translation", "id": "codex:abc-2.0_5/latest+beta", "confirmed": false],
@@ -48,6 +52,11 @@ private func testBridge() {
     precondition(NSDictionary(dictionary: output).isEqual(to: payload))
   }
   let invalid: [[String: Any]] = [
+    ["type": "install_models", "id": "light", "include_speaker": 1],
+    ["type": "install_models", "id": "light", "include_speaker": NSNull()],
+    ["type": "set_speaker_labels"],
+    ["type": "set_speaker_labels", "enabled": "true"],
+    ["type": "set_speaker_labels", "enabled": 0],
     ["type": "ptt_shortcut", "key": "AltRight", "scope": "global"],
     ["type": "ptt_held", "origin": "native", "held": true, "session": 1],
     ["type": "ptt_held", "origin": "window", "held": 1, "session": 1],
@@ -115,14 +124,63 @@ private func testModelActions() {
     NSNull(), 1, true, [token], "", String(token.dropLast()), token + "0", token + "\n",
     token.uppercased(), String(repeating: "x", count: 64),
   ]
-  for action in ["remove_profile", "remove_current_profile", "clear_models", "clear_partials"] {
+  let keys = (0..<65).map { String(format: "model_%02d", $0) }
+  let badKeys: [Any] = [
+    NSNull(), "speaker", [], keys, ["a", 1], ["a", "a"], ["b", "a"], [""], ["1key"],
+    ["A"], ["한글"], ["../file"], ["a", "b/file"], ["a\n"], [String(repeating: "x", count: 65)],
+  ]
+  for action in ["preview_model_removal", "remove_model_components"] {
+    var expected: [String: Any] = ["type": action]
+    if action == "remove_model_components" {
+      precondition(CueMeetingCommand(["type": action, "keys": ["speaker"]]) == nil)
+      for invalid in badTokens {
+        precondition(CueMeetingCommand(["type": action, "keys": ["speaker"], "token": invalid]) == nil)
+      }
+      expected["token"] = token
+    }
+    precondition(CueMeetingCommand(expected) == nil)
+    for invalid in badKeys {
+      expected["keys"] = invalid
+      precondition(CueMeetingCommand(expected) == nil)
+    }
+    for valid in [
+      ["speaker"], ["a", "a-", "a0", "a_", "future_v2-3", String(repeating: "x", count: 64)],
+      Array(keys.prefix(64)),
+    ] {
+      expected["keys"] = valid
+      let extra = ["token": token, "id": "speaker", "path": "/ignored"]
+      for input in [expected, expected.merging(extra) { $1 }] {
+        guard case .request(let request) = CueMeetingCommand(input) else { fatalError(action) }
+        precondition(NSDictionary(dictionary: request).isEqual(to: expected))
+      }
+    }
+  }
+  guard case .request(let quick) = CueMeetingCommand([
+    "type": "select_translation", "id": "local:hy18q4", "confirmed": true, "warning_token": token,
+  ]) else { fatalError("local switch") }
+  precondition(quick["warning_token"] as? String == token)
+  for invalid in badTokens {
+    precondition(
+      CueMeetingCommand([
+        "type": "select_translation", "id": "local:hy18q4", "confirmed": true,
+        "warning_token": invalid,
+      ]) == nil)
+    precondition(
+      CueMeetingCommand(["type": "activate_profile", "id": "light", "warning_token": invalid]) == nil)
+  }
+  for action in ["activate_profile", "install_models", "benchmark_models", "trial_models"] {
+    let input = ["type": action, "id": "light", "warning_token": token]
+    guard case .request(let request) = CueMeetingCommand(input) else { fatalError(action) }
+    precondition(request["warning_token"] as? String == (action == "activate_profile" ? token : nil))
+  }
+  for action in ["remove_profile", "remove_current_profile", "clear_models", "clear_partials", "dismiss_pending"] {
     let base = ["type": action, "id": "speaker"]
     precondition(CueMeetingCommand(base) == nil)
     for invalid in badTokens {
       precondition(CueMeetingCommand(["type": action, "id": "speaker", "token": invalid]) == nil)
     }
     var expected = ["type": action, "token": token]
-    if action != "clear_models" && action != "clear_partials" {
+    if action != "clear_models" && action != "clear_partials" && action != "dismiss_pending" {
       precondition(CueMeetingCommand(expected) == nil)
       let badIDs: [Any] = [
         NSNull(), 42, "", "../file", "speaker\n", String(repeating: "x", count: 65),
@@ -140,7 +198,7 @@ private func testModelActions() {
   }
   for action in [
     "install_models", "download_models", "pause_install", "resume_install", "cancel_install",
-    "verify_models", "trial_models", "benchmark_models", "activate_profile",
+    "resume_test", "verify_models", "trial_models", "benchmark_models", "activate_profile",
   ] {
     let expected = ["type": action, "id": "future_v2-3"]
     precondition(CueMeetingCommand(["type": action, "id": "../file"]) == nil)

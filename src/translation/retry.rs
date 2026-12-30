@@ -181,13 +181,30 @@ pub(super) fn translate_checked_with(
     )
 }
 
+// These abbreviations keep their spelling in Korean, even next to a particle.
+// Preserve the translation path for glossary matches and model identifiers.
+fn keep_korean(source: &str, has_terms: bool) -> bool {
+    let hangul = |c| matches!(c, '가'..='힣');
+    let identifier = |c: char| c.is_ascii_digit() || c == '_';
+    source.chars().any(hangul)
+        && source
+            .split(|c: char| hangul(c) || !c.is_alphabetic())
+            .all(|word| {
+                word.is_empty()
+                    || (!has_terms
+                        && matches!(
+                            word,
+                            "AI" | "PDF" | "CSV" | "DOCX" | "XLSX" | "PPTX" | "PNG" | "JPEG"
+                        ))
+            })
+        && source.match_indices("AI").all(|(at, word)| {
+            !source[..at].ends_with(identifier)
+                && !source[at + word.len()..].starts_with(identifier)
+        })
+}
+
 pub(super) fn direct(source: &str, has_terms: bool) -> Option<String> {
-    // Preserve a Korean reply verbatim. Mixed turns still need the translator.
-    if source.chars().any(|c| ('가'..='힣').contains(&c))
-        && !source
-            .chars()
-            .any(|c| c.is_alphabetic() && !('가'..='힣').contains(&c))
-    {
+    if keep_korean(source, has_terms) {
         return Some(source.to_owned());
     }
     if has_terms {
@@ -341,6 +358,49 @@ pub(super) fn translate_excluding(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn korean_with_a_known_abbreviation_keeps_its_numbers_without_inference() {
+        for source in [
+            "PDF 12쪽을 열어 주세요.",
+            "첨부한 CSV를  3개 받았어요.",
+            "PPTX 파일을 PDF로 저장했어요.",
+            "AI 연구는 기계가 지능적 행동을 요구하는",
+            "AI로 3개를 찾았어요.",
+        ] {
+            for final_pass in [false, true] {
+                let (output, trace) = translate_checked_with(
+                    source,
+                    &[],
+                    final_pass,
+                    Experiment::Default,
+                    |_, _, _| panic!("unexpected translation"),
+                );
+                let text = output.unwrap();
+                assert_eq!(text, source);
+                assert_eq!(trace.review(source, &text), None);
+            }
+            assert_eq!(direct(source, true), None);
+            assert_eq!(super::super::english::direct(source), None);
+        }
+        for mixed in [
+            "Open the PDF 12쪽을 열어 주세요.",
+            "PDF download가 필요합니다.",
+            "STOP 지금 멈춰요.",
+            "API가 준비됐나요?",
+            "AI research를 검토합니다.",
+            "AI_2를 선택하세요.",
+            "AI2 모델을 씁니다.",
+            "2AI 방식입니다.",
+            "ai 연구입니다.",
+            "AI研究를 살펴봅니다.",
+            "AI 12",
+            "PDF文件 12쪽을 봐요.",
+            "PDF 12",
+        ] {
+            assert_eq!(direct(mixed, false), None, "{mixed}");
+        }
+    }
 
     #[test]
     fn data_rates_are_aligned_before_review_including_on_retry() {

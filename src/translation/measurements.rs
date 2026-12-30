@@ -287,6 +287,67 @@ pub(crate) fn important_numbers(text: &str) -> Vec<String> {
         .collect()
 }
 
+// Use the same spoken amounts that can become digits in the displayed text.
+fn revision_amount(text: &str) -> Option<std::borrow::Cow<'_, str>> {
+    if text.bytes().any(|c| c.is_ascii_digit()) {
+        return Some(text.into());
+    }
+    let normalized = if text.is_ascii() {
+        super::amount::english_in_sentence(text)
+            .or_else(|| spoken_dollars(text))
+            .or_else(|| super::amount::english(text).map(|amount| amount.en))
+    } else {
+        super::display_source(text)
+    }?;
+    normalized
+        .bytes()
+        .any(|c| c.is_ascii_digit())
+        .then(|| normalized.into())
+}
+
+// A growing transcript may add quantities after the translated prefix.
+// Values that were already shown must retain their order, sign and unit.
+pub(crate) fn measurements_changed(translated: &str, current: &str) -> bool {
+    use std::borrow::Cow;
+    if translated.is_empty() || translated == current {
+        return false;
+    }
+    let Some(prior) = revision_amount(translated) else {
+        return false;
+    };
+    // A spoken price may only be identifiable at the end of a sentence.
+    let revised = match (&prior, current.strip_prefix(translated)) {
+        (Cow::Owned(amount), Some(suffix)) => Cow::Owned(format!("{amount}{suffix}")),
+        _ => revision_amount(current).unwrap_or_default(),
+    };
+    let (translated, current) = (prior.as_ref(), revised.as_ref());
+    let values = |text: &str| review_measurements(&text.to_ascii_lowercase(), BareScales::Revision);
+    let previous = values(translated);
+    let next = values(current);
+    if !next.starts_with(&previous) {
+        return true;
+    }
+    // A new subject can reuse the old number before correcting the original.
+    fn subject(text: &str) -> impl Iterator<Item = char> {
+        text.chars()
+            .take_while(|c| !c.is_ascii_digit())
+            .filter(|c| c.is_alphabetic())
+            .map(|c| c.to_ascii_lowercase())
+    }
+    if next.len() > previous.len() && !subject(translated).eq(subject(current)) {
+        return true;
+    }
+    // Folding case loses the distinction between MB/s and Mb/s.
+    if let Some((_, scale, unit)) = data_rate(translated)
+        && !current.starts_with(&translated[..unit.end()])
+    {
+        return data_rate(current).is_none_or(|(_, new_scale, new_unit)| {
+            scale != new_scale || unit.as_str() != new_unit.as_str()
+        });
+    }
+    false
+}
+
 // Review folds case, which would erase the difference between MB/s and Mb/s.
 // Only fix a single, explicit rate when the value and SI prefix survived.
 // A different value may be a legitimate conversion (1 MB/s = 8 Mbps).
@@ -664,6 +725,7 @@ fn scaled_unit(before: &str, rest: &str) -> Option<Unit> {
 pub(super) enum BareScales<'a> {
     Off,
     English,
+    Revision,
     Korean(&'a [(String, Option<Unit>)]),
 }
 
@@ -672,6 +734,9 @@ impl BareScales<'_> {
         match self {
             Self::Off => false,
             Self::English => !scale.is_empty() && scale.is_ascii() && amount_boundary(rest),
+            // When comparing two source revisions a new scale alone makes
+            // a previous draft unsafe. It need not name the item counted.
+            Self::Revision => !scale.is_empty(),
             Self::Korean(original) => {
                 // 만 can mean "only". Require the exact expanded source value,
                 // even if another amount in the same caption uses a scale.
@@ -788,9 +853,51 @@ pub(super) fn standalone_value(before: &str, rest: &str, extra_labels: &[&str]) 
         && !rest.trim_start().split(split).next().is_some_and(label)
 }
 
+fn meridiem_hour(hour: u8, pm: bool) -> Option<u8> {
+    (1..=12)
+        .contains(&hour)
+        .then_some(hour % 12 + 12 * u8::from(pm))
+}
+
+// ASR can write "11.35 p.m.". The scanner keeps the point in the literal.
+// Require exactly two minute digits and a complete AM/PM marker so prices,
+// identifiers and higher-precision decimals keep their original values.
+fn dotted_clock(before: &str, literal: &str, after: &str) -> Option<String> {
+    let (hour, mm) = literal.split_once('.')?;
+    if mm.len() != 2 || !hour.bytes().chain(mm.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let minute = mm.parse::<u8>().ok()?;
+    if minute >= 60 {
+        return None;
+    }
+    let marker = after
+        .trim_start()
+        .split(|c: char| !c.is_alphanumeric() && c != '.' && c != '_')
+        .next()?
+        .trim_end_matches('.');
+    let pm = if marker.eq_ignore_ascii_case("pm") || marker.eq_ignore_ascii_case("p.m") {
+        true
+    } else if marker.eq_ignore_ascii_case("am") || marker.eq_ignore_ascii_case("a.m") {
+        false
+    } else {
+        return None;
+    };
+    if before.trim_end().ends_with(['$', '£', '€', '₩', '¥'])
+        || !standalone_value(before, after, &["ratio", "비율"])
+    {
+        return None;
+    }
+    let hour = meridiem_hour(hour.parse().ok()?, pm)?;
+    Some(format!("{hour:02}:{minute:02}"))
+}
+
 // A zero-padded HH:MM can specify a morning time without an AM marker.
 // An explicit meridiem takes precedence, including in "09:30 PM".
 fn clock(before: &str, digits: &str, after: &str) -> Option<(String, usize)> {
+    if matches!(digits.len(), 4 | 5) {
+        return dotted_clock(before, digits, after).map(|time| (time, 0));
+    }
     if digits.len() > 2 || !digits.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
@@ -854,10 +961,7 @@ fn clock(before: &str, digits: &str, after: &str) -> Option<(String, usize)> {
         None => None,
     };
     let hour = if let Some(pm) = pm {
-        if !(1..=12).contains(&hour) {
-            return None;
-        }
-        hour % 12 + 12 * u8::from(pm)
+        meridiem_hour(hour, pm)?
     } else if (rest != after && (hour == 0 || (13..=23).contains(&hour)))
         || (digits.len() == 2
             && digits.starts_with('0')
@@ -1441,6 +1545,48 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn dotted_clocks_require_an_explicit_meridiem_and_exact_minutes() {
+        for (input, expected) in [
+            ("11.35 p.m.", "23:35"),
+            ("At 9.05am,", "09:05"),
+            ("(09.05 P.M.)", "21:05"),
+            ("12.00 AM!", "00:00"),
+            ("12.00 p.m?", "12:00"),
+            ("1.59 a.m. tomorrow", "01:59"),
+        ] {
+            assert_eq!(important_numbers(input), [expected], "{input}");
+        }
+        for input in [
+            "11.35",
+            "11.35 in the evening",
+            "11.35 amps",
+            "11.35 PM2.5",
+            "11.35 p.m.test",
+            "11.35 pm_mode",
+            "$11.35 PM",
+            "£ 11.35 AM",
+            "v11.35 PM",
+            "Version 11.35 PM",
+            "-1.35 pm",
+            "00.35 pm",
+            "13.35 am",
+            "1.60 pm",
+            "1.5 pm",
+            "1.500 pm",
+            "1.35.2 pm",
+        ] {
+            assert!(
+                !measurements(input)
+                    .iter()
+                    .any(|(_, unit)| *unit == Some(Unit::Clock)),
+                "{input}"
+            );
+        }
+        assert_eq!(important_numbers("11.350 PM"), ["11.350"]);
+        assert!(measurements("$11.35 PM") == [("11.35".to_owned(), Some(Unit::Dollar))]);
     }
 
     #[test]

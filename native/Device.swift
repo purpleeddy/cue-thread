@@ -120,7 +120,7 @@ public func ctDevice(_ output: UnsafeMutablePointer<UInt8>, _ capacity: Int) -> 
     var size = MemoryLayout.size(ofValue: pressure)
     _ = sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &size, nil, 0)
     let result: [String: Any] = [
-      "cpu": cpuName(), "cores": info.activeProcessorCount, "total": info.physicalMemory,
+      "cpu": cpuName(), "cores": info.processorCount, "total": info.physicalMemory,
       "available": availableBytes(), "pressure": Int(pressure), "load": load,
       "hot": info.thermalState == .serious || info.thermalState == .critical,
       "gpu": gpu?.name ?? "", "budget": gpu?.recommendedMaxWorkingSetSize ?? 0,

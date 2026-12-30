@@ -1,4 +1,4 @@
-use super::{Device, Time, Times, graphics, load};
+use super::{Device, InferenceLimits, Time, Times, graphics, load};
 use std::{collections::BTreeSet, fs, io, path::Path, thread, time::Duration};
 
 mod cgroups;
@@ -46,6 +46,45 @@ fn physical(allowed: &BTreeSet<u32>, read: &Read<'_>) -> Option<u32> {
     Some(groups.len() as u32)
 }
 
+fn affinity(read: &Read<'_>) -> Option<BTreeSet<u32>> {
+    cpu_list(field(
+        &read(Path::new("/proc/self/status"))?,
+        "Cpus_allowed_list",
+    )?)
+}
+
+// The CPU backend sizes its pool from the host. Keep its topology-aware
+// default unless the process actually has fewer cores available.
+fn restricted_cores(read: &Read<'_>, parallelism: usize) -> Option<InferenceLimits> {
+    let online = cpu_list(&read(Path::new("/sys/devices/system/cpu/online"))?)?;
+    if parallelism >= online.len() {
+        // An unrestricted small host can also saturate both workers. Leave
+        // each backend's native thread count alone, even when taking turns.
+        return (online.len() <= 4 && parallelism == online.len() && affinity(read)? == online)
+            .then_some(InferenceLimits {
+                threads: None,
+                share_turns: true,
+            });
+    }
+    let allowed = affinity(read)?;
+    let host = physical(&online, read)?;
+    let cores = if allowed == online {
+        host
+    } else {
+        physical(&allowed, read)?
+    };
+    let threads = cores.min(parallelism as u32);
+    (threads > 0 && threads < host).then_some(InferenceLimits {
+        threads: Some(threads),
+        // A quota can still allow parallel bursts on a larger CPU set.
+        share_turns: allowed.len() <= 4,
+    })
+}
+
+pub fn inference_limits() -> Option<InferenceLimits> {
+    restricted_cores(&read, thread::available_parallelism().ok()?.get())
+}
+
 fn times(stat: &str) -> Times {
     stat.lines()
         .filter_map(|line| {
@@ -64,22 +103,18 @@ fn times(stat: &str) -> Times {
 }
 
 fn sample(read: &Read<'_>, pause: impl FnOnce()) -> Option<(u32, f64)> {
-    let affinity = || {
-        cpu_list(field(
-            &read(Path::new("/proc/self/status"))?,
-            "Cpus_allowed_list",
-        )?)
-    };
-    let allowed = affinity()?;
-    let before = times(&read(Path::new("/proc/stat"))?);
+    let allowed = affinity(read)?;
+    // Missing counters invalidate the load reading, not the CPU topology.
+    let counters = || times(&read(Path::new("/proc/stat")).unwrap_or_default());
+    let before = counters();
     pause();
-    let after = times(&read(Path::new("/proc/stat"))?);
-    if allowed != affinity()? {
+    let after = counters();
+    if allowed != affinity(read)? {
         return None;
     }
     Some((
         physical(&allowed, read).unwrap_or(0),
-        load(&before, &after, allowed)?,
+        load(&before, &after, allowed).unwrap_or(-1.),
     ))
 }
 
@@ -97,6 +132,8 @@ pub(super) fn measure() -> Device {
         .filter(|s| !s.is_empty())
         .unwrap_or(std::env::consts::ARCH);
     let memory_info = read(Path::new("/proc/meminfo")).unwrap_or_default();
+    let groups = cgroups::sample(&read);
+    let start = std::time::Instant::now();
     let (cores, load) =
         sample(&read, || thread::sleep(Duration::from_millis(200))).unwrap_or((0, -1.));
     let mut device = Device {
@@ -105,9 +142,10 @@ pub(super) fn measure() -> Device {
         load,
         total: memory(&memory_info, "MemTotal"),
         available: memory(&memory_info, "MemAvailable"),
-        gpu: graphics(Path::new("/usr/bin/nvidia-smi")).unwrap_or_default(),
+        gpu: String::new(),
     };
-    cgroups::apply(&mut device, &read);
+    cgroups::apply(&mut device, &read, groups, start.elapsed());
+    device.gpu = graphics(Path::new("/usr/bin/nvidia-smi")).unwrap_or_default();
     device
 }
 

@@ -155,6 +155,7 @@ impl Tools {
         key.update(hash(&source.join("CMakeLists.txt"))?);
         if target == "ct_whisper" {
             key.update(hash(&source.join("bridge.cpp"))?);
+            key.update(hash(&source.join("reuse-encoder.patch"))?);
         }
         let key = format!("{:x}", key.finalize());
         if env::var_os("CUETHREAD_REBUILD_RUNTIME").is_none_or(|s| s != "1")

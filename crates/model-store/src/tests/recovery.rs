@@ -1,6 +1,131 @@
 use super::*;
 
 #[test]
+fn importing_missing_files_cannot_activate_a_dormant_selection() {
+    for id in ["balanced", "wsmallq8_hy18q4"] {
+        let source = Fixture::new();
+        source.install(id);
+        let dest = Fixture::new();
+        dest.install("light");
+        dest.select(json!({"active":{"id":id},"previous":{"id":"light"}}));
+        assert_eq!(dest.scan()["active"], "light");
+        dest.run("import", source.root.to_str().unwrap()).unwrap();
+        // The move can stop before the app commits its selection.
+        assert_eq!(dest.state()["active"]["id"], "light");
+        let scan = dest.scan();
+        assert!(scan["paths"][id].is_object());
+        assert_eq!(scan["active"], "light");
+    }
+}
+
+#[test]
+fn rejecting_a_corrupt_import_does_not_rewrite_the_saved_selection() {
+    let source = Fixture::new();
+    source.install("balanced");
+    let dest = Fixture::new();
+    dest.install("light");
+    let saved = json!({"active":{"id":"balanced"},"previous":{"id":"light"}});
+    dest.select(saved.clone());
+    let file = source.file("hy18q8");
+    let corrupt = vec![0; fs::metadata(&file).unwrap().len() as usize];
+    fs::write(file, corrupt).unwrap();
+    assert!(matches!(
+        dest.run("import", source.root.to_str().unwrap()),
+        Err(Error::Hash)
+    ));
+    assert_eq!(dest.state(), saved);
+    assert_eq!(dest.scan()["active"], "light");
+}
+
+#[test]
+fn only_approved_files_can_restore_a_trial_as_the_current_or_previous_selection() {
+    let f = Fixture::new();
+    let trial = "wmediumq5_hy18q4";
+    f.install("light");
+    let scan = f.install(trial);
+    let revision = &scan["paths"][trial]["revision"];
+    assert!(revision.is_string());
+    let approved = json!({"id":trial,"revision":revision});
+    for unapproved in [json!({"id":trial}), json!({"id":trial,"revision":"old"})] {
+        f.select(json!({"active":unapproved,"previous":{"id":"light"}}));
+        assert_eq!(f.scan()["active"], "light");
+        f.select(json!({"active":{"id":"balanced"},"previous":unapproved}));
+        assert_eq!(f.scan()["active"], "");
+    }
+    f.select(json!({"active":approved}));
+    assert_eq!(f.scan()["active"], trial);
+    assert_eq!(f.scan()["stale_selection"], false);
+    f.select(json!({"active":{"id":"balanced"},"previous":approved}));
+    assert_eq!(f.scan()["active"], trial);
+    f.install("balanced");
+    assert_eq!(f.state()["active"], approved);
+    let bytes = fs::read(f.file("wmediumq5")).unwrap();
+    fs::remove_file(f.file("wmediumq5")).unwrap();
+    write(&f.file("wmediumq5"), &bytes);
+    assert_ne!(f.scan()["active"], trial);
+}
+
+#[test]
+fn recommendation_eligibility_preserves_the_activated_files_across_promotion() {
+    let mut f = Fixture::new();
+    let id = "wsmallq8_hy18q4";
+    f.install("light");
+    let scan = f.install(id);
+    let revision = scan["paths"][id]["revision"].as_str().unwrap();
+    let selected = activation_record(profile(&scan, id), revision);
+    assert_eq!(selected, json!({"id":id, "revision":revision}));
+    f.select(json!({"active":selected,"previous":{"id":"light"}}));
+    let pair = f.data["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p["id"] == id)
+        .unwrap();
+    pair["access"] = "eligible".into();
+    assert!(recommendable(pair));
+    assert_eq!(activation_record(pair, revision), selected);
+    assert_eq!(f.scan()["active"], id);
+    // Replacing either shared component invalidates both active and fallback use.
+    let file = f.file("hy18q4");
+    let bytes = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    write(&file, bytes);
+    assert_ne!(f.scan()["paths"][id]["revision"], revision);
+    assert_eq!(f.scan()["active"], "light");
+    f.select(json!({"active":{"id":"balanced"},"previous":selected}));
+    assert_eq!(f.scan()["active"], "");
+}
+
+#[test]
+fn staged_small_repair_pins_the_fallback_before_replacement_and_after_restart() {
+    let f = Fixture::new();
+    let small = "wsmall_hy18q4";
+    f.install("light");
+    f.install(small);
+    f.select(json!({"active":{"id":small},"previous":{"id":"light"}}));
+    fs::remove_file(f.file("wsmall")).unwrap();
+    assert_eq!(f.scan()["active"], "light");
+    assert!(f.run("trial", small).is_err());
+
+    f.run("stage", small).unwrap();
+    assert_eq!(f.state()["active"]["id"], small);
+    let checked = Cell::new(false);
+    f.execute(&f.root, f.request("download", small), |event| {
+        if event["stage"] == "verifying" && !checked.replace(true) {
+            assert!(!f.file("wsmall").exists());
+            assert_eq!(f.state()["active"]["id"], "light");
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(checked.get());
+
+    let restarted = f.scan();
+    assert!(restarted["paths"][small].is_object());
+    assert_eq!(restarted["active"], "light");
+}
+
+#[test]
 fn installing_or_resuming_a_shared_component_cannot_revive_a_missing_default() {
     for id in ["balanced", "accurate"] {
         let f = Fixture::new();

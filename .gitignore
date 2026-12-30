@@ -50,6 +50,9 @@ __pycache__/
 !/docs/design/DEVICE_RECOMMENDATIONS.md
 !/docs/design/MEETING_QUALITY.md
 !/docs/design/MODEL_LAB.md
+!/docs/design/MODEL_DISCOVERY.md
+!/docs/design/MODEL_REGISTRY.md
+!/docs/design/MODEL_SCREENING.md
 !/docs/design/RUST_INFERENCE.md
 !/docs/design/TRANSLATION_TRIAL.md
 /tests/test_asr_score.py

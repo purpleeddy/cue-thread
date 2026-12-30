@@ -631,6 +631,18 @@ struct Voices {
     random: RandomState,
 }
 
+struct Candidate {
+    index: usize,
+    score: f32,
+    margin: f32,
+}
+
+impl Candidate {
+    fn known(&self) -> Option<usize> {
+        (self.score >= MATCH_THRESHOLD && self.margin >= MIN_MARGIN).then_some(self.index)
+    }
+}
+
 impl Voices {
     fn classify_long(
         &mut self,
@@ -641,23 +653,29 @@ impl Voices {
         extract: impl FnOnce(&[i16]) -> Result<Vec<f32>, String>,
     ) -> Result<Option<Profile>, String> {
         let consistent = similarity(&first, &last) >= MATCH_THRESHOLD;
-        // Only a final with three disjoint windows can check the middle.
-        // For consistent endpoints there must be another voice to compete.
-        if stage == Stage::Final
-            && pcm.len() >= PROFILE_WINDOW * 3
-            && (!consistent || self.profiles.len() >= 2)
+        let check_middle = stage == Stage::Final && pcm.len() >= PROFILE_WINDOW * 3;
+        // Similar endpoints can still identify different known voices. Avoid
+        // assigning or learning from their average on either preview or final.
+        let check_endpoints = if consistent {
+            self.profiles.len() >= 2
+        } else {
+            check_middle
+        };
+        if check_endpoints
+            && let Some(voice) = self.candidate(&first).known()
+            && let Some(other) = self.candidate(&last).known()
         {
-            let mut known = |v| self.classify_with_adaptation(v, Sample::KnownOnly, false);
-            if let Some(voice) = known(first.clone())
-                && known(last.clone()).as_ref() == Some(&voice)
-            {
+            if other != voice {
+                return Ok(None);
+            }
+            if check_middle {
                 let start = (pcm.len() - PROFILE_WINDOW) / 2;
-                let middle =
-                    normalize(extract(&pcm[start..start + PROFILE_WINDOW])?).and_then(known);
+                let middle = normalize(extract(&pcm[start..start + PROFILE_WINDOW])?)
+                    .and_then(|v| self.candidate(&v).known());
                 // Dissimilar endpoints need explicit confirmation. Never learn
                 // from a recovered voice or a confirmed switch and return.
                 if !consistent {
-                    return Ok(middle.filter(|p| *p == voice));
+                    return Ok((middle == Some(voice)).then(|| self.profiles[voice].0.clone()));
                 }
                 if middle.is_some_and(|p| p != voice) {
                     return Ok(None);
@@ -788,16 +806,11 @@ impl Voices {
         self.classify_with_adaptation(embedding, sample, true)
     }
 
-    fn classify_with_adaptation(
-        &mut self,
-        embedding: Vec<f32>,
-        sample: Sample,
-        adapt: bool,
-    ) -> Option<Profile> {
+    fn candidate(&self, embedding: &[f32]) -> Candidate {
         let mut best = (0, -1.0_f32);
         let mut next = -1.0_f32;
         for (index, (_, centroid)) in self.profiles.iter().enumerate() {
-            let score = similarity(centroid, &embedding);
+            let score = similarity(centroid, embedding);
             if score > best.1 {
                 next = best.1;
                 best = (index, score);
@@ -805,8 +818,22 @@ impl Voices {
                 next = score;
             }
         }
-        if best.1 >= MATCH_THRESHOLD && best.1 - next >= MIN_MARGIN {
-            let (profile, centroid) = &mut self.profiles[best.0];
+        Candidate {
+            index: best.0,
+            score: best.1,
+            margin: best.1 - next,
+        }
+    }
+
+    fn classify_with_adaptation(
+        &mut self,
+        embedding: Vec<f32>,
+        sample: Sample,
+        adapt: bool,
+    ) -> Option<Profile> {
+        let best = self.candidate(&embedding);
+        if let Some(index) = best.known() {
+            let (profile, centroid) = &mut self.profiles[index];
             if adapt {
                 let adapted = centroid
                     .iter()
@@ -821,17 +848,17 @@ impl Voices {
         }
         // A clear winner may be identified without updating its centroid.
         if matches!(sample, Sample::Full | Sample::Corroborated)
-            && best.1 >= CLEAR_MATCH_THRESHOLD
-            && best.1 - next >= CLEAR_MATCH_MARGIN
+            && best.score >= CLEAR_MATCH_THRESHOLD
+            && best.margin >= CLEAR_MATCH_MARGIN
         {
-            return Some(self.profiles[best.0].0.clone());
+            return Some(self.profiles[best.index].0.clone());
         }
         let cutoff = match sample {
             Sample::KnownOnly | Sample::Corroborated => return None,
             Sample::Brief => NEW_BRIEF_SPEAKER_THRESHOLD,
             Sample::Full => NEW_SPEAKER_THRESHOLD,
         };
-        if best.1 > cutoff || self.profiles.len() == MAX_PROFILES {
+        if best.score > cutoff || self.profiles.len() == MAX_PROFILES {
             return None;
         }
         let profile = self.new_profile();

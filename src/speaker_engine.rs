@@ -14,7 +14,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
 use std::process::{Child, Stdio};
@@ -62,26 +62,33 @@ impl SpeakerEngine {
         Self::open_with_timeline(Some(models), crate::models::model_root()?)
     }
 
+    pub(crate) fn model_path(store: &Path) -> Result<PathBuf, String> {
+        let component = store.join("components/speaker").join(MODEL_NAME);
+        if !store.join("speaker.invalid").exists()
+            && fs::metadata(&component).is_ok_and(|m| m.len() == MODEL_BYTES)
+        {
+            return Ok(component);
+        }
+        if store.join(".cuethread-store").exists() || store.join("speaker.legacy.invalid").exists()
+        {
+            return Err("화자 모델을 다시 설치하세요.".into());
+        }
+        let model = Self::legacy_release()?.join(MODEL_NAME);
+        if fs::metadata(&model).map(|m| m.len()).ok() != Some(MODEL_BYTES) {
+            return Err("화자 모델을 사용할 수 없습니다.".into());
+        }
+        Ok(model)
+    }
+
     fn open_with_timeline(
         timeline: Option<(PathBuf, PathBuf)>,
         store: PathBuf,
     ) -> Result<Self, String> {
-        let component = store.join("components/speaker").join(MODEL_NAME);
-        let model = if timeline.is_some()
-            || (!store.join("speaker.invalid").exists()
-                && fs::metadata(&component).is_ok_and(|m| m.len() == MODEL_BYTES))
-        {
-            component
-        } else if store.join(".cuethread-store").exists()
-            || store.join("speaker.legacy.invalid").exists()
-        {
-            return Err("화자 모델을 다시 설치하세요.".into());
+        let model = if timeline.is_some() {
+            store.join("components/speaker").join(MODEL_NAME)
         } else {
-            Self::legacy_release()?.join(MODEL_NAME)
+            Self::model_path(&store)?
         };
-        if timeline.is_none() && fs::metadata(&model).map(|m| m.len()).ok() != Some(MODEL_BYTES) {
-            return Err("화자 모델을 사용할 수 없습니다.".into());
-        }
         let speech_model = crate::experiments::OPTIONS
             .speech_vad
             .as_ref()

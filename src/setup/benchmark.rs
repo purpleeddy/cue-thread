@@ -1,5 +1,6 @@
 //! A paced local check of the selected route. Keep cold start separate from speech latency.
 mod clips;
+mod failure;
 use super::{Models, Result, performance::Context};
 use crate::{
     captions::{Captions, PreviewPolicy, Work},
@@ -10,11 +11,20 @@ use crate::{
 };
 pub(super) use clips::FINGERPRINT;
 use clips::{EN, KO};
+pub(super) use failure::{Failure, Stage};
 use serde::{Deserialize, Serialize};
 use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ContentIssue {
+    Recognition,
+    Translation,
+    Both,
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,12 +32,16 @@ pub(super) struct Sample {
     pub slow: bool,
     pub needs_review: bool,
     pub content_warning: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_issue: Option<ContentIssue>,
     pub asr_ratio: f64,
     pub source_ms: u64,
     pub first_ms: Option<u64>,
     pub request_ms: u64,
     pub final_request_ms: u64,
     pub final_asr_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_final_asr_ms: Option<u64>,
     pub final_ms: u64,
     pub warm_ms: u64,
     pub audio_ms: u64,
@@ -35,14 +49,42 @@ pub(super) struct Sample {
 }
 
 impl Sample {
+    // A missing source fact cannot also diagnose the translator. A control
+    // clip exercises recognition and passthrough only.
+    fn check_content(
+        &mut self,
+        clip: clips::Clip,
+        text: &str,
+        result: &str,
+        english: bool,
+        control: bool,
+    ) {
+        let issue = if !clip.matches(text, english == control) {
+            ContentIssue::Recognition
+        } else if !control && !clip.matches(result, english) {
+            ContentIssue::Translation
+        } else {
+            return;
+        };
+        self.content_warning = true;
+        self.content_issue = Some(match self.content_issue {
+            Some(previous) if previous != issue => ContentIssue::Both,
+            _ => issue,
+        });
+    }
+
     pub fn valid(&self) -> bool {
         self.asr_ratio > 0.
             && self.asr_ratio.is_finite()
             && self.source_ms > 0
             && self.request_ms > 0
             && self.final_asr_ms <= self.final_request_ms
+            && self
+                .peak_final_asr_ms
+                .is_none_or(|peak| (self.final_asr_ms..=self.final_ms).contains(&peak))
             && self.final_request_ms <= self.final_ms
             && self.first_ms.is_some_and(|ms| ms >= self.request_ms)
+            && (self.content_warning || self.content_issue.is_none())
             && (10_000..=20_000).contains(&self.audio_ms)
             && (2..=3).contains(&self.clips)
     }
@@ -55,10 +97,13 @@ impl Sample {
         end: Duration,
     ) {
         let lag = |t: Duration| t.saturating_sub(duration).as_millis() as u64;
+        // The slowest recognition and the slowest translation can be on different clips.
+        let asr_ms = lag(asr.min(request));
+        self.peak_final_asr_ms = Some(self.peak_final_asr_ms.unwrap_or_default().max(asr_ms));
         if lag(end) > self.final_ms {
             self.final_ms = lag(end);
             self.final_request_ms = lag(request);
-            self.final_asr_ms = lag(asr.min(request));
+            self.final_asr_ms = asr_ms;
         }
     }
 }
@@ -103,19 +148,29 @@ fn reviewed(result: Result<String>) -> Result<String> {
 
 // A language match alone does not make an unstable fragment visible. Feed
 // each hypothesis through the same draft selection used by a live meeting.
-fn first_preview(captions: &mut Captions, text: &str, end_ms: i64, now: Instant) -> Option<Work> {
-    let piece = Piece {
-        id: 1,
-        start_ms: 0,
-        end_ms,
-        finality: Finality::Draft,
-        text: text.to_owned(),
-    };
-    captions.ingest_piece(InputSource::System, &piece, Vec::new(), false, now);
-    captions.next_for_inputs(now, [true, false], false, PreviewPolicy::Baseline)
+fn first_preview(
+    captions: &mut Captions,
+    text: &str,
+    end_ms: Option<i64>,
+    now: Instant,
+) -> Option<Work> {
+    if let Some(end_ms) = end_ms {
+        let piece = Piece {
+            id: 1,
+            start_ms: 0,
+            end_ms,
+            finality: Finality::Draft,
+            text: text.to_owned(),
+        };
+        captions.ingest_piece(InputSource::System, &piece, Vec::new(), false, now);
+    }
+    // A debounce can expire while the recognizer buffers more audio.
+    captions
+        .next_for_inputs(now, [true, false], false, PreviewPolicy::Baseline)
+        .map(|(work, _)| work)
 }
 
-pub(super) fn run(models: &mut Models, context: Context) -> Result<Sample> {
+pub(super) fn run(models: &mut Models, context: Context) -> std::result::Result<Sample, Failure> {
     let context = context.sample();
     let english = context.target == Language::En;
     let auto = context.recognition == RecognitionMode::Auto;
@@ -123,13 +178,23 @@ pub(super) fn run(models: &mut Models, context: Context) -> Result<Sample> {
     models.set_bilingual_recognition(auto);
     models.set_korean_recognition(context.recognition == RecognitionMode::Ko);
     let cold = Instant::now();
-    models.stream_start()?;
+    // Both loaders use the same cached probe. Keep it inside cold start.
+    if let Some(issue) = Failure::runtime(&models.runtime_status()) {
+        return Err(issue);
+    }
+    models
+        .stream_start()
+        .map_err(|e| Stage::RecognitionLoad.failed(&e))?;
+    models
+        .prepare_translation()
+        .map_err(|e| Stage::TranslationLoad.failed(&e))?;
     let warmup = if english {
         "회의를 시작해 주세요."
     } else {
         "Please start the meeting."
     };
-    reviewed(translate_for_target(models, warmup, &[], true, english).0)?;
+    reviewed(translate_for_target(models, warmup, &[], true, english).0)
+        .map_err(|e| Stage::TranslationInference.failed(&e))?;
     let mut stats = Sample {
         warm_ms: cold.elapsed().as_millis() as u64,
         ..Sample::default()
@@ -143,7 +208,9 @@ pub(super) fn run(models: &mut Models, context: Context) -> Result<Sample> {
         .enumerate()
     {
         if i != 0 {
-            models.stream_start()?;
+            models
+                .stream_start()
+                .map_err(|e| Stage::RecognitionInference.failed(&e))?;
         }
         let control = i == translated.len();
         let data = pcm(clip.audio);
@@ -161,7 +228,9 @@ pub(super) fn run(models: &mut Models, context: Context) -> Result<Sample> {
             thread::sleep(due.saturating_sub(start.elapsed()));
             let last = sent == data.len();
             let tick = Instant::now();
-            let update = models.stream_append(chunk, last)?;
+            let update = models
+                .stream_append(chunk, last)
+                .map_err(|e| Stage::RecognitionInference.failed(&e))?;
             if !control {
                 // The preview blocks this probe but not the live ASR worker.
                 // Reconstruct the ASR queue from chunk arrivals and service times.
@@ -170,22 +239,31 @@ pub(super) fn run(models: &mut Models, context: Context) -> Result<Sample> {
                 asr_ready = asr_ready.max(due) + cost;
             }
             if last && (!update.is_final || update.text.trim().is_empty()) {
-                return Err("최종 음성 인식 결과가 없습니다. 모델을 재검사하세요.".into());
+                return Err(Failure::NO_TRANSCRIPT);
             }
             if update.text.trim().is_empty() {
                 continue;
             }
-            source.get_or_insert(start.elapsed());
-            text = update.text;
+            let end_ms = update.decoded_end_ms(due.as_millis() as i64);
+            if end_ms.is_some() {
+                source.get_or_insert(start.elapsed());
+                text = update.text;
+            }
             if !control
                 && !last
                 && first.is_none()
-                && let Some(mut work) =
-                    first_preview(&mut captions, &text, due.as_millis() as i64, Instant::now())
+                && let Some(mut work) = first_preview(&mut captions, &text, end_ms, Instant::now())
             {
                 let request = start.elapsed();
                 let (result, diagnostics) =
                     translate_for_target(models, &work.text, &[], false, english);
+                // A later successful final cannot recover timing lost to a
+                // worker restart. Ordinary draft rejections still go to captions.
+                if let Err(message) = &result
+                    && let Some(issue) = Stage::TranslationInference.timeout(message)
+                {
+                    return Err(issue);
+                }
                 work.diagnostics = diagnostics;
                 if result.as_ref().is_ok_and(|s| {
                     let flagged = work.diagnostics.review(&work.text, s).is_some();
@@ -198,7 +276,7 @@ pub(super) fn run(models: &mut Models, context: Context) -> Result<Sample> {
         }
         let request = start.elapsed();
         let (result, diagnostics) = translate_for_target(models, &text, &[], true, english);
-        let result = reviewed(result)?;
+        let result = reviewed(result).map_err(|e| Stage::TranslationInference.failed(&e))?;
         stats.needs_review |= !valid_pair(
             &text,
             &result,
@@ -209,8 +287,7 @@ pub(super) fn run(models: &mut Models, context: Context) -> Result<Sample> {
         let duration = Duration::from_micros((sent * 1_000_000 / 16000) as u64);
         let elapsed = start.elapsed();
         // Keep reference matching outside the measured interval.
-        stats.content_warning |= !clip.matches(&text, english == control)
-            || (!control && !clip.matches(&result, english));
+        stats.check_content(clip, &text, &result, english, control);
         stats.clips += 1;
         stats.audio_ms += duration.as_millis() as u64;
         // Same-language controls verify passthrough but never change speed estimates.
@@ -241,6 +318,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn draft_deadlines_use_the_same_failure_stage_as_a_final() {
+        use crate::models::{MT_LOAD_TIMEOUT_MESSAGE, MT_TIMEOUT_MESSAGE};
+        let draft = Stage::TranslationInference;
+        assert_eq!(
+            draft.timeout(MT_LOAD_TIMEOUT_MESSAGE),
+            Some(Stage::TranslationLoad.failed(MT_LOAD_TIMEOUT_MESSAGE))
+        );
+        assert_eq!(
+            draft.timeout(MT_TIMEOUT_MESSAGE),
+            Some(draft.failed(MT_TIMEOUT_MESSAGE))
+        );
+        assert_eq!(draft.timeout("unusable draft"), None);
+    }
+
+    #[test]
+    fn missing_facts_are_attributed_before_comparing_another_model() {
+        let source = "Three people were in the car. Nobody was hurt.";
+        let translation = "차에 세 명이 있었고 다친 사람은 없었습니다.";
+        let mut sample = Sample::default();
+        sample.check_content(EN[1], source, translation, false, false);
+        sample.check_content(
+            EN[1],
+            source,
+            "세 명 모두 부상을 입지 않았습니다.",
+            false,
+            false,
+        );
+        assert!(!sample.content_warning);
+        sample.check_content(EN[1], source, "차에 두 명이 있었습니다.", false, false);
+        assert_eq!(sample.content_issue, Some(ContentIssue::Translation));
+        let mut sample = Sample::default();
+        sample.check_content(
+            EN[1],
+            source,
+            "세 명 모두 무사하지 않았습니다.",
+            false,
+            false,
+        );
+        assert_eq!(sample.content_issue, Some(ContentIssue::Translation));
+        sample.check_content(EN[1], "Two people.", "", false, false);
+        assert_eq!(sample.content_issue, Some(ContentIssue::Both));
+
+        let mut control = Sample::default();
+        control.check_content(
+            KO[1],
+            "작별이 아니라 새로운 장애의 시작입니다.",
+            "",
+            false,
+            true,
+        );
+        assert_eq!(control.content_issue, Some(ContentIssue::Recognition));
+        control.check_content(
+            EN[1],
+            "Two people.",
+            "차에 두 명이 있었습니다.",
+            false,
+            false,
+        );
+        assert_eq!(control.content_issue, Some(ContentIssue::Recognition));
+        assert!(control.content_warning);
+        control.check_content(KO[0], "70km에서 100km", "60 km to 100 km", true, false);
+        assert_eq!(control.content_issue, Some(ContentIssue::Both));
+    }
+
+    #[test]
     fn benchmark_waits_for_a_translatable_korean_clause() {
         let mut captions = Captions::default();
         captions.english_target = true;
@@ -249,7 +391,7 @@ mod tests {
             first_preview(
                 &mut captions,
                 text,
-                ms as i64,
+                Some(ms as i64),
                 start + Duration::from_millis(ms),
             )
         };
@@ -257,6 +399,23 @@ mod tests {
         assert!(push("승인을 받기 전에는 배포하면 안", 2000).is_none());
         let work = push("승인을 받기 전에는 배포하면 안 됩니다.", 3000).unwrap();
         assert!(work.text.ends_with("안 됩니다."));
+    }
+
+    #[test]
+    fn buffered_audio_can_release_a_waiting_clause_but_cannot_confirm_a_prefix() {
+        let start = Instant::now();
+        for (text, ready) in [
+            ("All tests passed.", true),
+            ("We expect demand to rise", false),
+        ] {
+            let mut captions = Captions::default();
+            assert!(first_preview(&mut captions, text, Some(1500), start).is_none());
+            let later = start + Duration::from_millis(500);
+            assert_eq!(
+                first_preview(&mut captions, text, None, later).is_some(),
+                ready
+            );
+        }
     }
 
     #[test]
@@ -268,15 +427,19 @@ mod tests {
         assert_eq!(sample.final_ms, 1970);
         assert_eq!(sample.final_request_ms, 1820);
         assert_eq!(sample.final_asr_ms, 100);
+        assert_eq!(sample.peak_final_asr_ms, Some(1700));
     }
 
     #[test]
     fn quality_review_does_not_mark_the_engine_unavailable() {
-        assert!(
-            reviewed(Err(crate::translation::SCRIPT_REVIEW.into()))
-                .unwrap()
-                .is_empty()
-        );
+        for message in [
+            crate::translation::SCRIPT_REVIEW,
+            crate::translation::INVALID_KOREAN,
+            crate::translation::INVALID_ENGLISH,
+            crate::translation::INVALID_OUTPUT,
+        ] {
+            assert!(reviewed(Err(message.into())).unwrap().is_empty());
+        }
         assert!(reviewed(Err("engine failed".into())).is_err());
     }
 

@@ -1,8 +1,20 @@
 use super::*;
 use serde_json::json;
+impl Device {
+    fn display_tiers(&self, recommended: &str, current: &str) -> Vec<&'static str> {
+        let profiles = if self.cpu_only {
+            trial_profiles(self)
+        } else {
+            Vec::new()
+        };
+        Self::comparison_tiers(self.comparison_defaults(&profiles), recommended, current)
+    }
+}
+
 fn machine() -> Device {
     Device {
         cpu_only: false,
+        inference_limits: None,
         cpu: "test".into(),
         cores: 12,
         total: 24 * GIB,
@@ -27,6 +39,9 @@ fn profiles() -> Vec<Value> {
 
 fn observed(p: &mut Value, ratio: f64, first: u64, last: u64) {
     p["installed"] = true.into();
+    if p["evidence"].is_null() {
+        p["evidence"] = "sample".into();
+    }
     p["slow"] = (ratio >= 1. || first > 4500 || last > 2000).into();
     p["asr_ratio"] = ratio.into();
     p["first_ms"] = first.into();
@@ -38,6 +53,25 @@ fn grade(d: &Device, profiles: &mut [Value]) {
         d.assess_profile(p);
     }
     Device::annotate_related_profiles(profiles);
+}
+
+#[test]
+fn rejected_checks_never_lower_the_ram_floor_for_retesting() {
+    let mut d = machine();
+    d.available = 13 * GIB / 2;
+    let mut fast = json!({"id":"accurate","evidence":"sample"});
+    observed(&mut fast, 0.3, 1000, 300);
+    d.assess_profile(&mut fast);
+    assert_eq!(fast["memory_bytes"], 6 * GIB);
+    assert_eq!(fast["test_deferred"], false);
+    for flag in ["needs_review", "failed"] {
+        let mut rejected = fast.clone();
+        rejected["evidence"] = "unknown".into();
+        rejected[flag] = true.into();
+        d.assess_profile(&mut rejected);
+        assert_eq!(rejected["memory_bytes"], 7 * GIB);
+        assert_eq!(rejected["test_deferred"], true);
+    }
 }
 
 #[test]
@@ -76,7 +110,7 @@ fn measurements_override_estimates_but_missing_metal_is_inconclusive() {
     );
     d.gpu.clear();
     assert_eq!(d.suitability("light", &fast).0, "unknown");
-    assert!(d.recommend(&[], "", false, 0).1.contains("기기 다시 분석"));
+    assert!(d.recommend(&[], "", false, 0).1.contains("다시 분석"));
     d.cpu = "Intel(R) Core".into();
     assert_eq!(d.suitability("light", &Value::Null).0, "unsupported");
     assert_eq!(
@@ -90,7 +124,7 @@ fn measurements_override_estimates_but_missing_metal_is_inconclusive() {
 fn empty_device_probe_never_reports_zero_cores_or_load() {
     let d = Device::default();
     assert!(!d.overview().is_empty());
-    assert!(d.summary().contains("기기 다시 분석"));
+    assert!(d.summary().contains("다시 분석"));
     assert!(!d.summary().contains("0코어") && !d.summary().contains("0%"));
 }
 #[test]
@@ -149,7 +183,7 @@ fn current_pressure_names_the_resource_even_if_the_last_test_was_fast() {
 }
 
 #[test]
-fn measured_accurate_stays_third_as_available_memory_fluctuates() {
+fn measured_accurate_keeps_its_slot_as_available_memory_fluctuates() {
     let mut d = machine();
     let mut untested = full_catalog(&d);
     untested[3]["installed"] = true.into();
@@ -180,7 +214,7 @@ fn measured_accurate_stays_third_as_available_memory_fluctuates() {
         assert_eq!(tested[3]["load_warning"].as_str(), warning);
         assert_eq!(
             d.display_tiers(&id, "accurate"),
-            ["light", "balanced", "accurate", "advanced"]
+            ["light", "balanced", "efficient", "accurate"]
         );
     }
     d.available = 6 * GIB;
@@ -356,7 +390,7 @@ fn cpu_inference_uses_system_memory_and_samples_without_metal() {
     );
     let mut p = profiles();
     assert!(!d.summary().contains("Metal"));
-    assert_eq!(d.overview(), "Intel · 메모리 16GB\n약 10.0GB 사용 가능");
+    assert_eq!(d.overview(), "Intel · 메모리 16 GiB\n메모리 여유 10.0 GiB");
     assert_eq!(d.suitability("balanced", &Value::Null).0, "estimated_good");
     assert_eq!(d.suitability("efficient", &Value::Null).0, "possible_lag");
     assert_eq!(d.recommend(&p, "", false, 10).0, "balanced");
@@ -458,10 +492,7 @@ fn devices_get_four_sorted_choices_and_one_reachable_recommendation() {
         let all = full_catalog(&d);
         let (id, _) = d.recommend(&all, "", false, 12 * GIB);
         assert_eq!(id, expected);
-        assert_eq!(
-            d.display_tiers(&id, "")[3],
-            if ram < 32 { "advanced" } else { "maximum" }
-        );
+        assert_eq!(d.display_tiers(&id, ""), d.tiers());
         d.hot = true;
         assert!(d.recommend(&all, "", false, 12 * GIB).0.is_empty());
         assert_eq!(d.tiers()[3], top);
@@ -560,6 +591,17 @@ fn hardware_cache_ignores_transient_observations_but_detects_migration() {
     let cpu = d.hardware_key();
     d.gpu = "VRAM 4GB".into();
     assert_eq!(cpu, d.hardware_key());
+    d.inference_limits = Some((4, false));
+    let quota = d.hardware_key();
+    assert_ne!(cpu, quota);
+    d.inference_limits = Some((4, true));
+    let shared = d.hardware_key();
+    assert_ne!(quota, shared);
+    d.inference_limits = Some((0, true));
+    assert_ne!(cpu, d.hardware_key());
+    assert_ne!(shared, d.hardware_key());
+    d.inference_limits = Some((2, false));
+    assert_ne!(quota, d.hardware_key());
     d.total = 8 * GIB;
     assert_eq!(
         d.suitability("accurate", &json!({"slow":false,"final_ms":400}))
@@ -660,33 +702,19 @@ fn higher_quality_uses_the_best_tier_with_headroom() {
 }
 
 #[test]
-fn comparison_keeps_the_middle_recommendations_third_across_devices() {
-    for ram in [16, 32, 48] {
+fn comparisons_keep_system_tiers_when_selection_or_recommendation_moves() {
+    for (ram, expected) in [
+        (16, ["light", "balanced", "efficient", "accurate"]),
+        (32, ["light", "balanced", "accurate", "advanced"]),
+        (48, ["light", "accurate", "advanced", "maximum"]),
+    ] {
         let d = workstation(ram);
-        for expected in [
-            ["light", "balanced", "efficient", "accurate"],
-            ["light", "balanced", "accurate", "advanced"],
-            ["light", "accurate", "advanced", "maximum"],
-        ] {
-            for active in expected.into_iter().chain(["", "missing"]) {
-                assert_eq!(d.display_tiers(expected[2], active), expected);
+        for recommended in expected.into_iter().chain(["", "missing"]) {
+            for current in expected.into_iter().chain(["", "missing"]) {
+                assert_eq!(d.display_tiers(recommended, current), expected);
             }
         }
     }
-    let d = machine();
-    assert_eq!(
-        d.display_tiers("accurate", "efficient"),
-        ["light", "efficient", "accurate", "advanced"]
-    );
-    assert_eq!(
-        d.display_tiers("advanced", "balanced"),
-        ["light", "balanced", "advanced", "maximum"]
-    );
-    assert_eq!(
-        d.display_tiers("efficient", "maximum"),
-        ["light", "balanced", "efficient", "maximum"]
-    );
-    assert_eq!(d.suitability("advanced", &Value::Null).0, "possible_lag");
 }
 
 #[test]
@@ -712,26 +740,13 @@ fn comparisons_preserve_catalog_order_and_both_known_choices() {
                 for id in [recommended, active] {
                     assert_eq!(shown.contains(&id), rank(id).is_some());
                 }
-                match recommended {
-                    "light" => assert_eq!(shown[1], "balanced"),
-                    "balanced" => assert_eq!(&shown[1..3], ["balanced", "efficient"]),
-                    "efficient" | "accurate" | "advanced" => {
-                        assert_eq!(shown[2], recommended);
-                        let i = rank(recommended).unwrap();
-                        let higher = rank(active).filter(|&j| j > i).unwrap_or(i + 1);
-                        assert_eq!(shown[3], order[higher]);
-                    }
-                    "" | "missing" => {
-                        assert!(
-                            shown
-                                .iter()
-                                .all(|id| *id == active || defaults.contains(id))
-                        );
-                    }
-                    _ if catalog::PRESETS.contains(&active) || rank(active).is_none() => {
-                        assert_eq!(shown[3], recommended);
-                    }
-                    _ => (),
+                assert!(
+                    shown
+                        .iter()
+                        .all(|id| *id == active || *id == recommended || defaults.contains(id))
+                );
+                if defaults.contains(&active) && defaults.contains(&recommended) {
+                    assert_eq!(shown, defaults);
                 }
             }
         }
@@ -746,11 +761,11 @@ fn quick_switch_replaces_the_previous_comparison_on_either_side() {
     assert_eq!(switched, ["light", "balanced", "accurate", "turbo_hy18q8"]);
     assert_eq!(
         Device::comparison_tiers(switched, "accurate", "efficient"),
-        ["light", "efficient", "accurate", "advanced"]
+        ["light", "balanced", "efficient", "accurate"]
     );
     assert_eq!(
         Device::comparison_tiers(["missing", "light", "light", "turbo_hy18q8"], "", ""),
-        ["light", "balanced", "efficient", "accurate"]
+        ["turbo_hy18q8", "light"]
     );
 }
 
@@ -771,24 +786,98 @@ fn direct_variants_require_a_local_measurement_and_do_not_reorder_presets() {
 }
 
 #[test]
-fn portable_direct_pairs_keep_both_the_asr_and_shared_reserves() {
-    let catalog = catalog::test_catalog(true);
+fn portable_qwen_pairs_keep_preset_headroom_as_translator_size_increases() {
     let mut d = Device {
         cpu_only: true,
         budget: 0,
-        ..machine()
+        ..workstation(32)
     };
-    for (id, disk) in [
-        ("qwen06_hy7q4", 1_880_560_703u64 + 5_145_531_232),
-        ("qwen17_hy7iq2", 4_703_055_333u64 + 3_868_365_664),
-        ("wsmall_hy18q4", 190_085_487u64 + 1_348_432_160),
-    ] {
-        let bytes = catalog::runtime_bytes(&catalog, id).unwrap();
-        let reserve = if id.starts_with("qwen") { 3 } else { 2 };
-        d.available = disk + reserve * GIB - 1;
-        assert!(!d.direct_headroom(bytes), "{id}");
-        d.available += 1;
-        assert!(d.direct_headroom(bytes), "{id}");
+    let profiles = trial_profiles(&d);
+    let mt = |p: &Value| p["mt_bytes"].as_u64().unwrap();
+    for (asr, reference) in [("qwen06cpu", "balanced"), ("qwen17cpu", "accurate")] {
+        let mut pairs: Vec<_> = profiles.iter().filter(|p| p["qwen"] == asr).collect();
+        pairs.sort_by_key(|p| mt(p));
+        let anchor = pairs.iter().find(|p| p["id"] == reference).unwrap();
+        for tested in [false, true] {
+            let mut previous = 0;
+            for &p in &pairs {
+                let id = p["id"].as_str().unwrap();
+                let floor = d.memory_floor(id, tested).unwrap();
+                assert!(floor > previous, "{id} tested={tested}");
+                previous = floor;
+                if catalog::PRESETS.contains(&id) {
+                    continue;
+                }
+                let extra = mt(p) - mt(anchor);
+                assert_eq!(floor, d.memory_floor(reference, tested).unwrap() + extra);
+                let disk = p["asr_bytes"].as_u64().unwrap() + mt(p);
+                assert_eq!(p["runtime_bytes"], disk + GIB);
+                assert!(floor >= disk + 3 * GIB);
+
+                let mut pair = p.clone();
+                if tested {
+                    observed(&mut pair, 0.3, 1400, 600);
+                }
+                for (free, ready) in [(floor - 1, false), (floor, true)] {
+                    d.available = free;
+                    d.assess_profile(&mut pair);
+                    assert_eq!(pair["memory_bytes"], floor);
+                    assert_eq!(pair["test_deferred"], !ready);
+                    let healthy = if tested { "measured_good" } else { "unknown" };
+                    assert_eq!(
+                        pair["suitability"],
+                        if ready { healthy } else { "possible_lag" }
+                    );
+                    assert_eq!(d.can_test_now(id, tested, true), ready);
+                    assert_eq!(d.fits_system(id, &pair), tested);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn portable_qwen_recovery_trial_needs_the_full_initial_budget() {
+    let mut d = Device {
+        cpu_only: true,
+        ..workstation(32)
+    };
+    let mut profiles = trial_profiles(&d);
+    let active = profiles.iter_mut().find(|p| p["id"] == "advanced").unwrap();
+    observed(active, 0.3, 1700, 1610);
+    grade(&d, &mut profiles);
+    let id = "qwen17_hy7iq2";
+    let initial = d.memory_floor(id, false).unwrap();
+    let measured = d.memory_floor(id, true).unwrap();
+    let trial = |d: &Device| d.trial_candidate(&profiles, "advanced", "", 32 * GIB);
+    d.available = initial;
+    assert_eq!(trial(&d), Some((id, "translation")));
+    d.available -= 1;
+    assert_eq!(trial(&d), None);
+    assert!(d.can_test_now(id, true, true));
+    d.total = 12 * GIB;
+    d.available = 11 * GIB;
+    assert_eq!(d.test_memory(id, false), (Some(initial), true));
+    assert_eq!(d.test_memory(id, true), (Some(measured), true));
+}
+
+#[test]
+fn whisper_and_metal_direct_pairs_keep_their_original_reserves() {
+    for cpu_only in [false, true] {
+        let d = Device {
+            cpu_only,
+            ..machine()
+        };
+        for p in trial_profiles(&d) {
+            let id = p["id"].as_str().unwrap();
+            if catalog::PRESETS.contains(&id) || (cpu_only && p["recognizer_kind"] != "whisper") {
+                continue;
+            }
+            let disk = p["asr_bytes"].as_u64().unwrap() + p["mt_bytes"].as_u64().unwrap();
+            for tested in [false, true] {
+                assert_eq!(d.memory_floor(id, tested), Some(disk + 2 * GIB), "{id}");
+            }
+        }
     }
 }
 
@@ -876,6 +965,37 @@ fn recovery_prefers_tested_alternatives_even_outside_the_carousel() {
     let shown = d.display_tiers(&id, "light");
     assert_eq!(shown.len(), 4);
     assert!(shown.contains(&custom) && shown.contains(&"light"));
+}
+
+#[test]
+fn compact_pairs_with_nearly_equal_final_lag_favor_an_earlier_first_translation() {
+    let d = Device {
+        cpu_only: true,
+        cores: 4,
+        total: 8 * GIB,
+        available: 5 * GIB,
+        ..machine()
+    };
+    let tick = crate::TICK.as_millis() as u64;
+    let fast_start = "turbo_hy18q4";
+    let fast_end = "wsmall_hy18q4";
+    let mut p = trial_profiles(&d);
+    for (delay, expected) in [(0, fast_start), (tick - 1, fast_start), (tick, fast_end)] {
+        for row in &mut p {
+            if row["id"] == fast_start {
+                observed(row, 0.35, 1400, 500 + delay);
+            } else if row["id"] == fast_end {
+                observed(row, 0.27, 3100, 500);
+            }
+        }
+        grade(&d, &mut p);
+        for _ in 0..2 {
+            assert_eq!(d.system_recommendation(&p, "").0, expected);
+            assert_eq!(d.recommend(&p, "", false, 0).0, expected);
+            assert_eq!(d.system_recommendation(&p, fast_end).0, fast_end);
+            p.reverse();
+        }
+    }
 }
 
 #[test]
@@ -1073,7 +1193,7 @@ fn first_install_matrix_uses_the_target_catalog_and_never_promotes_an_unsafe_pai
                                 assert!(available >= 7 && cores >= 4 && rank <= 2 && load < 0.65);
                             }
                             let shown = d.display_tiers(&id, "");
-                            assert_eq!(shown.len(), 4);
+                            assert!((3..=4).contains(&shown.len()));
                             assert!(shown.contains(&id.as_str()));
                         }
                     }
@@ -1088,21 +1208,59 @@ fn trial_profiles(d: &Device) -> Vec<Value> {
     let catalog = catalog::test_catalog(d.cpu_only);
     let mut list = catalog["profiles"].as_array().unwrap().clone();
     for p in &mut list {
-        for (key, field) in [("qwen", "asr_bytes"), ("hy", "mt_bytes")] {
-            let bytes: u64 = catalog["components"][p[key].as_str().unwrap()]["files"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|f| f["size"].as_u64().unwrap())
-                .sum();
-            p[field] = bytes.into();
-        }
+        catalog::annotate(&catalog, p).unwrap();
         p["required_bytes"] =
             (p["asr_bytes"].as_u64().unwrap() + p["mt_bytes"].as_u64().unwrap()).into();
         p["available"] = true.into();
     }
     grade(d, &mut list);
     list
+}
+
+#[test]
+fn a_computer_below_the_smallest_floor_gets_no_install_prompt() {
+    let d = Device {
+        cpu_only: true,
+        cores: 4,
+        total: 3 * GIB,
+        available: 2 * GIB,
+        ..machine()
+    };
+    let p = trial_profiles(&d);
+    let (id, reason) = d.system_recommendation(&p, "");
+    assert!(id.is_empty());
+    assert!(reason.contains("전체 메모리"));
+    assert!(d.comparison_defaults(&p).is_empty());
+    assert!(d.comparison(&p, "", &id, 64 * GIB).trial.is_empty());
+}
+
+#[test]
+fn slow_small_retest_on_a_compact_pc_prompts_recovery() {
+    let d = Device {
+        cpu_only: true,
+        cores: 4,
+        total: 8 * GIB,
+        available: 5 * GIB,
+        ..machine()
+    };
+    let small = "wsmall_hy18q4";
+    let mut p = trial_profiles(&d);
+    let (id, reason) = d.system_recommendation(&p, "");
+    assert!(id.is_empty());
+    assert!(reason.contains("메모리를 적게"));
+    let i = p.iter().position(|row| row["id"] == small).unwrap();
+    observed(&mut p[i], 0.4, 1500, 580);
+    grade(&d, &mut p);
+    assert_eq!(d.system_recommendation(&p, small).0, small);
+
+    observed(&mut p[i], 1.2, 1500, 580);
+    grade(&d, &mut p);
+    let (id, reason) = d.system_recommendation(&p, small);
+    assert!(id.is_empty());
+    assert!(reason.contains("다시 측정"));
+    let comparison = d.comparison(&p, small, &id, 32 * GIB);
+    assert!(comparison.trial.is_empty());
+    assert!(comparison.alternative.is_empty());
 }
 
 #[test]
@@ -1138,22 +1296,24 @@ fn small_stays_visible_on_low_end_pcs_when_a_trial_is_unsafe() {
         let trial = d.trial_candidate(&profiles, "", &rec, disk * GIB);
         assert_eq!(rec, expected);
         assert_eq!(trial, expect_trial.then_some((small, "memory")));
-        let tiers = Device::include_alternatives(
-            d.display_tiers(&rec, ""),
-            &rec,
-            "",
-            trial.unwrap_or_default().0,
-            d.memory_saver(),
-            &profiles,
-        );
-        assert_eq!(tiers, [small, "light", "balanced"]);
+        let defaults = d.comparison_defaults(&profiles);
+        assert_eq!(defaults, [small, "wsmall_hy18q8", "turbo_hy18q4"]);
+        let tiers = Device::comparison_tiers(defaults, &rec, "");
+        assert_eq!(tiers.first().copied(), Some(small));
+        assert_eq!(tiers.contains(&"light"), !rec.is_empty());
+        assert!(!tiers.contains(&"balanced"));
     }
     d.total = 16 * GIB;
-    assert_eq!(d.memory_saver(), "");
-    d.available = 3 * GIB;
-    assert_eq!(d.memory_saver(), small);
-    d.cpu_only = false;
-    assert_eq!(d.memory_saver(), "");
+    for cpu_only in [true, false] {
+        d.cpu_only = cpu_only;
+        for free in [3, 14] {
+            d.available = free * GIB;
+            assert_eq!(
+                d.comparison_defaults(&trial_profiles(&d)).contains(&small),
+                cpu_only
+            );
+        }
+    }
 }
 
 #[test]
@@ -1242,6 +1402,222 @@ fn trial_is_optional_and_does_not_turn_small_into_an_estimate() {
 }
 
 #[test]
+fn additional_whisper_variants_can_only_suggest_testing_the_compact_recognizer() {
+    let d = workstation(48);
+    for id in ["wsmallq8", "wmediumq5", "turboq5"] {
+        let mut p = trial_profiles(&d);
+        let key = format!("{id}_hy18q4");
+        let current = p.iter_mut().find(|v| v["id"] == key).unwrap();
+        current["access"] = "eligible".into();
+        observed(current, 0.92, 1700, 1700);
+        grade(&d, &mut p);
+        assert!(d.recommend(&p, &key, false, 32 * GIB).0.is_empty());
+        assert_eq!(
+            d.trial_candidate(&p, &key, "", 32 * GIB),
+            Some(("wsmall_hy18q4", "recognition"))
+        );
+    }
+}
+
+fn compact_pc() -> Device {
+    Device {
+        cpu_only: true,
+        cores: 4,
+        total: 8 * GIB,
+        available: 5 * GIB,
+        ..machine()
+    }
+}
+
+#[test]
+fn eligible_pairs_need_complete_local_measurements_before_activation() {
+    let d = compact_pc();
+    let mut list = trial_profiles(&d);
+    let pair = list
+        .iter_mut()
+        .find(|p| p["id"] == "wsmallq8_hy18q4")
+        .unwrap();
+    pair["access"] = "eligible".into();
+    observed(pair, 0.4, 1200, 500);
+    d.assess_profile(pair);
+    assert_eq!(pair["test_first"], false);
+    pair["first_ms"] = Value::Null;
+    d.assess_profile(pair);
+    assert_eq!(pair["test_first"], true);
+}
+
+#[test]
+fn manual_pairs_need_a_complete_check_and_never_drive_device_advice() {
+    for d in [compact_pc(), workstation(48)] {
+        let mut list = trial_profiles(&d);
+        let expected = d.system_recommendation(&list, "");
+        let defaults = d.comparison_defaults(&list);
+        let mut checked = 0;
+        for p in list.iter_mut().filter(|p| p["access"] == "experimental") {
+            checked += 1;
+            assert_eq!(p["test_first"], true);
+            assert!(!defaults.contains(&p["id"].as_str().unwrap()));
+            observed(p, 0.2, 900, 250);
+            p["evidence"] = "usage".into();
+            for (key, value) in [
+                ("installed", json!(false)),
+                ("expired", json!(true)),
+                ("failed", json!(true)),
+                ("needs_review", json!(true)),
+                ("asr_ratio", json!(0.)),
+                ("first_ms", Value::Null),
+                ("final_ms", Value::Null),
+            ] {
+                let mut partial = p.clone();
+                partial[key] = value;
+                d.assess_profile(&mut partial);
+                assert_eq!(partial["test_first"], true, "{key}");
+            }
+        }
+        assert_eq!(checked, 6);
+        for access in ["experimental", "manual", "unknown"] {
+            for p in list.iter_mut().filter(|p| p.get("access").is_some()) {
+                p["access"] = access.into();
+            }
+            grade(&d, &mut list);
+            for p in list.iter().filter(|p| p["access"] == access) {
+                let id = p["id"].as_str().unwrap();
+                assert_eq!(p["test_first"], false);
+                assert!(!recommendation::reliable(p, &list));
+                assert_eq!(d.system_recommendation(&list, id), expected);
+                assert_eq!(d.recommend(&list, id, true, 32 * GIB).0, expected.0);
+                let comparison = d.comparison(&list, id, &expected.0, 32 * GIB);
+                assert_ne!(comparison.trial, id);
+                assert!(comparison.alternative.is_empty());
+                assert!(Device::comparison_tiers(defaults.clone(), &expected.0, id).contains(&id));
+            }
+            assert_eq!(d.comparison_defaults(&list), defaults);
+        }
+    }
+}
+
+#[test]
+fn manual_warnings_cannot_suppress_an_eligible_neighbor_or_infer_a_bottleneck() {
+    let d = compact_pc();
+    let mut list = trial_profiles(&d);
+    let manual = "wsmall_hy18q8";
+    let p = list.iter_mut().find(|p| p["id"] == manual).unwrap();
+    observed(p, 0.9, 2100, 1200);
+    p["access"] = "manual".into();
+    p["usage_warning"] = "recognition".into();
+    p["content_warning"] = true.into();
+    p["content_issue"] = "recognition".into();
+    grade(&d, &mut list);
+    let small = "wsmall_hy18q4";
+    let p = list.iter().find(|p| p["id"] == small).unwrap();
+    assert!(p["related_warning"].is_null());
+    assert_eq!(d.memory_saver(&list, &d.comparison_defaults(&list)), small);
+    assert_eq!(
+        d.system_recommendation(&list, manual),
+        d.system_recommendation(&list, "")
+    );
+    assert_eq!(
+        d.trial_candidate(&list, manual, "", 32 * GIB),
+        Some((small, "memory"))
+    );
+}
+
+#[test]
+fn qualified_whisper_upgrades_need_matching_local_timings_and_keep_stable_advice() {
+    let d = compact_pc();
+    let tick = crate::TICK.as_millis() as u64;
+    for asr in ["wsmallq8", "wmediumq5", "turboq5"] {
+        for mt in ["hy18q4", "hy18q8"] {
+            let base = format!("wsmall_{mt}");
+            let next = format!("{asr}_{mt}");
+            let mut list = trial_profiles(&d);
+            let i = list.iter().position(|p| p["id"] == base).unwrap();
+            let j = list.iter().position(|p| p["id"] == next).unwrap();
+            list[j]["access"] = "eligible".into();
+            let defaults = d.comparison_defaults(&list);
+            assert_eq!(defaults.len(), 3);
+            assert_eq!(defaults.contains(&next.as_str()), mt == "hy18q4");
+            assert_eq!(d.memory_saver(&list, &defaults), "wsmall_hy18q4");
+            assert!(d.system_recommendation(&list, "").0.is_empty());
+            observed(&mut list[i], 0.34, 1500, 500);
+            grade(&d, &mut list);
+            let rec = d.system_recommendation(&list, &base).0;
+            assert_eq!(rec, base);
+            let c = d.comparison(&list, &base, &rec, 32 * GIB);
+            assert_eq!((c.trial, c.trial_reason), (next.as_str(), "upgrade"));
+            assert!(d.comparison(&list, &base, &rec, 0).trial.is_empty());
+            for (first, last) in [(tick, 0), (0, tick)] {
+                observed(&mut list[j], 0.4, 1500 + first, 500 + last);
+                grade(&d, &mut list);
+                assert_eq!(d.system_recommendation(&list, &base).0, base);
+            }
+            observed(&mut list[j], 0.4, 1500 + tick - 1, 500 + tick - 1);
+            for (available, load) in [(5, 0.2), (2, 0.2), (5, 0.85), (0, -1.)] {
+                let pc = Device {
+                    available: available * GIB,
+                    load,
+                    ..d.clone()
+                };
+                grade(&pc, &mut list);
+                assert_eq!(pc.system_recommendation(&list, &base).0, next);
+                assert_eq!(pc.comparison_defaults(&list), defaults);
+                let ready = pc.recommend(&list, &base, false, 0).0;
+                assert_eq!(
+                    ready,
+                    if available == 5 && load == 0.2 {
+                        next.as_str()
+                    } else {
+                        ""
+                    }
+                );
+            }
+            list[i]["evidence"] = "usage".into();
+            grade(&d, &mut list);
+            assert_eq!(d.system_recommendation(&list, &base).0, base);
+        }
+    }
+}
+
+#[test]
+fn a_qualified_whisper_comparison_keeps_the_other_stage_and_checks_each_pair() {
+    let d = compact_pc();
+    let mut list = trial_profiles(&d);
+    let current = "wmediumq5_hy18q8";
+    let translation = "wmediumq5_hy18q4";
+    let recognition = "turboq5_hy18q8";
+    let i = list.iter().position(|p| p["id"] == current).unwrap();
+    let j = list.iter().position(|p| p["id"] == translation).unwrap();
+    let k = list.iter().position(|p| p["id"] == recognition).unwrap();
+    list[i]["access"] = "eligible".into();
+    list[k]["access"] = "eligible".into();
+    observed(&mut list[i], 0.3, 1300, 1800);
+    let trial = |list: &[Value]| d.trial_candidate(list, current, "", 32 * GIB);
+    grade(&d, &mut list);
+    assert_eq!(trial(&list), None);
+    list[j]["access"] = "eligible".into();
+    assert_eq!(trial(&list), Some((translation, "translation")));
+    observed(&mut list[i], 0.3, 1300, 500);
+    list[i]["content_warning"] = true.into();
+    list[i]["content_issue"] = "recognition".into();
+    grade(&d, &mut list);
+    assert_eq!(trial(&list), Some((recognition, "check_recognition")));
+    list[k]["failed"] = true.into();
+    assert_eq!(trial(&list), Some(("turbo_hy18q8", "check_recognition")));
+}
+
+#[test]
+fn an_offline_only_pair_can_stay_installed_without_being_recommended() {
+    let d = workstation(48);
+    let mut p = trial_profiles(&d);
+    observed(&mut p[0], 0.44, 1300, 590);
+    grade(&d, &mut p);
+    assert!(recommendation::reliable(&p[0], &p));
+    p[0]["offline_only"] = true.into();
+    assert!(!recommendation::reliable(&p[0], &p));
+    assert_ne!(d.system_recommendation(&p, "light").0, "light");
+}
+
+#[test]
 fn trial_changes_only_the_slow_stage_and_never_promotes_a_failed_pair() {
     let mut d = workstation(48);
     let mut p = trial_profiles(&d);
@@ -1314,16 +1690,11 @@ fn trial_uses_current_resources_and_constrains_every_comparison() {
                         assert!(cores >= 4);
                         assert!(!cpu_only || !id.contains("lite"));
                         for current in ["", "wsmall_hy18q8", "maximum"] {
-                            let rows = Device::include_alternatives(
-                                d.display_tiers(&rec, current),
-                                &rec,
-                                current,
-                                id,
-                                d.memory_saver(),
-                                &p,
-                            );
+                            let defaults = d.comparison_defaults(&p);
+                            let rows =
+                                Device::comparison_tiers(defaults.iter().copied(), &rec, current);
                             assert!((3..=4).contains(&rows.len()));
-                            for must in ["light", current, rec.as_str(), id] {
+                            for must in [defaults[0], current, rec.as_str()] {
                                 assert!(must.is_empty() || rows.contains(&must));
                             }
                             assert_eq!(
@@ -1524,4 +1895,672 @@ fn a_fast_but_inaccurate_sample_does_not_become_a_speed_diagnosis() {
     p[id]["content_warning"] = false.into();
     grade(&d, &mut p);
     assert_eq!(d.recommend(&p, "", false, 20 * GIB).0, "accurate");
+}
+
+#[test]
+fn system_recommendation_ignores_temporary_load_and_probe_variation() {
+    let mut scenarios = 0;
+    for (cpu_only, total, cores, expected) in [
+        (false, 8, 8, "light"),
+        (false, 12, 8, "balanced"),
+        (false, 16, 8, "accurate"),
+        (false, 24, 14, "accurate"),
+        (false, 32, 12, "advanced"),
+        (false, 48, 16, "maximum"),
+        (true, 8, 4, ""),
+        (true, 12, 4, "light"),
+        (true, 16, 8, "balanced"),
+        (true, 64, 16, "balanced"),
+    ] {
+        let mut d = Device {
+            cpu_only,
+            cores,
+            ..workstation(total)
+        };
+        let mut list = trial_profiles(&d);
+        let mut fixed = None;
+        for available in [0, 1, 3, 4, 5, 6, 7, 8, 12, 32] {
+            for load in [-1., 0., 0.49, 0.66, 0.85, 1.] {
+                for pressure in [1, 2, 4] {
+                    for (hot, bandwidth, cpu_ns) in [
+                        (false, 0., 0),
+                        (false, 10., 6_000_000),
+                        (false, 185., 1_000_000),
+                        (true, 190., 2_000_000),
+                    ] {
+                        d.available = available.min(total) * GIB;
+                        d.load = load;
+                        d.pressure = pressure;
+                        d.hot = hot;
+                        d.bandwidth = bandwidth;
+                        d.cpu_ns = cpu_ns;
+                        grade(&d, &mut list);
+                        let (id, reason) = d.system_recommendation(&list, "");
+                        assert_eq!(id, expected, "{d:?}");
+                        let tiers = Device::comparison_tiers(d.comparison_defaults(&list), &id, "");
+                        if total == 8 && cpu_only {
+                            assert_eq!(tiers, ["wsmall_hy18q4", "wsmall_hy18q8", "turbo_hy18q4"]);
+                        }
+                        assert_eq!(d.speaker_default(), total >= 12);
+                        let actions: Vec<_> = list
+                            .iter()
+                            .map(|p| p["test_first"].as_bool().unwrap())
+                            .collect();
+                        if total == 8 && cpu_only {
+                            assert!(
+                                list.iter().find(|p| p["id"] == "wsmall_hy18q4").unwrap()["test_first"]
+                                    == true
+                            );
+                        }
+                        let plan = (reason, tiers, actions);
+                        assert_eq!(fixed.get_or_insert_with(|| plan.clone()), &plan);
+                        scenarios += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("{scenarios} stable system recommendations across load, RAM, pressure and probes");
+}
+
+#[test]
+fn verified_evidence_can_change_the_system_pick_but_a_load_warning_cannot() {
+    let mut d = machine();
+    let mut list = trial_profiles(&d);
+    observed(&mut list[1], 0.3, 1350, 420);
+    list[1]["evidence"] = "usage".into();
+    for (available, load, pressure) in [(15, 0.1, 1), (2, 0.99, 4), (0, -1., 0)] {
+        d.available = available * GIB;
+        d.load = load;
+        d.pressure = pressure;
+        grade(&d, &mut list);
+        assert_eq!(d.system_recommendation(&list, "balanced").0, "balanced");
+        assert_eq!(
+            d.recommend(&list, "balanced", false, 0).0,
+            if available == 15 { "balanced" } else { "" }
+        );
+        for field in [
+            "usage_warning",
+            "needs_review",
+            "content_warning",
+            "failed",
+            "slow",
+        ] {
+            let saved = list[1][field].clone();
+            list[1][field] = if field == "usage_warning" {
+                "recognition".into()
+            } else {
+                true.into()
+            };
+            assert_ne!(
+                d.system_recommendation(&list, "balanced").0,
+                "balanced",
+                "{field}"
+            );
+            list[1][field] = saved;
+        }
+    }
+    assert_eq!(Device::default().system_recommendation(&list, "").0, "");
+    d.gpu.clear();
+    assert_eq!(d.system_recommendation(&list, "").0, "");
+}
+
+#[test]
+fn compact_header_keeps_the_processor_model_and_original_diagnostics() {
+    let d = Device {
+        cpu: "Intel(R) Core(TM) i5-10210U CPU @ 1.60GHz".into(),
+        cpu_only: true,
+        ..workstation(8)
+    };
+    assert_eq!(
+        d.overview().lines().next(),
+        Some("Intel Core i5-10210U · 메모리 8 GiB")
+    );
+    assert!(d.summary().starts_with(&d.cpu));
+}
+
+#[test]
+fn free_memory_display_never_rounds_up_across_a_preset_threshold() {
+    let mut d = workstation(24);
+    for (free, expected) in [
+        (1, "<0.1 GiB"),
+        (7 * GIB - 1, "6.9 GiB"),
+        (7 * GIB, "7.0 GiB"),
+    ] {
+        d.available = free;
+        assert!(d.overview().ends_with(&format!("메모리 여유 {expected}")));
+        assert!(
+            d.summary()
+                .contains(&format!("GPU 공유 여유 추정 {expected}"))
+        );
+    }
+}
+
+#[test]
+fn missing_live_counters_preserve_the_machine_and_prevent_trials() {
+    let mut d = Device {
+        cpu_only: true,
+        cpu: "Intel".into(),
+        ..workstation(16)
+    };
+    let key = d.hardware_key();
+    for (available, load) in [(0, -1.), (19, 0.1), (13, -1.)] {
+        d.available = available * GIB;
+        d.load = load;
+        let profiles = trial_profiles(&d);
+        assert!(d.overview().starts_with("Intel · 메모리 16 GiB"));
+        assert!(d.summary().contains("Intel · CPU"));
+        assert!(!d.summary().contains("19.0 GiB"));
+        assert_eq!(key, d.hardware_key());
+        assert!(d.current_warning().is_some());
+        assert_eq!(d.system_recommendation(&profiles, "").0, "balanced");
+        assert!(
+            d.trial_candidate(&profiles, "", "balanced", 64 * GIB)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn cpu_comparisons_allow_room_for_the_system_before_a_first_test() {
+    let small = "wsmall_hy18q4";
+    let compact = [small, "wsmall_hy18q8", "turbo_hy18q4"];
+    let mut d = Device {
+        cpu_only: true,
+        cores: 4,
+        ..workstation(12)
+    };
+    for (total, expected, defaults) in [
+        (8 * GIB - GIB / 4, "", &compact[..]),
+        (8 * GIB, "", &compact),
+        (9 * GIB - 1, "", &compact),
+        (9 * GIB, "light", &[small, "turbo_hy18q4", "light"]),
+        (10 * GIB, "light", &[small, "turbo_hy18q4", "light"]),
+        (11 * GIB, "light", &[small, "light", "balanced"]),
+        (12 * GIB, "light", &[small, "light", "balanced"]),
+        (13 * GIB, "light", &[small, "light", "balanced"]),
+        (14 * GIB, "light", &[small, "light", "balanced"]),
+        (
+            15 * GIB,
+            "light",
+            &[small, "light", "balanced", "efficient"],
+        ),
+        (
+            16 * GIB,
+            "light",
+            &[small, "light", "balanced", "efficient"],
+        ),
+        (
+            17 * GIB,
+            "light",
+            &[small, "light", "balanced", "efficient"],
+        ),
+    ] {
+        d.total = total;
+        for (free, load) in [(4 * GIB, 0.1), (4 * GIB, 0.9), (0, 0.2), (0, -1.)] {
+            d.available = free;
+            d.load = load;
+            let profiles = trial_profiles(&d);
+            let (choice, _) = d.system_recommendation(&profiles, "");
+            assert_eq!(choice, expected);
+            let visible = Device::comparison_tiers(d.comparison_defaults(&profiles), &choice, "");
+            assert_eq!(visible, defaults, "{d:?}");
+            for id in &visible {
+                let p = profiles.iter().find(|p| p["id"] == *id).unwrap();
+                assert_ne!(p["test_blocked"], true);
+                assert!(p["memory_bytes"].as_u64().unwrap() <= d.total);
+                if !catalog::PRESETS.contains(id) {
+                    assert_eq!(p["test_first"], true);
+                }
+            }
+            assert_eq!(d.current_warning().is_none(), free > 0 && load < 0.65);
+        }
+    }
+}
+
+#[test]
+fn cpu_comparison_distinguishes_a_ready_setup_from_an_optional_test() {
+    let small = "wsmall_hy18q4";
+    for (ram, cores, expected) in [
+        (8, 4, ""),
+        (12, 4, "light"),
+        (16, 4, "light"),
+        (16, 6, "balanced"),
+    ] {
+        let mut d = Device {
+            cpu_only: true,
+            cores,
+            gpu: "NVIDIA GeForce MX250".into(),
+            ..workstation(ram)
+        };
+        let mut fixed = None;
+        for (available, load) in [
+            (4, 0.1),
+            (7, 0.1),
+            (9, 0.1),
+            (4, 0.65),
+            (4, -1.),
+            (0, 0.1),
+            (3, 0.1),
+        ] {
+            d.available = available * GIB;
+            d.load = load;
+            let p = trial_profiles(&d);
+            let rec = d.system_recommendation(&p, "").0;
+            assert_eq!(rec, expected);
+            let defaults = d.comparison_defaults(&p);
+            let start = d.memory_saver(&p, &defaults);
+            if cores == 4 {
+                assert_eq!(start, small);
+            }
+            let tiers = Device::comparison_tiers(defaults, &rec, "");
+            assert_eq!(fixed.get_or_insert((start, tiers.clone())), &(start, tiers));
+            let choice = d.comparison(&p, "", &rec, 64 * GIB);
+            if available == 4 && load == 0.1 {
+                assert_eq!((choice.trial, choice.trial_reason), (small, "memory"));
+                assert!(d.comparison(&p, "", &rec, GIB).trial.is_empty());
+            } else {
+                assert_eq!(choice.trial, "", "{d:?}");
+            }
+            let ready = if available == 7 && expected == "balanced" {
+                "light"
+            } else {
+                ""
+            };
+            assert_eq!(choice.alternative, ready, "{d:?}");
+        }
+        d.available = 4 * GIB;
+        let mut p = trial_profiles(&d);
+        let pair = p.iter_mut().find(|p| p["id"] == small).unwrap();
+        observed(pair, 0.45, 1700, 760);
+        pair["evidence"] = "sample".into();
+        grade(&d, &mut p);
+        let rec = d.system_recommendation(&p, "").0;
+        let choice = d.comparison(&p, "", &rec, 0);
+        assert!(choice.trial.is_empty());
+        assert_eq!(choice.alternative, if ram == 8 { "" } else { small });
+        assert_eq!(rec, if ram == 8 { small } else { expected });
+    }
+}
+
+#[test]
+fn compact_first_test_excludes_known_risks_even_after_deselection() {
+    let d = Device {
+        cpu_only: true,
+        cores: 4,
+        total: 8 * GIB,
+        available: 5 * GIB,
+        ..machine()
+    };
+    let small = "wsmall_hy18q4";
+    let initial = trial_profiles(&d);
+    for (id, issue) in [
+        (small, json!({"slow":true})),
+        (small, json!({"failed":true})),
+        (small, json!({"needs_review":true})),
+        (small, json!({"asr_ratio":0.8})),
+        (small, json!({"first_ms":3600})),
+        (small, json!({"content_warning":true})),
+        (small, json!({"usage_warning":"translation"})),
+        ("wsmall_hy18q8", json!({"usage_warning":"recognition"})),
+        (
+            "wsmall_hy18q8",
+            json!({"content_warning":true,"content_issue":"recognition"}),
+        ),
+    ] {
+        let mut p = initial.clone();
+        let item = p.iter_mut().find(|p| p["id"] == id).unwrap();
+        item.as_object_mut()
+            .unwrap()
+            .extend(issue.as_object().unwrap().clone());
+        grade(&d, &mut p);
+        assert_eq!(
+            d.memory_saver(&p, &d.comparison_defaults(&p)),
+            "",
+            "{issue}"
+        );
+        assert_eq!(d.system_recommendation(&p, "").0, "");
+        assert_eq!(d.comparison(&p, "", "", 64 * GIB).trial, "", "{issue}");
+    }
+}
+
+#[test]
+fn a_fact_miss_can_offer_one_targeted_check_without_promoting_it() {
+    let mut d = Device {
+        cpu_only: true,
+        cores: 4,
+        total: 8 * GIB,
+        available: 5 * GIB,
+        ..machine()
+    };
+    let small = "wsmall_hy18q4";
+    for (issue, id, reason) in [
+        ("recognition", "turbo_hy18q4", "check_recognition"),
+        ("translation", "wsmall_hy18q8", "check_translation"),
+        ("both", "", ""),
+        ("", "", ""),
+    ] {
+        let mut p = trial_profiles(&d);
+        let i = p.iter().position(|p| p["id"] == small).unwrap();
+        observed(&mut p[i], 0.4, 1500, 580);
+        p[i]["content_warning"] = true.into();
+        p[i]["content_issue"] = issue.into();
+        p[i]["evidence"] = "unknown".into();
+        p[i]["expired"] = true.into();
+        grade(&d, &mut p);
+        assert_eq!(p[i]["suitability"], "content_warning");
+        let message = p[i]["suitability_reason"].as_str().unwrap();
+        assert_eq!(
+            message.contains("음성 인식"),
+            matches!(issue, "recognition" | "both")
+        );
+        assert_eq!(
+            message.contains("번역문"),
+            matches!(issue, "translation" | "both")
+        );
+        for active in ["", small] {
+            assert_eq!(d.comparison(&p, active, "", 32 * GIB).trial, "");
+        }
+        p[i]["expired"] = false.into();
+        for (available, ready) in [
+            (5 * GIB, ""),
+            (7 * GIB - 1, ""),
+            (7 * GIB, "light"),
+            (7 * GIB + 1, "light"),
+        ] {
+            d.available = available;
+            grade(&d, &mut p);
+            for active in ["", small] {
+                let rec = d.system_recommendation(&p, active).0;
+                assert_eq!(rec, "");
+                assert_eq!(d.recommend(&p, active, false, 32 * GIB).0, ready);
+                let c = d.comparison(&p, active, &rec, 32 * GIB);
+                assert_eq!((c.trial, c.trial_reason), (id, reason));
+                assert!(c.alternative.is_empty());
+                assert_eq!(d.comparison(&p, active, &rec, 0).trial, "");
+                assert_eq!(
+                    Device::comparison_tiers(d.comparison_defaults(&p), &rec, active),
+                    [small, "wsmall_hy18q8", "turbo_hy18q4"]
+                );
+            }
+        }
+        for (cpu, cores, load, free_gib) in [
+            ("", 4, 0.2, 5),
+            ("", 4, 0.2, 7),
+            ("test", 3, 0.2, 7),
+            ("test", 4, -1., 7),
+            ("test", 4, 0.65, 7),
+        ] {
+            let constrained = Device {
+                cpu: cpu.into(),
+                cores,
+                load,
+                available: free_gib * GIB,
+                ..d.clone()
+            };
+            grade(&constrained, &mut p);
+            assert_eq!(constrained.comparison(&p, "", "", 32 * GIB).trial, "");
+        }
+        grade(&d, &mut p);
+        if let Some(floor) = d.memory_floor(id, false) {
+            d.available = floor;
+            assert_eq!(d.comparison(&p, "", "", 32 * GIB).trial, id);
+            d.available -= 1;
+            assert_eq!(d.comparison(&p, "", "", 32 * GIB).trial, "");
+        }
+        d.available = 5 * GIB;
+        p[i]["usage_warning"] = "recognition".into();
+        assert_eq!(d.comparison(&p, "", "", 32 * GIB).trial, "");
+        p[i]["usage_warning"] = Value::Null;
+        p[i]["first_ms"] = 3700.into();
+        assert_eq!(d.comparison(&p, "", "", 32 * GIB).trial, "");
+        p[i]["first_ms"] = 1500.into();
+        if let Some(candidate) = p.iter_mut().find(|p| p["id"] == id) {
+            candidate["failed"] = true.into();
+            assert_eq!(d.comparison(&p, "", "", 32 * GIB).trial, "");
+        }
+    }
+}
+
+#[test]
+fn mixed_content_and_timing_warnings_do_not_prompt_another_download() {
+    let d = Device {
+        cpu_only: true,
+        ..workstation(32)
+    };
+    for (active, ratio, issue) in [
+        ("balanced", 0.89, "translation"),
+        ("accurate", 0.32, "recognition"),
+        ("light", 0.83, "both"),
+    ] {
+        let mut profiles = trial_profiles(&d);
+        let i = profiles.iter().position(|p| p["id"] == active).unwrap();
+        observed(&mut profiles[i], ratio, 1700, 1700);
+        grade(&d, &mut profiles);
+        let compare = |profiles: &[Value]| {
+            let (recommended, _) = d.system_recommendation(profiles, active);
+            d.comparison(profiles, active, &recommended, 32 * GIB).trial
+        };
+        assert!(!compare(&profiles).is_empty(), "{active}");
+        profiles[i]["content_warning"] = true.into();
+        profiles[i]["content_issue"] = issue.into();
+        grade(&d, &mut profiles);
+        assert_eq!(compare(&profiles), "", "{active}");
+    }
+}
+
+#[test]
+fn a_recognition_stall_on_another_clip_blocks_a_translation_only_trial() {
+    let d = Device {
+        cpu_only: true,
+        cores: 4,
+        total: 8 * GIB,
+        available: 5 * GIB,
+        ..machine()
+    };
+    let active = "wsmall_hy18q8";
+    let mut p = trial_profiles(&d);
+    let i = p.iter().position(|p| p["id"] == active).unwrap();
+    observed(&mut p[i], 0.4, 1500, 1970);
+    p[i]["final_asr_ms"] = 100.into();
+    grade(&d, &mut p);
+    assert_eq!(
+        d.comparison(&p, active, "", 32 * GIB).trial,
+        "wsmall_hy18q4"
+    );
+    p[i]["peak_final_asr_ms"] = 1700.into();
+    grade(&d, &mut p);
+    assert_eq!(d.comparison(&p, active, "", 32 * GIB).trial, "");
+}
+
+#[test]
+fn reinstalled_warning_never_unblocks_an_untested_pair() {
+    let device = Device {
+        cpu_only: true,
+        cores: 4,
+        total: 8 * GIB,
+        available: 7 * GIB,
+        ..machine()
+    };
+    for id in ["wsmall_hy18q8", "light"] {
+        let mut p = json!({"id":id,"installed":true,"available":true,"content_warning":true,"expired":true});
+        observed(&mut p, 0.4, 1100, 550);
+        device.assess_profile(&mut p);
+        assert_eq!(p["test_first"], true, "{id}");
+        assert_eq!(p["test_deferred"], false, "{id}");
+        assert_ne!(device.system_recommendation(&[p], "").0, id);
+    }
+}
+
+#[test]
+fn a_recommended_mac_defers_new_checks_without_discarding_an_installed_sample() {
+    let id = "accurate";
+    let ram = 7 * GIB;
+    for (free, load, hot, pressure, automatic, manual) in [
+        (ram, 0.2, false, 1, true, true),
+        (ram - 1, 0.2, false, 1, false, false),
+        (0, 0.2, false, 1, false, false),
+        (ram, 0.83, false, 1, false, false),
+        (ram, 0.2, true, 1, false, false),
+        (ram, 0.2, false, 2, false, false),
+        (ram, -1., false, 1, false, true),
+        (ram, -1., true, 1, false, false),
+    ] {
+        let d = Device {
+            total: 16 * GIB,
+            available: free,
+            load,
+            hot,
+            pressure,
+            ..machine()
+        };
+        let mut profile = json!({"id":id, "installed":false, "available":true});
+        d.assess_profile(&mut profile);
+        assert_eq!(profile["test_first"], false);
+        assert_eq!(profile["test_deferred"], !manual);
+        assert_eq!(profile["manual_test"], manual && !automatic);
+        assert_eq!(d.can_test_now(id, false, false), automatic);
+        assert_eq!(d.can_test_now(id, false, true), manual);
+        assert_eq!(Device::untested_deferred(&profile), !manual);
+        observed(&mut profile, 0.31, 1160, 548);
+        profile["installed"] = true.into();
+        d.assess_profile(&mut profile);
+        assert!(!Device::untested_deferred(&profile));
+        assert_eq!(profile["memory_bytes"], 6 * GIB);
+        assert_eq!(profile["test_deferred"], !d.can_test_now(id, true, true));
+        assert_eq!(profile["first_ms"], 1160);
+    }
+}
+
+#[test]
+fn mac_busy_thresholds_defer_measurement_but_slow_probes_allow_a_manual_trial() {
+    for (id, ram, limit, throughput) in [
+        ("accurate", 24, 0.65, 30.),
+        ("advanced", 32, 0.50, 85.),
+        ("maximum", 48, 0.50, 150.),
+    ] {
+        let mut device = workstation(ram);
+        let mut p = json!({"id":id, "available":true, "installed":false});
+        let mut check = |d: &Device, automatic: bool, manual: bool| {
+            d.assess_profile(&mut p);
+            assert_eq!(d.system_recommendation(std::slice::from_ref(&p), "").0, id);
+            assert_eq!(p["manual_test"], manual && !automatic);
+            assert_eq!(p["test_deferred"], !manual);
+            assert_eq!(d.can_test_now(id, false, false), automatic);
+            assert_eq!(d.can_test_now(id, false, true), manual);
+            assert_eq!(p["load_warning"].is_string(), !manual);
+        };
+        device.bandwidth = throughput;
+        device.load = limit - 0.01;
+        check(&device, true, true);
+        device.bandwidth = throughput - 0.1;
+        check(&device, false, true);
+        device.load = limit;
+        check(&device, false, false);
+        observed(&mut p, 0.3, 1000, 500);
+        device.assess_profile(&mut p);
+        assert!(!Device::untested_deferred(&p));
+        assert_eq!(p["test_deferred"], true);
+        device.load = 0.1;
+        assert!(device.can_test_now(id, true, false));
+    }
+}
+
+#[test]
+fn transfer_can_finish_after_test_headroom_disappears() {
+    let mut d = Device {
+        cpu_only: true,
+        cores: 4,
+        total: 8 * GIB,
+        ..machine()
+    };
+    let id = "wsmall_hy18q4";
+    let (floor, _) = d.test_memory(id, false);
+    let n = floor.unwrap();
+    for (free, load, ready) in [
+        (n, 0.12, true),
+        (n - 1, 0.12, false),
+        (n, 0.65, false),
+        (0, 0.05, false),
+        (n, -1., false),
+        (n, 0.12, true),
+    ] {
+        d.available = free;
+        d.load = load;
+        let mut candidate = json!({"id":id, "installed":true});
+        d.assess_profile(&mut candidate);
+        assert_eq!(candidate["test_first"], true);
+        assert_eq!(candidate["test_blocked"], false);
+        let manual = free >= n && load < 0.;
+        assert_eq!(candidate["manual_test"], manual);
+        assert_eq!(candidate["test_deferred"], !ready && !manual);
+        assert_eq!(d.can_test_now(id, false, false), ready);
+        assert_eq!(d.can_test_now(id, false, true), ready || manual);
+    }
+    d.cores = 0;
+    assert!(d.can_test_now(id, false, true));
+    assert!(!d.can_test_now(id, false, false));
+    d.available = 0;
+    assert!(!d.can_test_now(id, false, true));
+}
+
+#[test]
+fn retained_warnings_do_not_waive_a_removed_pairs_first_test() {
+    let d = Device {
+        cpu_only: true,
+        total: 8 * GIB,
+        available: 4 * GIB,
+        ..machine()
+    };
+    for (id, blocked) in [("balanced", true), ("wsmall_hy18q4", false)] {
+        for slow in [true, false] {
+            let mut p = json!({
+                "id":id,"installed":false,"evidence":"sample","slow":slow,"content_warning":!slow,
+                "first_ms":1900,"final_ms":450,"asr_ratio":0.4
+            });
+            d.assess_profile(&mut p);
+            assert_eq!(p["test_first"], true);
+            assert_eq!(p["test_blocked"], blocked);
+            assert_eq!(p["slow"], slow);
+            assert_eq!(p["content_warning"], !slow);
+            if id == "balanced" {
+                assert_eq!(p["memory_bytes"], 9 * GIB);
+            }
+        }
+    }
+}
+
+#[test]
+fn unavailable_tests_are_distinct_from_transient_pressure_and_existing_choices() {
+    let mut d = Device {
+        cpu_only: true,
+        total: 8 * GIB,
+        available: 4 * GIB,
+        ..machine()
+    };
+    let mut p = trial_profiles(&d);
+    let pair = "wsmall_hy18q4";
+    for id in ["balanced", pair] {
+        let profile = p.iter_mut().find(|p| p["id"] == id).unwrap();
+        let floor = profile["memory_bytes"].as_u64().unwrap();
+        for (total, blocked) in [
+            (floor - 1, true),
+            (floor, false),
+            (floor + 1, false),
+            (0, false),
+        ] {
+            d.total = total;
+            d.assess_profile(profile);
+            assert_eq!(profile["test_blocked"], blocked, "{id} {total}");
+        }
+    }
+    d.total = 8 * GIB;
+    grade(&d, &mut p);
+    let pinned = Device::comparison_tiers(d.comparison_defaults(&p), "", "balanced");
+    assert_eq!(pinned, [pair, "wsmall_hy18q8", "turbo_hy18q4", "balanced"]);
+    p.iter_mut().find(|p| p["id"] == pair).unwrap()["failed"] = true.into();
+    let defaults = d.comparison_defaults(&p);
+    assert!(!defaults.contains(&pair));
+    assert_eq!(defaults.len(), 3);
+    assert!(!defaults.contains(&"balanced"));
 }

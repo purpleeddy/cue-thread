@@ -21,6 +21,56 @@ fn select(chooser: &mut Chooser, id: &str, boundary: i64) {
 }
 
 #[test]
+fn quick_switch_cannot_skip_testing_a_sibling_translator() {
+    let resolve = |data: &Value| {
+        effective_profile(
+            data["profiles"].as_array().unwrap(),
+            "small",
+            ("small", "l"),
+        )
+        .to_owned()
+    };
+    for access in ["experimental", "manual", "eligible"] {
+        let mut data = inventory();
+        data["profiles"].as_array_mut().unwrap().truncate(2);
+        for p in data["profiles"].as_array_mut().unwrap() {
+            p["access"] = access.into();
+        }
+        data["profiles"][1]["test_first"] = true.into();
+        let mut chooser = Chooser::default();
+        chooser.inventory(&data);
+        select(&mut chooser, "local:l", 10);
+        assert_eq!(chooser.view()["selected"], "local:s");
+        assert_eq!(resolve(&data), "small");
+        let other = &mut data["profiles"][1];
+        other["test_first"] = false.into();
+        other["expired"] = false.into();
+        other["first_ms"] = 700.into();
+        other["final_ms"] = 1100.into();
+        other["asr_ratio"] = 0.4.into();
+        other["slow"] = false.into();
+        for warning in [None, Some("content_warning"), Some("slow")] {
+            if let Some(key) = warning {
+                data["profiles"][1][key] = true.into();
+            }
+            // Restore a preference for a tested sibling after restart.
+            chooser.prefs.base = "small".into();
+            chooser.prefs.local = "local:l".into();
+            assert_eq!(resolve(&data), "small");
+            chooser.inventory(&data);
+            assert_eq!(chooser.local_profile(), Some("small"));
+            select(&mut chooser, "local:l", 20);
+            assert_eq!(chooser.local_profile(), Some("small"));
+            if let Some(key) = warning {
+                data["profiles"][1][key] = false.into();
+            }
+        }
+        data["profiles"][1]["expired"] = true.into();
+        assert_eq!(resolve(&data), "small");
+    }
+}
+
+#[test]
 fn quick_choices_are_installed_unique_and_share_the_active_recognizer() {
     let mut chooser = Chooser::default();
     let mut data = inventory();
@@ -42,12 +92,19 @@ fn quick_choices_are_installed_unique_and_share_the_active_recognizer() {
     assert_eq!(chooser.view()["default_local"], "");
     assert_eq!(chooser.view()["items"], json!([]));
     assert!(
-        crate::inventory::translation_paths(std::path::Path::new("."), "../invalid", || false)
-            .is_none()
+        crate::inventory::translation_paths(
+            std::path::Path::new("."),
+            "../invalid",
+            "light",
+            || false
+        )
+        .is_none()
     );
     assert!(
-        crate::inventory::translation_paths(std::path::Path::new("."), "accurate", || true)
-            .is_none()
+        crate::inventory::translation_paths(std::path::Path::new("."), "accurate", "light", || {
+            true
+        })
+        .is_none()
     );
 }
 
@@ -56,6 +113,9 @@ fn unavailable_and_failed_pairs_are_excluded_and_marginal_pairs_require_confirma
     for (key, value) in [
         ("available", json!(false)),
         ("failed", json!(true)),
+        ("test_first", json!(true)),
+        ("test_deferred", json!(true)),
+        ("expired", json!(true)),
         ("suitability", json!("unsupported")),
         ("suitability", json!("possible_lag")),
     ] {
@@ -79,6 +139,80 @@ fn unavailable_and_failed_pairs_are_excluded_and_marginal_pairs_require_confirma
     }
 }
 
+#[test]
+fn new_quick_choice_needs_the_exact_warning_reviewed() {
+    let mut data = inventory();
+    let mut chooser = Chooser::default();
+    let token = "1".repeat(64);
+    data["profiles"][1]["warning_token"] = token.clone().into();
+    data["profiles"][1]["suitability"] = "possible_lag".into();
+    chooser.inventory(&data);
+    let request = |token: Value, confirmed| {
+        serde_json::from_value(json!({"id":"local:l","confirmed":confirmed,"warning_token":token}))
+            .unwrap()
+    };
+    for stale in [
+        request(Value::Null, true),
+        request(json!("0".repeat(64)), true),
+        request(json!(&token), false),
+    ] {
+        assert_eq!(chooser.changing_local(&stale), Some("large"));
+        assert!(!chooser.select(stale, 1));
+    }
+    assert_eq!(chooser.view()["items"][1]["warning_token"], token);
+    assert!(chooser.select(request(json!(token), true), 1));
+    assert_eq!(chooser.local_profile(), Some("large"));
+}
+
+#[test]
+fn a_deferred_test_preserves_the_default_but_only_a_current_sample_allows_a_new_pick() {
+    let mut data = inventory();
+    data["profiles"].as_array_mut().unwrap().truncate(2);
+    for profile in data["profiles"].as_array_mut().unwrap() {
+        profile["test_deferred"] = true.into();
+    }
+    let mut chooser = Chooser::default();
+    data["profiles"][1]["slow"] = false.into();
+    data["profiles"][1]["expired"] = true.into();
+    chooser.inventory(&data);
+    select(&mut chooser, "local:l", 10);
+    assert_eq!(chooser.local_profile(), Some("small"));
+    data["profiles"][1]["expired"] = false.into();
+    chooser.inventory(&data);
+    select(&mut chooser, "local:l", 20);
+    assert_eq!(chooser.local_profile(), Some("large"));
+    data["profiles"][1]["expired"] = true.into();
+    chooser.inventory(&data);
+    assert_eq!(chooser.local_profile(), Some("large"));
+    select(&mut chooser, "local:s", 30);
+    assert_eq!(chooser.local_profile(), Some("small"));
+    assert_eq!(chooser.view()["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn test_only_translators_preserve_the_saved_choice_but_cannot_be_reselected() {
+    let mut chooser = Chooser::default();
+    let mut data = inventory();
+    data["profiles"].as_array_mut().unwrap().truncate(2);
+    chooser.inventory(&data);
+    select(&mut chooser, "local:l", 10);
+    for p in data["profiles"].as_array_mut().unwrap() {
+        p["test_first"] = true.into();
+    }
+    chooser.inventory(&data);
+    assert_eq!(chooser.local_profile(), Some("large"));
+    assert_eq!(chooser.view()["items"].as_array().unwrap().len(), 2);
+    select(&mut chooser, "local:s", 20);
+    assert_eq!(chooser.local_profile(), Some("small"));
+    assert_eq!(chooser.view()["items"].as_array().unwrap().len(), 1);
+    select(&mut chooser, "local:l", 30);
+    assert_eq!(chooser.local_profile(), Some("small"));
+    data["profiles"][1]["test_first"] = false.into();
+    chooser.inventory(&data);
+    select(&mut chooser, "local:l", 40);
+    assert_eq!(chooser.local_profile(), Some("large"));
+}
+
 fn installed_catalog(active: &str, recommended: &str) -> Value {
     let mut data = crate::catalog::catalog().unwrap().clone();
     data["active"] = active.into();
@@ -90,11 +224,13 @@ fn installed_catalog(active: &str, recommended: &str) -> Value {
 }
 
 #[test]
-fn quick_switch_keeps_the_measured_recommendation_third_and_the_base_unchanged() {
+fn quick_switch_keeps_the_system_recommendation_and_the_base_unchanged() {
     let mut chooser = Chooser::default();
     let mut data = installed_catalog("efficient", "accurate");
     data["profiles"][3]["suitability"] = "measured_good".into();
-    let original = json!(["light", "efficient", "accurate", "advanced"]);
+    data["resource_warning"] = "지금은 메모리 여유가 적어요.".into();
+    let original = json!(["light", "balanced", "efficient", "accurate"]);
+    data["comparison_defaults"] = original.clone();
     data["tiers"] = original.clone();
     chooser.inventory(&data);
     for (hy, profile) in [("hy7q8", "maximum"), ("hy7iq2", "qwen17_hy7iq2")] {
@@ -107,6 +243,7 @@ fn quick_switch_keeps_the_measured_recommendation_third_and_the_base_unchanged()
         );
         assert_eq!(data["active"], "efficient");
         assert_eq!(data["recommended"], "accurate");
+        assert_eq!(data["resource_warning"], "지금은 메모리 여유가 적어요.");
 
         // A fresh scan starts from the installed default.
         data["tiers"] = original.clone();
@@ -183,6 +320,61 @@ fn preset_names_follow_the_actual_pair_even_when_the_recommendation_changes() {
     check(&chooser, "accurate", Some("정확도 우선"));
     select(&mut chooser, "local:hy7q4", 150);
     check(&chooser, "advanced", Some("번역 강화"));
+}
+
+#[test]
+fn runtime_probe_timeout_keeps_the_desktop_quick_pick_for_a_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("translations.json");
+    let mut chooser = Chooser::default();
+    chooser.load(Some(dir.path().into()));
+    chooser.inventory(&inventory());
+    select(&mut chooser, "local:l", 0);
+    let prefs = std::fs::read(&file).unwrap();
+    chooser.start();
+
+    let mut data = inventory();
+    let base = &mut data["profiles"][0];
+    base["suitability"] = "unsupported".into();
+    base["failure_stage"] = "runtime_startup".into();
+    base["failure_code"] = "timeout".into();
+    chooser.inventory(&data);
+    assert!(chooser.local_profile().is_none());
+    assert_eq!(chooser.profile_at(0).unwrap().id, "large");
+    assert_eq!(std::fs::read(&file).unwrap(), prefs);
+
+    chooser.inventory(&inventory());
+    assert_eq!(chooser.local_profile(), Some("large"));
+    assert_eq!(std::fs::read(&file).unwrap(), prefs);
+    data["active"] = false.into();
+    chooser.inventory(&data);
+    assert!(chooser.local_profile().is_none());
+    assert_ne!(std::fs::read(file).unwrap(), prefs);
+}
+
+#[test]
+fn unreadable_selection_disables_choices_without_forgetting_the_quick_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("translations.json");
+    let mut chooser = Chooser::default();
+    chooser.load(Some(dir.path().into()));
+    chooser.inventory(&inventory());
+    select(&mut chooser, "local:l", 0);
+    let prefs = std::fs::read(&file).unwrap();
+
+    let mut scan = inventory();
+    scan["active"] = "".into();
+    scan["selection_unreadable"] = true.into();
+    chooser.inventory(&scan);
+    assert!(chooser.local_profile().is_none());
+    assert_eq!(chooser.view()["items"], json!([]));
+    assert_eq!(std::fs::read(&file).unwrap(), prefs);
+    chooser.inventory(&inventory());
+    assert_eq!(chooser.local_profile(), Some("large"));
+
+    scan["selection_unreadable"] = false.into();
+    chooser.inventory(&scan);
+    assert_ne!(std::fs::read(file).unwrap(), prefs);
 }
 
 #[test]
@@ -345,6 +537,80 @@ fn a_corrected_utterance_keeps_the_model_at_its_first_onset() {
 }
 
 #[test]
+fn a_stale_base_cannot_replace_a_new_choice_or_show_a_fallback_notice() {
+    let mut chooser = Chooser::default();
+    let mut data = inventory();
+    chooser.inventory(&data);
+    chooser.start();
+    select(&mut chooser, "local:l", 10);
+    let stale = chooser.profile_at(10).unwrap();
+    data["active"] = "large".into();
+    chooser.inventory(&data);
+    assert!(chooser.profile_at(10).is_none());
+    let current = chooser.view();
+    chooser.fallback(&stale);
+    assert_eq!(chooser.view(), current);
+}
+
+fn run_local_pick(profile: LocalProfile) -> std::sync::mpsc::Receiver<crate::Event> {
+    use crate::{TranslationCommand, translation};
+    use std::sync::{Arc, atomic::AtomicU64, mpsc};
+
+    let now = Instant::now();
+    let mut captions = Captions::default();
+    captions.ingest(
+        1,
+        0,
+        800,
+        true,
+        "Please send the schedule.",
+        vec![],
+        false,
+        now,
+    );
+    let work = captions
+        .next_translation(now + Duration::from_secs(2))
+        .unwrap();
+    let (tx, jobs) = mpsc::channel();
+    let (events, replies) = mpsc::channel();
+    tx.send(TranslationCommand::Run {
+        session: 1,
+        work: Some(work),
+        english_target: false,
+        profile: Some(profile),
+    })
+    .unwrap();
+    drop(tx);
+    translation::translate(
+        models::Models::new(),
+        jobs,
+        events,
+        Arc::new(AtomicU64::new(1)),
+    );
+    replies
+}
+
+#[test]
+fn a_failed_replacement_does_not_commit_a_fallback() {
+    use crate::Event;
+    let mut chooser = Chooser::default();
+    chooser.inventory(&inventory());
+    chooser.start();
+    select(&mut chooser, "local:l", 1);
+    let profile = chooser.profile_at(1).unwrap();
+    // Neither simulated ID exists in the real catalog. No files are opened.
+    assert!(!crate::catalog::is_profile(&profile.id));
+    assert!(!crate::catalog::is_profile(&profile.base));
+    assert!(profile.allow_fallback);
+    let rx = run_local_pick(profile);
+    assert!(matches!(
+        rx.recv().unwrap(),
+        Event::Translation { result: Err(_), .. }
+    ));
+    assert!(rx.recv().is_err());
+}
+
+#[test]
 fn an_old_failure_cannot_revert_a_fresh_choice_even_if_the_clock_moves_back() {
     let mut chooser = Chooser::default();
     chooser.inventory(&inventory());
@@ -364,6 +630,7 @@ fn an_old_failure_cannot_revert_a_fresh_choice_even_if_the_clock_moves_back() {
     assert_eq!(chooser.view()["selected"], "local:s");
     assert_eq!(chooser.view()["local_profile"], "small");
     assert!(!chooser.view()["notice"].as_str().unwrap().is_empty());
+    assert_eq!(chooser.view()["local_notice"], chooser.view()["notice"]);
     chooser.reset_session();
     chooser.start();
     assert!(chooser.profile_at(0).is_none());
@@ -407,8 +674,8 @@ fn the_bridge_cannot_inject_a_model_path_or_an_external_transcript() {
     );
 }
 
-// Run a copy of the test binary next to the packaged runtime with an isolated
-// CUETHREAD_MODEL_HOME containing multiple translations for one recognizer.
+// Run the test binary next to a packaged runtime with an isolated model home.
+// Benchmark each test-only pair for the same recognizer before switching.
 #[test]
 #[ignore = "Requires a packaged runtime and multiple installed local models"]
 fn packaged_worker_switches_installed_translators_without_activating_a_new_base() {
@@ -420,6 +687,13 @@ fn packaged_worker_switches_installed_translators_without_activating_a_new_base(
     let mut chooser = Chooser::default();
     chooser.inventory(&crate::setup::report(Vec::new()).unwrap());
     assert!(chooser.local.len() > 1);
+    for choice in &chooser.local {
+        assert!(
+            chooser.selectable(choice),
+            "Run --benchmark-installed {} --target ko --recognition en first",
+            choice.profile
+        );
+    }
     let (commands, queue) = mpsc::channel();
     let (events, replies) = mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -487,11 +761,73 @@ fn packaged_worker_switches_installed_translators_without_activating_a_new_base(
     assert_eq!(std::fs::read(selection).unwrap(), before);
 }
 
+// Activate wsmall_hy18q4, then wsmall_hy18q8 in an isolated store without hy7q4.
+#[test]
+#[ignore = "Requires a packaged runtime and two installed bases with the same recognizer"]
+fn packaged_worker_recovers_a_missing_quick_pick_only_on_its_original_base() {
+    use crate::{Event, translation};
+
+    let root = PathBuf::from(std::env::var_os("CUETHREAD_MODEL_HOME").unwrap());
+    let selection = root.join("selection.json");
+    let before = std::fs::read(&selection).unwrap();
+    let scan = crate::inventory::store::run(&root, "scan", "", || false, |_| {}).unwrap();
+    assert_eq!(scan["previous"], "wsmall_hy18q4");
+    assert_eq!(scan["active"], "wsmall_hy18q8");
+    assert!(scan["paths"]["wsmall_hy7q4"].is_null());
+
+    for base in ["wsmall_hy18q4", "wsmall_hy18q8"] {
+        assert!(scan["paths"][base]["hy"].is_string());
+        // Only the queued choice predates the loss. The worker rescans the real store.
+        let mut chooser = Chooser::default();
+        chooser.inventory(&installed_catalog(base, ""));
+        chooser.start();
+        select(&mut chooser, "local:hy7q4", 0);
+        let profile = chooser.profile_at(0).unwrap();
+        assert_eq!(profile.id, "wsmall_hy7q4");
+        assert_eq!(profile.base, base);
+        assert!(profile.allow_fallback);
+
+        let replies = run_local_pick(profile.clone());
+
+        if scan["active"] == base {
+            let Event::LocalFallback {
+                session: 1,
+                profile: failed,
+            } = replies.recv().unwrap()
+            else {
+                panic!("expected recovery on the active base");
+            };
+            assert_eq!(failed, profile);
+            chooser.fallback(&failed);
+            assert_eq!(chooser.local_profile(), Some(base));
+            assert!(chooser.profile_at(0).is_none());
+            assert!(!chooser.notice.is_empty());
+        }
+        let Event::Translation {
+            session: 1,
+            work: Some(work),
+            result,
+        } = replies.recv().unwrap()
+        else {
+            panic!("unexpected fallback or missing caption for {base}");
+        };
+        assert_eq!(work.text, "Please send the schedule.");
+        if scan["active"] == base {
+            translation::korean(result).unwrap();
+        } else {
+            assert!(result.is_err());
+        }
+        assert!(replies.recv().is_err());
+        assert_eq!(std::fs::read(&selection).unwrap(), before);
+    }
+}
+
 #[test]
 fn a_manual_memory_saver_survives_a_quick_pick_without_becoming_a_trial() {
     let mut chooser = Chooser::default();
     let mut data = installed_catalog("light", "");
-    data["tiers"] = json!(["wsmall_hy18q4", "light", "balanced"]);
+    data["comparison_defaults"] = json!(["wsmall_hy18q4", "light", "balanced"]);
+    data["tiers"] = data["comparison_defaults"].clone();
     data["memory_saver"] = json!("wsmall_hy18q4");
     data["trial"] = json!("");
     chooser.inventory(&data);
@@ -507,10 +843,39 @@ fn a_manual_memory_saver_survives_a_quick_pick_without_becoming_a_trial() {
 }
 
 #[test]
-fn trial_stays_visible_when_a_quick_pick_changes_the_comparison() {
+fn switching_back_restores_the_same_compact_comparison() {
+    let mut chooser = Chooser::default();
+    let mut data = installed_catalog("wsmall_hy18q4", "wsmall_hy18q4");
+    let defaults = json!(["wsmall_hy18q4", "wsmall_hy18q8", "turbo_hy18q4"]);
+    data["comparison_defaults"] = defaults.clone();
+    data["tiers"] = defaults.clone();
+    chooser.inventory(&data);
+    for (step, hy) in ["hy18q8", "hy7q4", "hy18q4", "hy7iq2", "hy18q8"]
+        .iter()
+        .enumerate()
+    {
+        select(&mut chooser, &format!("local:{hy}"), step as i64);
+        chooser.sync_comparison(&mut data);
+        let mut expected = defaults.clone();
+        if hy.starts_with("hy7") {
+            expected
+                .as_array_mut()
+                .unwrap()
+                .push(format!("wsmall_{hy}").into());
+        }
+        assert_eq!(chooser.view()["local_profile"], format!("wsmall_{hy}"));
+        assert_eq!(data["tiers"], expected);
+        assert_eq!(data["recommended"], "wsmall_hy18q4");
+        assert_eq!(data["active"], "wsmall_hy18q4");
+    }
+}
+
+#[test]
+fn optional_trial_does_not_displace_a_hardware_tier_or_quick_pick() {
     let mut chooser = Chooser::default();
     let mut data = installed_catalog("efficient", "accurate");
-    data["tiers"] = json!(["light", "efficient", "accurate", "turbo_hy18q4"]);
+    data["comparison_defaults"] = json!(["wsmall_hy18q4", "light", "efficient", "accurate"]);
+    data["tiers"] = data["comparison_defaults"].clone();
     data["trial"] = json!("turbo_hy18q4");
     data["memory_saver"] = json!("wsmall_hy18q4");
     chooser.inventory(&data);
@@ -518,7 +883,8 @@ fn trial_stays_visible_when_a_quick_pick_changes_the_comparison() {
     chooser.sync_comparison(&mut data);
     assert_eq!(
         data["tiers"],
-        json!(["light", "accurate", "maximum", "turbo_hy18q4"])
+        json!(["wsmall_hy18q4", "light", "accurate", "maximum"])
     );
     assert_eq!(data["active"], "efficient");
+    assert_eq!(data["trial"], "turbo_hy18q4");
 }

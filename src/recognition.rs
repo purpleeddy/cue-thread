@@ -300,7 +300,11 @@ impl Vocabulary {
     }
 
     pub fn load() -> Result<Self, &'static str> {
-        let path = storage::data_dir()
+        Self::load_from(storage::data_dir().as_deref())
+    }
+
+    pub(crate) fn load_from(dir: Option<&Path>) -> Result<Self, &'static str> {
+        let path = dir
             .ok_or("설정 폴더를 찾지 못했습니다.")?
             .join("vocabulary.json");
         match fs::read(path) {

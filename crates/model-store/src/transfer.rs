@@ -16,7 +16,7 @@ const NETWORK: &str = "모델 서버에 연결할 수 없습니다. 인터넷 �
 const CERTIFICATE: &str =
     "모델 서버의 인증서를 확인하지 못했습니다. 기기의 날짜와 네트워크 설정을 확인하세요.";
 const UNSAFE_URL: &str = "안전하지 않은 다운로드 주소입니다.";
-const INTERRUPTED: &str = "다운로드가 중단되었습니다. 이어받기를 선택하세요.";
+const INTERRUPTED: &str = "다운로드가 중단되었습니다. 다시 시도하세요.";
 const TIMEOUT: Option<Duration> = Some(Duration::from_secs(45));
 
 pub(super) struct Response {
@@ -32,14 +32,17 @@ pub(super) trait Downloader {
 pub(super) struct Https(Agent);
 
 impl Https {
-    pub fn new() -> Self {
-        let tls = TlsConfig::builder()
+    fn tls() -> TlsConfig {
+        TlsConfig::builder()
             .unversioned_rustls_crypto_provider(
                 rustls::ClientConfig::builder().crypto_provider().clone(),
             )
-            .build();
+            .build()
+    }
+
+    pub fn new() -> Self {
         let agent = Agent::config_builder()
-            .tls_config(tls)
+            .tls_config(Self::tls())
             .https_only(true)
             .proxy(None)
             .user_agent("CueThread-Installer/2")
@@ -51,6 +54,29 @@ impl Https {
             .build()
             .new_agent();
         Self(agent)
+    }
+
+    pub(super) fn approved_catalog(limit: u64) -> Result<Vec<u8>> {
+        const URL: &str = "https://raw.githubusercontent.com/purpleeddy/cue-thread/main/support/approved-models-v1.json";
+        let client = Agent::config_builder()
+            .tls_config(Self::tls())
+            .https_only(true)
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(8)))
+            .user_agent("CueThread-Catalog/1")
+            .build()
+            .new_agent();
+        let response = client.get(URL).call().map_err(http_error)?;
+        check(response.status().as_u16() == 200, NETWORK)?;
+        let mut body = Vec::new();
+        response
+            .into_body()
+            .into_reader()
+            .take(limit)
+            .read_to_end(&mut body)?;
+        check((body.len() as u64) < limit, NETWORK)?;
+        Ok(body)
     }
 }
 
@@ -135,6 +161,7 @@ impl Store<'_> {
         &self,
         path: &Path,
         entry: &Entry,
+        profile: &super::Profile,
         stage: bool,
         meter: &mut Meter,
     ) -> Result<Option<files::Info>> {
@@ -146,6 +173,7 @@ impl Store<'_> {
         meter.report(self, 0)?;
         if offset < entry.size {
             let client = self.context.downloader.ok_or(UNSAFE_URL)?;
+            check(profile.can_fetch(), super::INVALID)?;
             let mut response = client.request(&entry.url, offset)?;
             match response.status {
                 206 => {

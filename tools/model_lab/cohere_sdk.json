@@ -1,0 +1,19 @@
+{
+  "sha256": "439759d2c25f9c053789f657483d919a3d57e1bae5840f8cb9d111428f044b4e",
+  "size": 34860633,
+  "updated": "2026-12-24T19:39:58Z",
+  "files": {
+    "libsherpa-onnx-c-api.dylib": {
+      "sha256": "5ceef7939fa029dd75b0f0d81221bd15bd2172012c2ba0b453a0ad6b31e5b9b1",
+      "size": 7197288
+    },
+    "libonnxruntime.dylib": {
+      "sha256": "a41fdb3077eecc5f3d26c4bab08401da85491ab2a9deb1d712cc96fc293cf1e7",
+      "size": 33579920
+    },
+    "c-api.h": {
+      "sha256": "9eb943e3048943eac68740b04a90ebd1b5c80c1cc78753e81b4262ebcd391904",
+      "size": 215576
+    }
+  }
+}

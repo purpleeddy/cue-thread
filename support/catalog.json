@@ -27,7 +27,7 @@
       "translation": "Hy-MT3 1.8B Q4_K_M",
       "qwen": "qwen17",
       "hy": "hy18q4",
-      "description": "긴 문장 인식에 적합한 대형 음성 모델을 사용합니다.",
+      "description": "1.7B 모델로 음성을 인식합니다.",
       "detail": "1.7B로 음성을 인식하고 1.8B 4비트 모델로 번역합니다."
     },
     {
@@ -299,10 +299,91 @@
       "hy": "hy7iq2",
       "description": "1.7B 음성 인식 모델을 4비트로 압축해 용량을 줄입니다.",
       "detail": "7B 번역 모델 중 용량이 가장 작습니다."
+    },
+    {
+      "id": "wsmallq8_hy18q4",
+      "access": "experimental",
+      "name": "Whisper Small Q8_0 · 1.8B Q4_K_M",
+      "asr": "Whisper Small Q8_0",
+      "translation": "Hy-MT3 1.8B Q4_K_M",
+      "qwen": "wsmallq8",
+      "hy": "hy18q4",
+      "description": "Whisper Small Q8_0",
+      "detail": "번역에는 용량이 작은 1.8B 모델을 사용합니다."
+    },
+    {
+      "id": "wsmallq8_hy18q8",
+      "access": "experimental",
+      "name": "Whisper Small Q8_0 · 1.8B Q8_0",
+      "asr": "Whisper Small Q8_0",
+      "translation": "Hy-MT3 1.8B Q8_0",
+      "qwen": "wsmallq8",
+      "hy": "hy18q8",
+      "description": "Whisper Small Q8_0",
+      "detail": "1.8B 번역 모델을 8비트 정밀도로 실행합니다."
+    },
+    {
+      "id": "wmediumq5_hy18q4",
+      "access": "experimental",
+      "name": "Whisper Medium Q5_0 · 1.8B Q4_K_M",
+      "asr": "Whisper Medium Q5_0",
+      "translation": "Hy-MT3 1.8B Q4_K_M",
+      "qwen": "wmediumq5",
+      "hy": "hy18q4",
+      "description": "Whisper Medium Q5_0",
+      "detail": "번역에는 용량이 작은 1.8B 모델을 사용합니다."
+    },
+    {
+      "id": "wmediumq5_hy18q8",
+      "access": "experimental",
+      "name": "Whisper Medium Q5_0 · 1.8B Q8_0",
+      "asr": "Whisper Medium Q5_0",
+      "translation": "Hy-MT3 1.8B Q8_0",
+      "qwen": "wmediumq5",
+      "hy": "hy18q8",
+      "description": "Whisper Medium Q5_0",
+      "detail": "1.8B 번역 모델을 8비트 정밀도로 실행합니다."
+    },
+    {
+      "id": "turboq5_hy18q4",
+      "access": "experimental",
+      "name": "Whisper Large v3 Turbo Q5_0 · 1.8B Q4_K_M",
+      "asr": "Whisper Large v3 Turbo Q5_0",
+      "translation": "Hy-MT3 1.8B Q4_K_M",
+      "qwen": "turboq5",
+      "hy": "hy18q4",
+      "description": "Whisper Large v3 Turbo Q5_0",
+      "detail": "번역에는 용량이 작은 1.8B 모델을 사용합니다."
+    },
+    {
+      "id": "turboq5_hy18q8",
+      "access": "experimental",
+      "name": "Whisper Large v3 Turbo Q5_0 · 1.8B Q8_0",
+      "asr": "Whisper Large v3 Turbo Q5_0",
+      "translation": "Hy-MT3 1.8B Q8_0",
+      "qwen": "turboq5",
+      "hy": "hy18q8",
+      "description": "Whisper Large v3 Turbo Q5_0",
+      "detail": "1.8B 번역 모델을 8비트 정밀도로 실행합니다."
     }
   ],
   "components": {
     "qwen06": {
+      "adapter": "qwen_mlx",
+      "info": {
+        "family": "Qwen3-ASR",
+        "variant": "0.6B 8-bit",
+        "publisher": "Qwen",
+        "runtime": "MLX",
+        "precision": "8-bit",
+        "license": "Apache-2.0",
+        "languages": ["en", "ko"],
+        "benchmark": {
+          "metric": "asr", "values": [8.73, 8.62], "totals": [120, 60], "environment": "Apple M4 Pro",
+          "reference": "speech-en-ko-v1", "artifact_sha256": "e70a78a35c93162f1bcbda004648b0fb8402ced12900865f7a1419469a0ba5fe",
+          "runtime_sha256": "27c6343d17f34f3427ec56728c41a8cd8fca79754709e50a78a98f2e8ac3bcde"
+        }
+      },
       "files": [
         {
           "path": "chat_template.json",
@@ -361,6 +442,21 @@
       ]
     },
     "qwen17": {
+      "adapter": "qwen_mlx",
+      "info": {
+        "family": "Qwen3-ASR",
+        "variant": "1.7B 8-bit",
+        "publisher": "Qwen",
+        "runtime": "MLX",
+        "precision": "8-bit",
+        "license": "Apache-2.0",
+        "languages": ["en", "ko"],
+        "benchmark": {
+          "metric": "asr", "values": [7.23, 7.7], "totals": [120, 60], "environment": "Apple M4 Pro",
+          "reference": "speech-en-ko-v1", "artifact_sha256": "51be1424520e925f3af9e4bbf1b1849881e8d5821e878fb1f07df40e69cbc2d3",
+          "runtime_sha256": "27c6343d17f34f3427ec56728c41a8cd8fca79754709e50a78a98f2e8ac3bcde"
+        }
+      },
       "files": [
         {
           "path": "chat_template.json",
@@ -419,6 +515,21 @@
       ]
     },
     "hy18q4": {
+      "adapter": "hy_mt3",
+      "info": {
+        "family": "Hy-MT3 1.8B",
+        "variant": "Q4_K_M",
+        "publisher": "Tencent",
+        "runtime": "llama.cpp",
+        "precision": "Q4_K_M",
+        "license": "Apache-2.0",
+        "languages": ["en", "ko"],
+        "benchmark": {
+          "metric": "mt", "values": [72, 56], "totals": [74, 56], "environment": "Apple M4 Pro",
+          "reference": "meeting-en-ko-v1", "artifact_sha256": "c15b2d707603aae81ea1c4e6ecbb68bd0f81fb89c2a797e3d54b19d4298a07a8",
+          "runtime_sha256": "eb8b0401e4c9ebeb6e6f803b16acf0c729ca387cde993acb9de19ed6c6c2e7f8"
+        }
+      },
       "files": [
         {
           "path": "Hy-MT3-1.8B-Q4_K_M.gguf",
@@ -429,6 +540,21 @@
       ]
     },
     "hy18q8": {
+      "adapter": "hy_mt3",
+      "info": {
+        "family": "Hy-MT3 1.8B",
+        "variant": "Q8_0",
+        "publisher": "Tencent",
+        "runtime": "llama.cpp",
+        "precision": "Q8_0",
+        "license": "Apache-2.0",
+        "languages": ["en", "ko"],
+        "benchmark": {
+          "metric": "mt", "values": [74, 56], "totals": [74, 56], "environment": "Apple M4 Pro",
+          "reference": "meeting-en-ko-v1", "artifact_sha256": "bea8b1d81444619fdb9a66b6d8f5f60b31971c55355e4d8d0a55e0a33ba9b388",
+          "runtime_sha256": "eb8b0401e4c9ebeb6e6f803b16acf0c729ca387cde993acb9de19ed6c6c2e7f8"
+        }
+      },
       "files": [
         {
           "path": "Hy-MT3-1.8B-Q8_0.gguf",
@@ -439,6 +565,21 @@
       ]
     },
     "hy7q4": {
+      "adapter": "hy_mt3",
+      "info": {
+        "family": "Hy-MT3 7B",
+        "variant": "Q4_K_M",
+        "publisher": "Tencent",
+        "runtime": "llama.cpp",
+        "precision": "Q4_K_M",
+        "license": "Apache-2.0",
+        "languages": ["en", "ko"],
+        "benchmark": {
+          "metric": "mt", "values": [73, 54], "totals": [74, 56], "environment": "Apple M4 Pro",
+          "reference": "meeting-en-ko-v1", "artifact_sha256": "4cb1f18bddc0c1589c48598703e74efe204020ac1628f21720cc94c3ac9f4ef9",
+          "runtime_sha256": "eb8b0401e4c9ebeb6e6f803b16acf0c729ca387cde993acb9de19ed6c6c2e7f8"
+        }
+      },
       "files": [
         {
           "path": "Hy-MT3-7B-Q4_K_M.gguf",
@@ -449,6 +590,16 @@
       ]
     },
     "hy7q8": {
+      "adapter": "hy_mt3",
+      "info": {
+        "family": "Hy-MT3 7B",
+        "variant": "Q8_0",
+        "publisher": "Tencent",
+        "runtime": "llama.cpp",
+        "precision": "Q8_0",
+        "license": "Apache-2.0",
+        "languages": ["en", "ko"]
+      },
       "files": [
         {
           "path": "Hy-MT3-7B-Q8_0.gguf",
@@ -459,6 +610,16 @@
       ]
     },
     "speaker": {
+      "adapter": "wespeaker",
+      "info": {
+        "family": "WeSpeaker",
+        "variant": "ResNet34 (VoxCeleb)",
+        "publisher": "WeSpeaker",
+        "runtime": "ONNX Runtime",
+        "precision": "FP32",
+        "license": "CC-BY-4.0",
+        "languages": []
+      },
       "model_name": "WeSpeaker ResNet34 (VoxCeleb)",
       "files": [
         {
@@ -470,6 +631,17 @@
       ]
     },
     "turbo": {
+      "adapter": "whisper",
+      "checkpoint": "large-v3-turbo",
+      "info": {
+        "family": "Whisper",
+        "variant": "Large v3 Turbo Q8_0",
+        "publisher": "OpenAI",
+        "runtime": "whisper.cpp",
+        "precision": "Q8_0",
+        "license": "MIT",
+        "languages": ["en", "ko"]
+      },
       "files": [
         {
           "path": "model.bin",
@@ -480,6 +652,22 @@
       ]
     },
     "wsmall": {
+      "adapter": "whisper",
+      "checkpoint": "small",
+      "info": {
+        "family": "Whisper",
+        "variant": "Small Q5_1",
+        "publisher": "OpenAI",
+        "runtime": "whisper.cpp",
+        "precision": "Q5_1",
+        "license": "MIT",
+        "languages": ["en", "ko"],
+        "benchmark": {
+          "metric": "asr", "values": [9.17, 11.22], "totals": [120, 60], "environment": "Apple M4 Pro",
+          "reference": "speech-en-ko-v1", "artifact_sha256": "51eb892212bc63a8bf918cde5bc587d69fc8d5d1c5e60f0607a85087ed547e14",
+          "runtime_sha256": "27c6343d17f34f3427ec56728c41a8cd8fca79754709e50a78a98f2e8ac3bcde"
+        }
+      },
       "files": [
         {
           "path": "model.bin",
@@ -489,7 +677,90 @@
         }
       ]
     },
+    "wsmallq8": {
+      "adapter": "whisper",
+      "checkpoint": "small",
+      "info": {
+        "family": "Whisper",
+        "variant": "Small Q8_0",
+        "publisher": "OpenAI",
+        "runtime": "whisper.cpp",
+        "precision": "Q8_0",
+        "license": "MIT",
+        "languages": ["en", "ko"],
+        "benchmark": {
+          "metric": "asr", "values": [8.68, 11.1], "totals": [120, 60], "environment": "Apple M4 Pro",
+          "reference": "speech-en-ko-v1", "artifact_sha256": "cc0ed83892a9d83fec6d8a8190468320133b9f48d1add113f0de962aaa77af2b",
+          "runtime_sha256": "27c6343d17f34f3427ec56728c41a8cd8fca79754709e50a78a98f2e8ac3bcde"
+        }
+      },
+      "files": [
+        {
+          "path": "model.bin",
+          "size": 264464607,
+          "sha256": "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
+          "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q8_0.bin?download=true"
+        }
+      ]
+    },
+    "wmediumq5": {
+      "adapter": "whisper",
+      "checkpoint": "medium",
+      "info": {
+        "family": "Whisper",
+        "variant": "Medium Q5_0",
+        "publisher": "OpenAI",
+        "runtime": "whisper.cpp",
+        "precision": "Q5_0",
+        "license": "MIT",
+        "languages": ["en", "ko"]
+      },
+      "files": [
+        {
+          "path": "model.bin",
+          "size": 539212467,
+          "sha256": "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
+          "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-medium-q5_0.bin?download=true"
+        }
+      ]
+    },
+    "turboq5": {
+      "adapter": "whisper",
+      "checkpoint": "large-v3-turbo",
+      "info": {
+        "family": "Whisper",
+        "variant": "Large v3 Turbo Q5_0",
+        "publisher": "OpenAI",
+        "runtime": "whisper.cpp",
+        "precision": "Q5_0",
+        "license": "MIT",
+        "languages": ["en", "ko"]
+      },
+      "files": [
+        {
+          "path": "model.bin",
+          "size": 574041195,
+          "sha256": "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+          "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin?download=true"
+        }
+      ]
+    },
     "hy7iq2": {
+      "adapter": "hy_mt3",
+      "info": {
+        "family": "Hy-MT3 7B",
+        "variant": "IQ2",
+        "publisher": "Tencent",
+        "runtime": "llama.cpp",
+        "precision": "IQ2",
+        "license": "Apache-2.0",
+        "languages": ["en", "ko"],
+        "benchmark": {
+          "metric": "mt", "values": [72, 53], "totals": [74, 56], "environment": "Apple M4 Pro",
+          "reference": "meeting-en-ko-v1", "artifact_sha256": "acfefe6abf98fe13a0b117ecfa8a58ed9c175746c2ef9dc04e8caf9f0ab7ea53",
+          "runtime_sha256": "eb8b0401e4c9ebeb6e6f803b16acf0c729ca387cde993acb9de19ed6c6c2e7f8"
+        }
+      },
       "files": [
         {
           "path": "Hy-MT3-7B-IQ2.gguf",
@@ -500,6 +771,16 @@
       ]
     },
     "qwen06lite": {
+      "adapter": "qwen_mlx",
+      "info": {
+        "family": "Qwen3-ASR",
+        "variant": "0.6B 4-bit",
+        "publisher": "Qwen",
+        "runtime": "MLX",
+        "precision": "4-bit",
+        "license": "Apache-2.0",
+        "languages": ["en", "ko"]
+      },
       "files": [
         {
           "path": "chat_template.json",
@@ -558,6 +839,21 @@
       ]
     },
     "qwen17lite": {
+      "adapter": "qwen_mlx",
+      "info": {
+        "family": "Qwen3-ASR",
+        "variant": "1.7B 4-bit",
+        "publisher": "Qwen",
+        "runtime": "MLX",
+        "precision": "4-bit",
+        "license": "Apache-2.0",
+        "languages": ["en", "ko"],
+        "benchmark": {
+          "metric": "asr", "values": [6.26, 11.06], "totals": [120, 60], "environment": "Apple M4 Pro",
+          "reference": "speech-en-ko-v1", "artifact_sha256": "cf824b91a1c7ea0f078f37b14601db13bdce0de4eeb2cc859580269cdb56d2b7",
+          "runtime_sha256": "27c6343d17f34f3427ec56728c41a8cd8fca79754709e50a78a98f2e8ac3bcde"
+        }
+      },
       "files": [
         {
           "path": "chat_template.json",

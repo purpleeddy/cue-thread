@@ -45,7 +45,11 @@ pub(super) fn resources(dir: &Path) -> Result<()> {
         "Unexpected llama-server version"
     );
 
-    let _whisper = probe(&runtime, "ct_whisper", &["ct_load", "ct_decode", "ct_free"])?;
+    let _whisper = probe(
+        &runtime,
+        "ct_whisper",
+        &["ct_load", "ct_decode", "ct_preview", "ct_retry", "ct_free"],
+    )?;
     #[cfg(target_os = "macos")]
     let _mlx = probe(
         &runtime,

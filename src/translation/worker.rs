@@ -25,9 +25,8 @@ pub(crate) fn translate(
             TranslationCommand::Vocabulary(v) => models.set_user_terms(&v.terms),
             TranslationCommand::Release => {
                 models.stop();
-                if loaded_profile.take().is_some() {
-                    let _ = models.select_translation(None);
-                }
+                models.clear_translation_pick();
+                loaded_profile = None;
             }
             TranslationCommand::Run {
                 session,
@@ -67,13 +66,17 @@ pub(crate) fn translate(
                         draft,
                     )
                 };
-                let target = profile.as_ref().map(|p| p.id.as_str());
-                let switched = if target != loaded_profile.as_deref() {
-                    models.select_translation(target).map(|()| {
-                        loaded_profile = target.map(str::to_owned);
-                    })
-                } else {
-                    Ok(())
+                let switched = match &profile {
+                    Some(p) if loaded_profile.as_deref() != Some(p.id.as_str()) => {
+                        models.select_translation(&p.id, &p.base).map(|()| {
+                            loaded_profile = Some(p.id.clone());
+                        })
+                    }
+                    None if loaded_profile.take().is_some() => {
+                        models.clear_translation_pick();
+                        Ok(())
+                    }
+                    _ => Ok(()),
                 };
                 let (mut result, mut diagnostics) = match switched {
                     Ok(()) => translate(&mut models, draft),
@@ -87,12 +90,16 @@ pub(crate) fn translate(
                         .as_ref()
                         .is_err_and(|error| !is_caption_review(error))
                     && active.load(Ordering::Acquire) == session
+                    && models
+                        .select_translation(&profile.base, &profile.base)
+                        .is_ok()
                 {
-                    if loaded_profile.take().is_some() {
-                        let _ = models.select_translation(None);
+                    loaded_profile = None;
+                    let retry = translate(&mut models, None);
+                    if retry.0.is_ok() && active.load(Ordering::Acquire) == session {
+                        (result, diagnostics) = retry;
+                        let _ = events.send(Event::LocalFallback { session, profile });
                     }
-                    let _ = events.send(Event::LocalFallback { session, profile });
-                    (result, diagnostics) = translate(&mut models, None);
                 }
                 if let Some(work) = work.as_mut() {
                     work.diagnostics = diagnostics;

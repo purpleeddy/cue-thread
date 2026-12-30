@@ -1,6 +1,8 @@
 //! One metadata snapshot serves all recognizer/translator combinations. A
 //! receipt records an explicit installation, unlike an implicit pairing that
 //! simply happens to have both components present.
+mod components;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -12,13 +14,62 @@ use super::{
     BAD_SELECTION, Legacy, PRE_RECEIPT, Profile, RESERVE, Result, STAGE_RESERVE, Store, catalog,
     files, tokens::token,
 };
+pub use components::preview_model_removal;
 
-#[derive(PartialEq, Eq)]
+const LEGACY_READ_ONLY: &str = "기존 버전에서 설치한 모델은 삭제할 수 없습니다.";
+
+/// Legacy pairs predate access levels. A local test cannot promote a pair.
+pub fn recommendable(profile: &Value) -> bool {
+    profile
+        .get("access")
+        .is_none_or(|access| access == "eligible")
+}
+
+/// Every pair with an access level needs explicit activation of the installed
+/// files, even after promotion. Only legacy pairs allow an ID-only selection.
+pub fn requires_activation(profile: &Value) -> bool {
+    profile.get("access").is_some()
+}
+
+/// Keep activation independent of timing history, which the user can clear.
+pub fn activation_record(profile: &Value, revision: &str) -> Value {
+    if requires_activation(profile) {
+        json!({"id":profile["id"],"revision":revision})
+    } else {
+        json!({"id":profile["id"]})
+    }
+}
+
+#[derive(PartialEq, Eq, serde::Serialize)]
 pub(super) struct Location {
     pub path: PathBuf,
     pub legacy: bool,
     pub deletable: bool,
     pub files: Vec<files::Info>,
+}
+
+impl Location {
+    fn pair_revision(&self, translator: &Self) -> Result<String> {
+        token((&self.files, &translator.files))
+    }
+}
+
+/// Read the two installed components' metadata under the caller's model lock.
+/// Never open a transfer, enumerate partial files or hash the model weights.
+pub fn installed_revision(root: &Path, data: &Value, id: &str) -> Option<String> {
+    let context = super::Context {
+        speaker_home: None,
+        downloader: None,
+        free: &files::available_space,
+        progress: &|_| Ok(()),
+    };
+    let catalog = super::Catalog::parse(data).ok()?;
+    let [asr, mt] = catalog.profile(id).ok()?.keys.as_slice() else {
+        return None;
+    };
+    let store = Store::open(root, &catalog, &context).ok()?;
+    let first = store.location(asr).ok()??;
+    first.pair_revision(&store.location(mt).ok()??).ok()
 }
 
 impl Store<'_> {
@@ -105,10 +156,10 @@ impl Store<'_> {
         Ok(None)
     }
 
-    pub(super) fn removal_issue(&self, key: &str) -> Result<&'static str> {
+    fn removal_issue(&self, key: &str, legacy: bool) -> Result<&'static str> {
         Ok(if files::present(&self.backup(key))? {
             "모델 복구를 마친 뒤 다시 시도하세요."
-        } else if !self.has_expected_files(key, &self.target(key), true)? {
+        } else if !legacy && !self.has_expected_files(key, &self.target(key), true)? {
             "모델 폴더에 다른 파일이 있어 삭제할 수 없습니다."
         } else {
             ""
@@ -140,16 +191,36 @@ impl Store<'_> {
     ) -> Result<Selection> {
         let state = super::read_selection(self.root).map_err(|_| BAD_SELECTION)?;
         let id = |key: &str| state[key]["id"].as_str().filter(|id| *id != "speaker");
+        // An older or offline catalog may lack one of the saved pairs. Keep
+        // the working fallback usable, but don't guess which files it shares.
+        let resolved = ["active", "previous"].into_iter().all(|key| {
+            matches!(state[key], Value::Null | Value::Bool(false))
+                || id(key).is_some_and(|id| self.catalog.profile(id).is_ok())
+        });
         let previous = id("previous")
             .filter(|id| self.catalog.profile(id).is_ok())
             .map(str::to_owned);
+        let restore = |key| {
+            let id = id(key)?;
+            let p = installed.iter().find(|p| p.id == id)?;
+            if requires_activation(&p.details) {
+                let [asr, mt] = p.keys.as_slice() else {
+                    return None;
+                };
+                let location = |k: &String| components[k.as_str()].location.as_ref();
+                let revision = location(asr)?.pair_revision(location(mt)?).ok()?;
+                if state[key] != activation_record(&p.details, &revision) {
+                    return None;
+                }
+            }
+            Some(id)
+        };
         let active = if state["active"] == false {
             None
         } else {
             ["active", "previous"]
                 .into_iter()
-                .filter_map(id)
-                .find(|id| installed.iter().any(|p| p.id == *id))
+                .find_map(restore)
                 .or_else(|| {
                     installed
                         .iter()
@@ -163,6 +234,7 @@ impl Store<'_> {
             state,
             active,
             previous,
+            resolved,
         })
     }
 
@@ -193,6 +265,27 @@ pub(super) struct Selection {
     pub state: Value,
     pub active: String,
     pub previous: Option<String>,
+    resolved: bool,
+}
+
+impl Selection {
+    // A missing component can make the previous setup effective instead of
+    // the saved one. Use the same check in the installer and the model picker.
+    pub(super) fn fallback(&self) -> Option<Value> {
+        if self.state["active"]["id"] == self.active
+            || (!self.state["active"].is_object() && !self.state["previous"].is_object())
+        {
+            return None;
+        }
+        let effective = if self.active.is_empty() {
+            Value::Bool(false)
+        } else if self.state["previous"]["id"] == self.active {
+            self.state["previous"].clone()
+        } else {
+            json!({"id":self.active})
+        };
+        (self.state["active"] != effective).then_some(effective)
+    }
 }
 
 pub(super) struct View<'a> {
@@ -246,8 +339,8 @@ impl<'a> View<'a> {
         let mut components = BTreeMap::new();
         for key in store.catalog.parts.keys() {
             let location = store.location(key)?;
-            let issue = if location.as_ref().is_some_and(|l| !l.legacy) {
-                store.removal_issue(key)?
+            let issue = if let Some(loc) = &location {
+                store.removal_issue(key, loc.legacy)?
             } else {
                 ""
             };
@@ -283,6 +376,13 @@ impl<'a> View<'a> {
         self.selection
             .as_ref()
             .map(|s| (s.active.as_str(), s.previous.as_deref()))
+    }
+
+    fn selected_for_removal(&self, speaker: bool) -> Option<(&str, Option<&str>)> {
+        if !speaker && !self.selection.as_ref()?.resolved {
+            return None;
+        }
+        self.selected()
     }
 
     fn inventory_token(&self) -> Result<String> {
@@ -360,7 +460,7 @@ impl<'a> View<'a> {
         if !self.installed.iter().any(|p| p.id == id) {
             return blocked("");
         }
-        let Some((active, previous)) = self.selected() else {
+        let Some((active, previous)) = self.selected_for_removal(profile.speaker()) else {
             return blocked(BAD_SELECTION);
         };
         let mut keep = BTreeSet::new();
@@ -406,7 +506,7 @@ impl<'a> View<'a> {
                         .iter()
                         .any(|key| self.location(key).is_some_and(|l| l.deletable))
                 {
-                    "기존 버전에서 설치한 모델은 삭제할 수 없습니다."
+                    LEGACY_READ_ONLY
                 } else {
                     "다른 모델이 모든 파일을 함께 사용하고 있습니다."
                 },
@@ -419,7 +519,7 @@ impl<'a> View<'a> {
 
     pub fn clear_plan(&self) -> Result<Plan> {
         // Detached recognizers also count, even with no complete pairing.
-        let Some(selected) = self.selected() else {
+        let Some(selected) = self.selected_for_removal(false) else {
             return Ok(Plan {
                 reason: BAD_SELECTION,
                 ..Plan::default()
@@ -460,21 +560,20 @@ impl<'a> View<'a> {
 
     fn paths(&self, profile: &Profile) -> Result<Value> {
         let key = profile.keys.last().ok_or(super::INVALID)?;
-        let model = self
-            .location(key)
-            .ok_or(super::STALE)?
-            .path
-            .join(&self.store.catalog.parts[key].files[0].path);
+        let last = self.location(key).ok_or(super::STALE)?;
+        let model = last.path.join(&self.store.catalog.parts[key].files[0].path);
         if profile.speaker() {
             return Ok(json!({"model":model}));
         }
         let asr = &profile.keys[0];
+        let first = self.location(asr).ok_or(super::STALE)?;
         let windowed = self.store.catalog.parts[asr]
             .files
             .iter()
             .any(|f| f.path == "model.bin");
         Ok(json!({
-            "qwen":self.location(asr).ok_or(super::STALE)?.path,
+            "qwen":first.path,
+            "revision":first.pair_revision(last)?,
             "hy":model, "windowed":windowed
         }))
     }
@@ -488,8 +587,9 @@ impl<'a> View<'a> {
             let plan = self.removal(p, &[])?;
             let required = sizes.required(false)?;
             let installed = required == 0;
+            let approved = p.can_fetch();
             let mut status = json!({
-                "installed":installed,"available":true,"reason":"",
+                "installed":installed,"available":installed || approved,"reason":"",
                 "download_bytes":sizes.download,"installed_bytes":sizes.installed,
                 "partial_bytes":sizes.partial,"required_bytes":required,
                 "stage_required_bytes":sizes.required(true)?,
@@ -498,7 +598,13 @@ impl<'a> View<'a> {
                 "removal_parts":plan.keys, "removal_bytes":plan.bytes,
                 "removal_affects":plan.affected, "removal_reason":plan.reason
             });
+            if !approved {
+                status["offline_only"] = true.into();
+            }
             let mut details = p.details.clone();
+            if details["access"] == "experimental" && p.reviewed() {
+                details["access"] = "manual".into();
+            }
             details
                 .as_object_mut()
                 .ok_or(super::INVALID)?
@@ -515,10 +621,15 @@ impl<'a> View<'a> {
             }
         }
         let clear = self.clear_plan()?;
+        let (active, previous) = self.selected().unwrap_or_default();
         Ok(json!({
             "profiles":profiles, "speaker":speaker, "paths":paths,
+            "active":active, "previous":previous,
+            "selection_error":self.selection.is_none().then_some(super::UNREADABLE_SELECTION),
+            "stale_selection":self.selection.as_ref().and_then(Selection::fallback).is_some(),
             "free_bytes":(self.store.context.free)(self.store.root)?,
             "partials":self.partials.preview()?,
+            "component_removal":self.component_removal()?,
             "clear_keys":clear.keys, "clear_bytes":clear.bytes,
             "clear_profiles":clear.affected, "clear_token":clear.token,
             "clear_reason":clear.reason

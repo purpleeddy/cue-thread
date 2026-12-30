@@ -56,6 +56,16 @@ codesign --verify --deep --strict dist/CueThread.app
 cargo run --locked -p cue-native-build -- verify-macos --output dist/CueThread.app
 ~~~
 
+배포 전에는 빈 모델 폴더로 실행 파일의 목록을 읽어 선택 화면을 확인합니다. 아래 검사는 앱에 포함된 화면 파일을 현재 소스와 대조한 뒤 Whisper 5종과 각 모델의 Hy-MT3 1.8B Q4·Q8 조합을 미리 봅니다. 모델을 내려받거나 선택을 저장하지 않습니다.
+
+~~~sh
+app=dist/CueThread.app/Contents/MacOS/CueThread
+report_dir=$(mktemp -d)
+CUETHREAD_MODEL_HOME="$report_dir/Models" CUETHREAD_SPEAKER_HOME="$report_dir/Speaker" \
+  "$app" --model-report --target ko --recognition auto > "$report_dir/fresh.json"
+xcrun swift -suppress-warnings tests/ui/test_setup.swift --wk --reports="$report_dir" --fresh-only --executable="$app"
+~~~
+
 모델 준비와 실제 한국어 출력은 터미널에서도 확인할 수 있습니다.
 
 `--benchmark-installed accurate`는 설치된 ‘정확도 우선’ 구성을 내장 음성으로 측정하고 추천에 쓸 결과를 이 기기에 저장합니다. 사용 중인 모델은 바꾸지 않습니다.

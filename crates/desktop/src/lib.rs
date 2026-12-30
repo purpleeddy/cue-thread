@@ -22,7 +22,7 @@ mod native;
 mod native;
 
 pub use audio::{Audio, Input, Signal};
-pub use device::{Device, measure};
+pub use device::{Device, InferenceLimits, inference_limits, measure};
 #[cfg(windows)]
 pub use native::webview_installed;
 #[cfg(any(target_os = "linux", windows))]

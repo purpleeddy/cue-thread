@@ -811,6 +811,43 @@ pub(crate) fn pending_scale_direction(source: &str) -> Option<&str> {
     en_integer(groups).map(|_| direction)
 }
 
+// A spoken scale can turn into an extra group of zeros in the final
+// transcript. Flag the disagreement without guessing which reading is right.
+pub(crate) fn scale_conflict(draft: &str, confirmed: &str) -> bool {
+    let body = confirmed.trim_end_matches('.');
+    let tail = body.rsplit(' ').next().unwrap_or_default();
+    if !tail.contains(',') || tail.len() > 512 {
+        return false;
+    }
+    let Some(number) = digits(tail) else {
+        return false;
+    };
+    let Some(phrase) = draft
+        .trim_end_matches('.')
+        .strip_prefix(&body[..body.len() - tail.len()])
+    else {
+        return false;
+    };
+    if phrase.len() > 512 {
+        return false;
+    }
+    let previous = if phrase
+        .split_whitespace()
+        .next_back()
+        .is_some_and(|w| EN_SCALES.contains(&w))
+    {
+        en_value(phrase)
+    } else if KO_SCALES.iter().any(|(unit, _)| phrase.ends_with(*unit)) {
+        ko_integer(&phrase.replace(' ', ""))
+    } else {
+        None
+    };
+    previous.is_some_and(|n| {
+        matches!(n.len().abs_diff(number.len()), 3 | 4)
+            && n.trim_end_matches('0') == number.trim_end_matches('0')
+    })
+}
+
 // Normalize the complete signed amount, preserving the unit,
 // punctuation and any earlier figures. Avoid treating separate endpoints,
 // decimals, or the verb in "won the vote" as compound integer amounts.
@@ -897,6 +934,42 @@ fn terminal_amount(source: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_checks_require_the_same_phrase_and_a_whole_group_difference() {
+        for (draft, confirmed) in [
+            (
+                "Revenue rose to 2 billion 470 million",
+                "Revenue rose to 2,470,000,000,000.",
+            ),
+            ("It was three million.", "It was 3,000."),
+            ("매출은 24억 7천만", "매출은 24,700,000,000,000."),
+            ("삼억", "300,000."),
+        ] {
+            assert!(scale_conflict(draft, confirmed), "{draft}");
+        }
+        for (draft, confirmed) in [
+            (
+                "Revenue rose to 2 billion 470 million",
+                "Revenue rose to 2,470,000,000.",
+            ),
+            (
+                "Revenue rose to 2 billion",
+                "Revenue rose to 2,470,000,000.",
+            ),
+            ("Revenue rose to 2 billion", "Costs rose to 2,000,000."),
+            ("Revenue rose to 2", "Revenue rose to 2,000."),
+            ("It was 2 million", "It was 2,000 users."),
+            ("It was 2 million", "It was 20,00."),
+            ("2 million", "2,000.50"),
+            ("24억 7천만", "2,470,000,000."),
+            ("24억 7천만", "2,470,000,000,000원."),
+            ("", "2,470,000,000,000."),
+        ] {
+            assert!(!scale_conflict(draft, confirmed), "{draft}");
+        }
+    }
+
     #[test]
     fn bidirectional_scale_and_unit_matrix() {
         for (ko, en, k, e) in [

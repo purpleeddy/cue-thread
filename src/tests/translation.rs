@@ -122,7 +122,15 @@ fn check_installed_meeting(cases: Vec<MeetingCase>, english_target: bool) {
 
 #[test]
 fn english_passthrough_cannot_pass_the_korean_readiness_test() {
-    assert!(korean(Ok(SAMPLE.into())).is_err());
+    for final_input in [false, true] {
+        let (result, _) =
+            translate_checked_with(SAMPLE, &[], final_input, Experiment::Default, |_, _, _| {
+                Ok(SAMPLE.into())
+            });
+        let error = result.unwrap_err();
+        assert_eq!(error, INVALID_KOREAN);
+        assert!(is_caption_review(&error));
+    }
     assert!(korean(Ok("진정한 사랑을 발견했습니다.".into())).is_ok());
 }
 
@@ -1810,6 +1818,14 @@ fn currency_scaling_preserves_exact_amounts_and_units() {
 fn clock_notation_preserves_minutes_and_meridiem() {
     for (source, target, ok) in [
         (
+            "Fire rescue crews eventually doused the fire by 11.35 p.m.",
+            "소방대는 결국 오후 11시 35분에 화재를 진압했습니다.",
+            true,
+        ),
+        ("11.35 p.m.", "자정 11시 35분", false),
+        ("11.35", "오후 11시 35분", false),
+        ("11.350 PM", "오후 11시 35분", false),
+        (
             "11:00 a.m. to 1:00 p.m.",
             "오전 11시부터 오후 1시까지",
             true,
@@ -1849,14 +1865,16 @@ fn normalized_clocks_still_reject_near_misses() {
             let marker = if hour < 12 { "오전" } else { "오후" };
             let wrong = if hour < 12 { "오후" } else { "오전" };
             let clock = (hour + 11) % 12 + 1;
-            let en = format!("{clock}:{minute:02} {half}");
             let ko = format!("{marker} {clock}시 {minute}분");
-            assert_eq!(translation_review(&en, &ko), None, "{en} → {ko}");
-            assert!(translation_review(&en, &ko.replace(marker, wrong)).is_some());
-            assert!(
-                translation_review(&en, &format!("{marker} {clock}시 {}분", (minute + 1) % 60))
-                    .is_some()
-            );
+            for separator in [':', '.'] {
+                let en = format!("{clock}{separator}{minute:02} {half}");
+                assert_eq!(translation_review(&en, &ko), None, "{en} → {ko}");
+                assert!(translation_review(&en, &ko.replace(marker, wrong)).is_some());
+                assert!(
+                    translation_review(&en, &format!("{marker} {clock}시 {}분", (minute + 1) % 60))
+                        .is_some()
+                );
+            }
         }
     }
 }
@@ -2801,5 +2819,51 @@ fn bare_scales_require_a_matching_value_and_a_complete_korean_ending() {
             translation_review("Target 50 million.", target).is_some(),
             "{target}"
         );
+    }
+}
+
+#[test]
+fn measured_prefixes_survive_only_compatible_revisions() {
+    for (old, new) in [
+        ("The margin is 32%.", "The margin is 32.3% to 36.2%."),
+        (
+            "The price is forty-seven dollars.",
+            "The price is 48 dollars.",
+        ),
+        (
+            "The price is forty-seven dollars.",
+            "The price is forty-eight dollars.",
+        ),
+        ("예산은 삼십만 원입니다.", "예산은 사십만 원입니다."),
+        ("The margin is 32%.", "The margin is"),
+        ("Wait 15 seconds.", "Wait 15 minutes."),
+        ("비용은 15달러입니다.", "비용은 15원입니다."),
+        ("We sold 2.", "We sold 2 million units."),
+        ("15 USD", "15 EUR"),
+        ("60 MB/s", "60 Mb/s"),
+        ("Margin is 32%.", "Revenue is 32%, margin is 32.3%."),
+        ("At .5 mg.", "At 5 mg."),
+        ("Before −17.", "Before +17."),
+        ("15 20", "20 15"),
+        ("15 15", "15"),
+    ] {
+        assert!(measurements_changed(old, new), "{old} → {new}");
+    }
+    for (old, new) in [
+        ("15% of revenue", "15% of revenue and 18% of income"),
+        ("It cost $1,500.", "It cost $1500. It took 2 weeks."),
+        (
+            "The price is forty-seven dollars.",
+            "The price is 47 dollars.",
+        ),
+        (
+            "The price is forty-seven dollars.",
+            "The price is forty-seven dollars. We sold 3.",
+        ),
+        ("It was 32.3%.", "It was 32.3%."),
+        ("Please wait.", "Please wait for 2 minutes."),
+        ("먼저 15초", "먼저 15초 기다린 뒤 2분 더 쉬세요."),
+    ] {
+        assert!(!measurements_changed(old, new), "{old} → {new}");
     }
 }

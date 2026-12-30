@@ -1,6 +1,6 @@
-//! Rank runnable pairs independently of the four slots in the setup carousel.
+//! Rank system presets and check current readiness independently of the four visible slots.
 //! A recommendation is advice only. Changing the installed default is a setup action.
-use super::{CpuBudget, Device};
+use super::{CpuBudget, Device, GIB, trials};
 use crate::catalog;
 use serde_json::Value;
 
@@ -10,8 +10,9 @@ const FINAL_MARGIN_MS: u64 = 1_600;
 
 pub(super) fn tight_recognition(sample: &Value) -> bool {
     sample["usage_warning"] == "recognition"
-        || sample["final_asr_ms"]
+        || sample["peak_final_asr_ms"]
             .as_u64()
+            .or_else(|| sample["final_asr_ms"].as_u64())
             .is_some_and(|ms| ms >= FINAL_MARGIN_MS)
         || sample["source_ms"]
             .as_u64()
@@ -65,6 +66,7 @@ pub(super) fn related_warning(candidate: &Value, profiles: &[Value]) -> Option<&
         if sample["id"] == candidate["id"]
             || sample["needs_review"] == true
             || !same_or_larger_recognizer(candidate, sample)
+            || !catalog::recommendable(sample)
         {
             continue;
         }
@@ -89,13 +91,50 @@ pub(super) fn enough_disk(p: &Value, free: u64) -> bool {
     p["installed"] == true || p["required_bytes"].as_u64().is_some_and(|n| n <= free)
 }
 
-fn measured(p: &Value) -> bool {
-    p["installed"] == true
-        && p["suitability"] == "measured_good"
-        && p["slow"] == false
-        && p["final_ms"].is_u64()
-        && p["first_ms"].is_u64()
-        && p["asr_ratio"].as_f64().is_some_and(|r| r > 0.)
+// A different translator receives the same transcript. A passed test of
+// that exact pair still takes precedence over the neighboring observation.
+fn recognition_miss(p: &Value, profiles: &[Value]) -> bool {
+    p["slow"].is_null()
+        && p["qwen"].is_string()
+        && profiles.iter().any(|other| {
+            other["id"] != p["id"]
+                && other["qwen"] == p["qwen"]
+                && other["content_warning"] == true
+                && catalog::recommendable(other)
+                && matches!(
+                    other["content_issue"].as_str(),
+                    Some("recognition" | "both")
+                )
+        })
+}
+
+pub(super) fn usable(p: &Value) -> bool {
+    catalog::recommendable(p)
+        && p["available"] == true
+        && p["offline_only"] != true
+        && p["test_blocked"] != true
+        && p["suitability"] != "unsupported"
+        && p["failed"] != true
+        && p["needs_review"] != true
+}
+
+pub(super) fn reliable(p: &Value, profiles: &[Value]) -> bool {
+    usable(p)
+        && p["expired"] != true
+        && p["content_warning"] != true
+        && !Device::limited_sample(p)
+        && !recognition_miss(p, profiles)
+        && related_warning(p, profiles).is_none()
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    System,
+    Now { free: u64 },
+}
+
+pub(super) fn measured(p: &Value) -> bool {
+    p["installed"] == true && Device::verified_sample(p, p["evidence"].as_str().unwrap_or_default())
 }
 
 fn predicted_reason(id: &str, cpu_only: bool) -> &'static str {
@@ -118,6 +157,15 @@ fn measured_reason(p: &Value) -> String {
 }
 
 impl Device {
+    // Share the same retest threshold between the scan and the setup worker.
+    // A retained warning can include timings without establishing a pass.
+    pub(crate) fn verified_sample(sample: &Value, evidence: &str) -> bool {
+        matches!(evidence, "sample" | "usage")
+            && sample["expired"] != true
+            && sample["slow"] == false
+            && super::complete_sample(sample)
+    }
+
     // Keep 20% of the paced sample budget for longer turns and other applications.
     pub(crate) fn limited_sample(sample: &Value) -> bool {
         sample["slow"] == true
@@ -133,19 +181,64 @@ impl Device {
 
     pub fn annotate_related_profiles(profiles: &mut [Value]) {
         for i in 0..profiles.len() {
+            let warning = related_warning(&profiles[i], profiles);
+            let missed = recognition_miss(&profiles[i], profiles);
+            profiles[i]["related_warning"] = if missed {
+                "같은 음성 인식 모델로 검사했을 때 일부 표현을 확인하지 못했어요.".into()
+            } else {
+                warning.into()
+            };
             if matches!(
                 profiles[i]["suitability"].as_str(),
                 Some("unsupported" | "possible_lag" | "content_warning")
             ) {
                 continue;
             }
-            if let Some(reason) = related_warning(&profiles[i], profiles) {
+            if let Some(reason) = warning {
                 profiles[i]["suitability"] = "possible_lag".into();
                 profiles[i]["suitability_reason"] = reason.into();
             }
         }
     }
 
+    // Stable advice uses installed hardware and verified results, never a single
+    // load reading or a throughput probe that varies with competing work.
+    pub(super) fn fits_system(&self, id: &str, p: &Value) -> bool {
+        if self.cores == 0 || self.total == 0 || self.cpu.is_empty() {
+            return false;
+        }
+        if measured(p) {
+            if self.cpu_only
+                && let Some(budget) = CpuBudget::for_profile(id)
+            {
+                return self.total >= budget.measured;
+            }
+            return self.total >= self.memory_floor(id, true).unwrap_or(u64::MAX);
+        }
+        if self.cpu_only {
+            return matches!(id, "light" | "balanced")
+                && CpuBudget::for_profile(id)
+                    .is_some_and(|b| self.cores >= b.cores && b.fits_ram(self.total));
+        }
+        match id {
+            "light" => self.budget >= 3 * GIB && self.total >= 3 * GIB,
+            "balanced" => self.budget >= 5 * GIB && self.total >= 12 * GIB,
+            "efficient" | "accurate" => self.large_recognizer(),
+            "advanced" | "maximum" => self.supports_large(id),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn system_recommendation(
+        &self,
+        profiles: &[Value],
+        active: &str,
+    ) -> (String, String) {
+        self.rank(profiles, active, false, Scope::System)
+    }
+
+    // Used for optional tests only. This result never replaces the system
+    // recommendation in the installer or diagnostic report.
     pub fn recommend(
         &self,
         profiles: &[Value],
@@ -153,16 +246,24 @@ impl Device {
         slow: bool,
         free: u64,
     ) -> (String, String) {
+        self.rank(profiles, active, slow, Scope::Now { free })
+    }
+
+    fn rank(&self, profiles: &[Value], active: &str, slow: bool, scope: Scope) -> (String, String) {
         let none = |reason: &str| (String::new(), reason.to_owned());
         if let Some((_, reason)) = self.metal_issue() {
             return none(reason);
         }
-        if let Some(warning) = self.resource_warning() {
+        if matches!(scope, Scope::Now { .. })
+            && let Some(warning) = self.resource_warning()
+        {
             return none(warning);
         }
         let current = profiles.iter().find(|p| p["id"] == active);
-        let recovery =
-            slow || current.is_some_and(|p| Self::limited_sample(p) || p["failed"] == true);
+        // A manually chosen pair can stay visible without its measurements
+        // changing the advice for the rest of the catalog.
+        let recovery = current.is_none_or(catalog::recommendable)
+            && (slow || current.is_some_and(|p| Self::limited_sample(p) || p["failed"] == true));
         let mut short_on_disk = false;
         let eligible: Vec<_> = profiles
             .iter()
@@ -170,26 +271,22 @@ impl Device {
                 let Some(id) = p["id"].as_str() else {
                     return false;
                 };
-                if p["available"] != true
-                    || p["needs_review"] == true
-                    || (id != active && p["load_warning"].is_string())
-                    || !catalog::is_profile(id)
+                if !catalog::is_profile(id)
                     || (recovery && id == active)
                     || (!catalog::PRESETS.contains(&id) && !measured(p))
-                    || !matches!(
-                        p["suitability"].as_str(),
-                        Some("estimated_good" | "measured_good")
-                    )
-                    || Self::limited_sample(p)
-                    || related_warning(p, profiles).is_some()
+                    || !reliable(p, profiles)
                 {
                     return false;
                 }
-                // A previously successful test does not replace today's memory/load checks.
-                if !matches!(
-                    self.suitability(id, p).0,
-                    "estimated_good" | "measured_good"
-                ) {
+                let Scope::Now { free } = scope else {
+                    return self.fits_system(id, p);
+                };
+                // A successful test never overrides current resource checks.
+                let ready = |grade: &str| matches!(grade, "estimated_good" | "measured_good");
+                if (id != active && p["load_warning"].is_string())
+                    || !ready(p["suitability"].as_str().unwrap_or_default())
+                    || !ready(self.suitability(id, p).0)
+                {
                     return false;
                 }
                 if !enough_disk(p, free) {
@@ -224,7 +321,10 @@ impl Device {
         // pair when repeated meetings and a verified sample agree that it fits.
         if let Some(p) = tested
             .clone()
-            .filter(|p| p["evidence"] == "usage" && p["load_warning"].is_null())
+            .filter(|p| {
+                p["evidence"] == "usage"
+                    && (matches!(scope, Scope::System) || p["load_warning"].is_null())
+            })
             .max_by_key(|p| {
                 let tier = catalog::PRESETS.iter().position(|id| p["id"] == *id);
                 (p["id"] == active, tier, std::cmp::Reverse(timing(p)))
@@ -235,7 +335,18 @@ impl Device {
                 "최근 번역에서 지연이 반복되지 않았어요.".into(),
             );
         }
-        let proven = tested.min_by_key(|p| timing(p));
+        // With only unselected custom pairs left, final delays within a
+        // display tick are a tie. Favor the earlier first translation.
+        let proven = tested.clone().min_by_key(|p| timing(p));
+        let proven = if let Some(best) = proven.filter(|_| reference.is_none()) {
+            let limit = timing(best).0.saturating_add(tick);
+            tested.filter(|p| timing(p).0 < limit).min_by_key(|p| {
+                let (end, first) = timing(p);
+                (first, end)
+            })
+        } else {
+            proven
+        };
         if recovery {
             if let Some(p) = proven {
                 return (
@@ -277,7 +388,7 @@ impl Device {
                 if tight_recognition(source) {
                     return source["hy"] == candidate["hy"]
                         && source["qwen"] != candidate["qwen"]
-                        && source["qwen"] != "wsmall";
+                        && source["recognizer_kind"] != "whisper";
                 }
                 source["qwen"] == candidate["qwen"]
                     && translator_bytes(candidate)
@@ -299,26 +410,67 @@ impl Device {
             if let Some((id, p)) = presets.clone().find(|(_, p)| measured(p)) {
                 return (id.into(), measured_reason(p));
             }
-            // Preserve an explicitly chosen, tested direct selection.
-            if let Some(p) = find(active).filter(|p| measured(p)) {
-                return (active.to_owned(), measured_reason(p));
-            }
             // A short speed test is not an accuracy comparison. Keep a
             // non-selected custom pair as a fallback behind safe presets.
-            if let Some((id, _)) = presets.next() {
+            let selected = find(active).filter(|p| measured(p));
+            if selected.is_none()
+                && let Some((id, p)) = presets.next()
+            {
+                if matches!(scope, Scope::System) {
+                    return (
+                        id.into(),
+                        p["description"].as_str().unwrap_or_default().into(),
+                    );
+                }
                 return (
                     id.into(),
                     format!("예상 추천 · {}", predicted_reason(id, self.cpu_only)),
                 );
             }
-            if let Some(p) = proven {
+            if let Some(mut p) = selected.or(proven) {
+                // A reviewed CPU recognizer can move up only after the exact
+                // pair keeps both delays within one display tick on this PC.
+                if self.cpu_only {
+                    let (end, first) = timing(p);
+                    if let Some(upgrade) =
+                        trials::whisper_upgrades(p).iter().rev().find_map(|asr| {
+                            eligible.iter().copied().find(|other| {
+                                let (other_end, other_first) = timing(other);
+                                other["qwen"] == *asr
+                                    && other["hy"] == p["hy"]
+                                    && measured(other)
+                                    && other_end.saturating_sub(end) < tick
+                                    && other_first.saturating_sub(first) < tick
+                            })
+                        })
+                    {
+                        p = upgrade;
+                    }
+                }
                 return (
                     p["id"].as_str().unwrap_or_default().into(),
                     measured_reason(p),
                 );
             }
         }
-        if short_on_disk {
+        if matches!(scope, Scope::System) {
+            let mut candidates = profiles
+                .iter()
+                .filter(|p| catalog::recommendable(p))
+                .peekable();
+            if self.cpu_only
+                && candidates.peek().is_some()
+                && candidates.all(|p| p["test_blocked"] == true)
+            {
+                none("이 컴퓨터의 전체 메모리로는 가장 작은 구성도 검사할 수 없습니다.")
+            } else if recovery {
+                none("다른 앱을 닫은 뒤 성능을 다시 측정하세요.")
+            } else if self.cpu_only && self.total > 0 && !CpuBudget::LIGHT.fits_ram(self.total) {
+                none("메모리를 적게 쓰는 구성으로 속도를 확인합니다.")
+            } else {
+                none("다시 분석하거나 전체 모델에서 다른 구성을 찾아보세요.")
+            }
+        } else if short_on_disk {
             none("실행 가능한 구성을 설치할 디스크 여유 공간이 부족합니다.")
         } else if recovery {
             none("다른 앱을 닫은 뒤 성능을 다시 측정하세요.")

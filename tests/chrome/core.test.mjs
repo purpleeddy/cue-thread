@@ -72,6 +72,13 @@ test('stopping during a model download cancels the request without retrying', as
 test('same-language speech bypasses MT, mixed speech still needs it', () => {
   assert.deepEqual(core('ko').normalize('네, 감사합니다.'), { input: '네, 감사합니다.', direct: true });
   assert.equal(core('en').normalize('The build passed.').direct, true);
+  for (const input of ['PDF 12쪽을 열어 주세요.', '첨부한 CSV를 3개 받았어요.', 'AI 연구는 기계가 지능적 행동을 요구하는']) {
+    assert.deepEqual(core('ko').normalize(input), { input, direct: true });
+    assert.equal(core('en').normalize(input).direct, false);
+  }
+  for (const text of ['Open the PDF 12쪽을 열어 주세요.', 'STOP 지금 멈춰요.', 'AI research를 검토합니다.', 'AI2 모델을 씁니다.']) {
+    assert.equal(core('ko').normalize(text).direct, false);
+  }
   for (const target of ['ko', 'en']) assert.equal(core(target).normalize('API가 준비됐나요?').direct, false);
 });
 
@@ -285,6 +292,17 @@ test('Korean time units require both an explicit time context and the seconds su
   }
 });
 
+test('a translated duration cannot repeat a superseded unit', () => {
+  const en = core('en'), ko = core('ko');
+  const minutes = '저장 시간은 15분입니다.', seconds = '저장 시간은 15초입니다.';
+  const updated = 'The save time is 15 minutes.', previous = 'The save time is 15 seconds.';
+  assert.equal(en.checked(minutes, previous), '');
+  assert.equal(en.checked(minutes, updated), updated);
+  assert.equal(en.checked(minutes, 'The save time is 900 seconds.'), 'The save time is 900 seconds.');
+  assert.equal(ko.checked(updated, seconds), '');
+  assert.equal(ko.checked(updated, minutes), minutes);
+});
+
 test('data rates distinguish bits from bytes in both directions', () => {
   assert.equal(core('ko').checked('Read at 60 MB/s.', '60 메가비트/초에 도달했습니다.'),
     '60 메가바이트/초에 도달했습니다.');
@@ -415,6 +433,9 @@ test('Chrome shares the meeting and deadline clarifications without changing lit
   assert.equal(ko.checked('A proposer and a supporter.', '제안자와 지지자.'), '제안자와 지지자.');
   assert.match(ko.normalize('Do we have a second? Second. All in favor?').input,
     /formally support this proposal\? I formally support/);
+  assert.equal(ko.normalize('Seconder. Thanks Bruce. All in favour?').input,
+    'Is there anyone to formally support this proposal? Thanks Bruce. All in favour?');
+  assert.equal(ko.normalize('Seconder?').input, 'Seconder?');
   assert.match(ko.normalize('The delivery is due within a quarter.').input, /within three months/);
   for (const text of ['Do we have a second? Second.', 'Can I get a mover for the sofa?',
     'Can we get a mover and a second truck?', 'He said “Do I have a mover and a second?”',
@@ -741,8 +762,9 @@ for (const gpu of [false, true]) {
 }
 
 // Feed one open window and its final. Durations are on the sample clock.
-function replay({ first = 0, tail = 0, transcribe, translate, reject = false, revise, gpu = false }) {
+function replay({ first = 0, tail = 0, transcribe, translate, reject = false, revise, gpu = false, target }) {
   const rows = [], errors = [];
+  const engine = revise ?? core(target ?? 'ko');
   const frame = new Int16Array(1280);
   let quiet = 0;
   const pipeline = stream({
@@ -752,7 +774,7 @@ function replay({ first = 0, tail = 0, transcribe, translate, reject = false, re
     frame(pcm, at, flush) {
       const end = at + pcm.length / 16;
       quiet = flush ? tail : first;
-      return flush ? -end * 16 : end === 1600 || revise && end === 2400 ? end * 16 : 0;
+      return flush ? -end * 16 : end === 1600 || end === 2400 ? end * 16 : 0;
     },
     silence: () => quiet,
     samples: n => new Float32Array(n),
@@ -762,8 +784,9 @@ function replay({ first = 0, tail = 0, transcribe, translate, reject = false, re
       return [text ? { id: String(id), source_text: text, start_ms: 0, end_ms: end, final: mode === 1 }
         : { id: String(id), type: 'remove' }];
     },
-    normalize: input => ({input, direct: false}),
-    checked: (_, output) => reject ? '' : output,
+    measurementsChanged: engine.measurementsChanged,
+    normalize: target ? engine.normalize : input => ({input, direct: false}),
+    checked: target ? engine.checked : (_, output) => reject ? '' : output,
     retry: () => ''
   });
   async function advance(count) {
@@ -917,6 +940,57 @@ test('a rejected preview clears a previous translation before the final', async 
   assert.deepEqual(session.errors, []);
 });
 
+test('a corrected percentage withdraws the translated draft until its replacement arrives', async () => {
+  for (const [target, draft, update, final, oldText, newText] of [
+    ['ko', 'The rate is 32%.', 'The rate is 32.3%.', 'The rate is 32.3% today.',
+      '비율은 32%입니다.', '오늘 비율은 32.3%입니다.'],
+    ['en', '비율은 32%입니다.', '비율은 32.3%입니다.', '오늘 비율은 32.3%입니다.',
+      'The rate is 32%.', 'The rate is 32.3% today.']
+  ]) {
+    const stale = Promise.withResolvers(), replacement = Promise.withResolvers();
+    const drafts = [draft, update, final], outputs = [oldText, stale.promise, replacement.promise];
+    const session = replay({ target, transcribe: () => drafts.shift(), translate: () => outputs.shift() });
+    await session.draft();
+    assert.equal(session.rows.at(-1).target_text, oldText);
+    await session.update();
+    const done = session.flush();
+    await settled();
+    const waiting = session.rows.slice(-2);
+    assert.deepEqual(waiting.map(row => row.source_text), [update, final]);
+    assert.ok(waiting.every(row => row.clear_translation && !row.target_text && !row.final));
+    stale.resolve(oldText);
+    await settled();
+    assert.equal(session.rows.at(-1), waiting[1]);
+    replacement.resolve(newText);
+    await done;
+    assert.deepEqual(session.errors, []);
+    assert.equal(session.rows.at(-1).target_text, newText);
+    assert.ok(session.rows.at(-1).final && !session.rows.at(-1).clear_translation);
+  }
+});
+
+test('a growing sentence keeps the displayed translation when its measurement is unchanged', async () => {
+  const replacement = Promise.withResolvers();
+  const drafts = ['The rate is 32%.', 'The rate is 32% today.', 'The rate is 32% today.'];
+  let calls = 0;
+  const session = replay({
+    target: 'ko', transcribe: () => drafts.shift(),
+    translate: () => ++calls === 1 ? '비율은 32%입니다.' : replacement.promise
+  });
+  await session.draft();
+  await session.update();
+  assert.equal(session.rows.at(-1).source_text, 'The rate is 32% today.');
+  assert.ok(!session.rows.at(-1).target_text && !session.rows.at(-1).clear_translation);
+  const done = session.flush();
+  await settled();
+  replacement.resolve('오늘 비율은 32%입니다.');
+  await done;
+  assert.deepEqual(session.errors, []);
+  assert.equal(calls, 2);
+  assert.equal(session.rows.at(-1).target_text, '오늘 비율은 32%입니다.');
+  assert.equal(session.rows.at(-1).final, true);
+});
+
 function speakerTracker() {
   const sent = [], changes = [];
   const worker = {
@@ -985,4 +1059,23 @@ test('speaker backlog or a worker failure disables only the labels', async () =>
     assert.equal(worker.closed, true);
     assert.deepEqual(changes, ['unavailable']);
   }
+});
+
+test('an empty draft clears stale amounts even when the mirror skipped a replacement', async () => {
+  const pending = Promise.withResolvers();
+  const drafts = ['The rate is 32%.', 'The rate is 32.3%.', 'The rate is 32.3% today.'];
+  const outputs = ['비율은 32%입니다.', '비율은 32.3%입니다.', pending.promise];
+  const s = replay({ target: 'ko', transcribe: () => drafts.shift(), translate: () => outputs.shift() });
+  await s.draft();
+  assert.equal(s.rows.at(-1).target_text, '비율은 32%입니다.');
+  await s.update();
+  assert.equal(s.rows.at(-1).target_text, '비율은 32.3%입니다.');
+  const done = s.flush();
+  await settled();
+  const waiting = s.rows.at(-1);
+  assert.ok(!waiting.target_text && waiting.clear_translation);
+  pending.resolve('오늘 비율은 32.3%입니다.');
+  await done;
+  assert.deepEqual(s.errors, []);
+  assert.equal(s.rows.at(-1).target_text, '오늘 비율은 32.3%입니다.');
 });

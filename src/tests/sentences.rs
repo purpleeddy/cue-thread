@@ -11,6 +11,51 @@ fn piece(id: u64, start: i64, end: i64, final_input: bool, text: &str) -> Piece 
 }
 
 #[test]
+fn only_a_later_decode_can_confirm_an_unpunctuated_korean_draft_once() {
+    let now = Instant::now();
+    for (english, text, agrees) in [
+        (true, "다음 질문을 시작하겠습니다", true),
+        (false, "다음 질문을 시작하겠습니다", false),
+        (true, "다음 질문을 시작하겠습니다.", false),
+        (true, "We will begin the questions", false),
+    ] {
+        let mut a = SentenceAssembler {
+            english_target: english,
+            ..Default::default()
+        };
+        for (end, publish) in [(1000, true), (1000, false), (2000, agrees), (3000, false)] {
+            let draft = piece(1, 0, end, false, text);
+            let output = a.push(draft.clone(), now);
+            assert_eq!(output.first(), publish.then_some(&draft), "{text} at {end}");
+        }
+        let final_line = a.push(piece(1, 0, 3500, true, text), now);
+        assert_eq!(final_line[0].finality, Finality::Confirmed);
+    }
+}
+
+#[test]
+fn hidden_korean_retractions_invalidate_even_a_verbatim_prefix() {
+    let now = Instant::now();
+    let sentence = "지금 서버를 시작하겠습니다";
+    for (tail, retracted) in [
+        ("다음 문서를", false),
+        ("아니 문서를", true),
+        ("정정 문서를", true),
+    ] {
+        let mut a = SentenceAssembler {
+            english_target: true,
+            ..Default::default()
+        };
+        for end in [1000, 2000] {
+            assert_eq!(a.push(piece(1, 0, end, false, sentence), now).len(), 1);
+        }
+        let growth = format!("{sentence} {tail}");
+        assert!(a.push(piece(1, 0, 3000, false, &growth), now).is_empty());
+        assert_eq!(a.invalidated_preview(), retracted.then_some(1), "{tail}");
+    }
+}
+
+#[test]
 fn pauses_apply_to_the_published_tail_only_even_after_a_join() {
     let now = Instant::now();
     let mut assembler = SentenceAssembler::default();

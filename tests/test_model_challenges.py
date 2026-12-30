@@ -82,6 +82,33 @@ class ChallengeTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     challenges.evaluate("ko-ko", output)
 
+    def test_each_arm_requires_its_own_i1_pin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, new = Path(tmp) / "base", Path(tmp) / "new"
+            rows = [reference_row(c) for c in challenges.route(self.items, "ko-ko")]
+            base.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            name, other = "hy18i1q4", "hy18i1q6"
+            for row in rows:
+                row.update(
+                    translator="hyi1", translation_sha256=manifest.RESEARCH[name]["sha256"], translation_verify_ms=7
+                )
+            new.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            for output, baseline, options in (
+                (new, base, {}),
+                (new, base, {"i1": other}),
+                (base, new, {"baseline_i1": other}),
+                (base, new, {"i1": name}),
+                (new, None, {"i1": name, "baseline_i1": name}),
+            ):
+                with self.subTest(options=options), self.assertRaises(manifest.Invalid):
+                    challenges.evaluate("ko-ko", output, baseline, **options)
+            self.assertEqual(challenges.evaluate("ko-ko", new, base, i1=name)["i1"], name)
+            self.assertFalse(challenges.evaluate("ko-ko", base, new, baseline_i1=name)["regressions"])
+            rows[-1]["translation_sha256"] = manifest.RESEARCH[other]["sha256"]
+            new.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            with self.assertRaises(manifest.Invalid):
+                challenges.evaluate("ko-ko", new, i1=name)
+
     def test_comparison_flags_individual_losses_even_with_equal_totals(self):
         with tempfile.TemporaryDirectory() as tmp:
             base, new = Path(tmp) / "base", Path(tmp) / "new"
@@ -96,8 +123,13 @@ class ChallengeTest(unittest.TestCase):
             report = challenges.evaluate("ko-ko", new, base)
             counts = report["conditions"]["passthrough"]
             self.assertEqual(counts["matched"], counts["baseline_matched"])
-            self.assertEqual((counts["improved"], counts["regressed"]), (1, 1))
+            self.assertEqual((counts["improved"], counts["lost_matches"], counts["regressed"]), (1, 1, 1))
             self.assertEqual(report["regressions"], [cases[1]["id"]])
+            # Adding a review to an already wrong sentence loses no additional full match.
+            save(base, dict(rows[0], korean="changed"))
+            save(new, dict(rows[0], korean="changed", review="uncertain"))
+            counts = challenges.evaluate("ko-ko", new, base)["conditions"]["passthrough"]
+            self.assertEqual((counts["improved"], counts["lost_matches"], counts["regressed"]), (0, 0, 1))
             save(new, dict(rows[0], input={"source_fingerprint": "other"}))
             with self.assertRaisesRegex(manifest.Invalid, "fingerprints"):
                 challenges.evaluate("ko-ko", new, base)

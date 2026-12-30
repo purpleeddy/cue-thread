@@ -2,6 +2,48 @@ use super::*;
 use crate::translation::translation_review;
 
 #[test]
+fn dispatch_timing_separates_the_current_candidate_from_debounce_and_backlog() {
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let mut c = Captions::default();
+    c.ingest(
+        1,
+        0,
+        700,
+        false,
+        "Good morning everyone.",
+        vec![],
+        false,
+        now,
+    );
+    assert!(c.next_translation(at(80)).is_none());
+    let (work, times) = c
+        .next_for_inputs(at(240), [true; 2], false, PreviewPolicy::Adaptive)
+        .unwrap();
+    assert_eq!(times.candidate_age, Duration::from_millis(240));
+    assert_eq!(times.first_candidate_age, times.candidate_age);
+    assert_eq!(times.eligible_wait, Duration::from_millis(80));
+    assert!(c.translated(&work, Ok("여러분, 안녕하세요.".into())));
+
+    c.ingest(
+        1,
+        0,
+        1200,
+        true,
+        "Good evening everyone.",
+        vec![],
+        false,
+        at(300),
+    );
+    let (_, times) = c
+        .next_for_inputs(at(320), [false; 2], false, PreviewPolicy::Adaptive)
+        .unwrap();
+    assert_eq!(times.candidate_age, Duration::from_millis(20));
+    assert_eq!(times.first_candidate_age, Duration::from_millis(320));
+    assert_eq!(times.eligible_wait, times.candidate_age);
+}
+
+#[test]
 fn withdraw_removes_only_the_matching_preview_without_dropping_history() {
     let now = Instant::now();
     let mut captions = Captions::default();
@@ -69,7 +111,8 @@ fn draft_and_evicted_rows_never_archive_a_superseded_number() {
     assert!(captions.archive()[0].korean.is_empty());
 
     captions.ingest(1, 0, 1200, true, "It was 50.", vec![], false, ready);
-    assert_eq!(captions.views()[0].korean, "15였습니다.");
+    assert!(captions.views()[0].korean.is_empty());
+    assert!(captions.views()[0].clear_translation);
     let last = MAX_CAPTIONS as u64 + 1;
     captions.entries.extend(
         (2..last).map(|id| Caption::draft(InputSource::System, id, 1300, 1500, false, ready)),
@@ -160,6 +203,7 @@ fn a_live_caption_gets_a_provisional_profile_without_replacing_its_input() {
         Some("one")
     );
     assert!(captions.entries[1].speaker.is_none());
+    assert!(captions.archive().iter().all(|c| c.speaker.is_none()));
 }
 
 #[test]
@@ -453,6 +497,8 @@ fn late_preview_cannot_label_a_caption_when_the_final_job_was_skipped() {
         color: 1,
     };
     assert!(captions.speaker_identified(1, Stage::Preview, Some(profile.clone())));
+    assert!(captions.views()[0].speaker.is_some());
+    assert!(captions.archive()[0].speaker.is_none());
     captions.queue_speaker(1, Stage::Final, || false);
     assert!(captions.views()[0].speaker.is_none());
     assert!(!captions.speaker_identified(1, Stage::Preview, Some(profile)));
@@ -929,6 +975,44 @@ fn stale_translation_cannot_replace_a_newer_final() {
 }
 
 #[test]
+fn a_scale_conflict_flags_the_source_but_keeps_the_final_translation() {
+    let mut captions = Captions::default();
+    let now = Instant::now();
+    let draft = "Revenue rose to 2 billion 470 million";
+    let confirmed = "Revenue rose to 2,470,000,000,000.";
+    captions.ingest(1, 0, 3000, false, draft, vec![], false, now);
+    captions.ingest(1, 0, 4160, true, confirmed, vec![], false, now);
+    let work = captions.next_translation(now).unwrap();
+    assert_eq!(work.text, confirmed);
+    let translated = "수익은 2,470,000,000,000로 증가했습니다.";
+    assert!(captions.translated(&work, Ok(translated.into())));
+    let view = &captions.views()[0];
+    assert_eq!(view.english, confirmed);
+    assert_eq!(view.korean, translated);
+    assert!(view.status == CaptionStatus::Uncertain);
+    assert!(view.reason.contains("숫자와 단위"));
+    let saved = &captions.archive()[0];
+    assert_eq!(saved.reason, view.reason);
+    assert_eq!(saved.korean, translated);
+    assert!(captions.next_check().is_none());
+    assert!(captions.next_translation(now).is_none());
+
+    captions.ingest(
+        1,
+        0,
+        4200,
+        true,
+        "Revenue rose to 2,470,000,000.",
+        vec![],
+        false,
+        now,
+    );
+    let work = captions.next_translation(now).unwrap();
+    assert!(captions.translated(&work, Ok("수익이 2,470,000,000으로 늘었습니다.".into())));
+    assert!(captions.views()[0].reason.is_empty());
+}
+
+#[test]
 fn sign_and_decimal_disagreements_are_visible() {
     assert_eq!(important_numbers("−15, +1,000.25%."), ["-15", "+1000.25"]);
     let mut captions = Captions::default();
@@ -1126,11 +1210,29 @@ fn asr_corrections_keep_korean_through_failed_replacements_and_retries() {
     for failure in [Err("연결 실패".into()), Ok("  ".into())] {
         let mut captions = Captions::default();
         let now = Instant::now();
-        captions.ingest(1, 0, 1500, true, "Set the limit to 15.", vec![], false, now);
+        captions.ingest(
+            1,
+            0,
+            1500,
+            true,
+            "Select the blue folder.",
+            vec![],
+            false,
+            now,
+        );
         let first = captions.next_translation(now).unwrap();
-        assert!(captions.translated(&first, Ok("한도를 15로 설정하세요.".into())));
-        captions.ingest(1, 0, 1500, true, "Set the limit to 50.", vec![], false, now);
-        assert_eq!(captions.views()[0].korean, "한도를 15로 설정하세요.");
+        assert!(captions.translated(&first, Ok("파란색 폴더를 선택하세요.".into())));
+        captions.ingest(
+            1,
+            0,
+            1500,
+            true,
+            "Select the gray folder.",
+            vec![],
+            false,
+            now,
+        );
+        assert_eq!(captions.views()[0].korean, "파란색 폴더를 선택하세요.");
         assert_eq!(captions.entries[0].translated_source, first.text);
         assert!(!captions.views()[0].revised);
         assert!(captions.views()[0].status == CaptionStatus::Translating);
@@ -1140,23 +1242,23 @@ fn asr_corrections_keep_korean_through_failed_replacements_and_retries() {
         let replacement = captions.next_translation(now).unwrap();
         assert_eq!(replacement.text.len(), first.text.len());
         assert!(captions.translated(&replacement, failure));
-        assert_eq!(captions.views()[0].korean, "한도를 15로 설정하세요.");
+        assert_eq!(captions.views()[0].korean, "파란색 폴더를 선택하세요.");
         assert_eq!(captions.entries[0].translated_source, first.text);
         assert!(captions.views()[0].status == CaptionStatus::Untranslated);
         assert!(captions.archive()[0].korean.is_empty());
 
         captions.retry_failed_translations();
-        assert_eq!(captions.views()[0].korean, "한도를 15로 설정하세요.");
+        assert_eq!(captions.views()[0].korean, "파란색 폴더를 선택하세요.");
         assert_eq!(captions.entries[0].translated_source, first.text);
         assert!(!captions.views()[0].revised);
         let retry = captions.next_translation(now).unwrap();
         assert!(!captions.translated(&replacement, Ok("늦게 온 교체 결과".into())));
-        assert!(captions.translated(&retry, Ok("한도를 50으로 설정하세요.".into())));
-        assert_eq!(captions.views()[0].korean, "한도를 50으로 설정하세요.");
+        assert!(captions.translated(&retry, Ok("회색 폴더를 선택하세요.".into())));
+        assert_eq!(captions.views()[0].korean, "회색 폴더를 선택하세요.");
         assert_eq!(captions.entries[0].translated_source, retry.text);
         assert!(captions.views()[0].status == CaptionStatus::Final);
         assert!(captions.views()[0].revised);
-        assert_eq!(captions.archive()[0].korean, "한도를 50으로 설정하세요.");
+        assert_eq!(captions.archive()[0].korean, "회색 폴더를 선택하세요.");
     }
 }
 
@@ -1319,6 +1421,7 @@ fn retrying_the_same_source_preserves_korean_and_reports_repeated_failure() {
     let retry = captions.next_translation(now).unwrap();
     assert!(captions.translated(&retry, Ok("15였습니다.".into())));
     assert_eq!(captions.views()[0].korean, "15였습니다.");
+    assert!(!captions.views()[0].clear_translation);
     assert!(captions.views()[0].status == CaptionStatus::Final);
     assert!(captions.views()[0].revised);
 }
@@ -1497,7 +1600,8 @@ fn restoring_a_reviewed_preview_as_final_still_requires_translation() {
         ready,
     );
     captions.ingest(1, 0, 2200, true, source, vec![], false, ready);
-    assert_eq!(captions.views()[0].korean, "50이었습니다.");
+    assert!(captions.views()[0].korean.is_empty());
+    assert!(captions.views()[0].clear_translation);
     assert!(captions.views()[0].status == CaptionStatus::Translating);
     assert_eq!(captions.next_translation(ready).unwrap().text, source);
 }
@@ -1583,7 +1687,8 @@ fn consensus_can_correct_the_original_and_queue_retranslation() {
     let (check, _, _) = captions.next_check().unwrap();
     assert!(captions.checked(&check, Ok("It was 50.".into())));
     assert_eq!(captions.views()[0].english, "It was 50.");
-    assert_eq!(captions.views()[0].korean, "15였습니다.");
+    assert!(captions.views()[0].korean.is_empty());
+    assert!(captions.views()[0].clear_translation);
     assert_eq!(captions.entries[0].translated_source, first.text);
     assert!(!captions.views()[0].revised);
     assert!(captions.views()[0].status == CaptionStatus::Translating);
@@ -2466,6 +2571,263 @@ fn confirmed_polite_korean_replies_do_not_wait_for_a_fragment() {
 }
 
 #[test]
+fn agreed_korean_predicate_previews_once_without_altering_the_transcript() {
+    let now = Instant::now();
+    let later = now + UPDATE_INTERVAL;
+    let sentence = "이제 질문을 시작하겠습니다";
+    for tail in ["", " 잠시 다음 자료를"] {
+        let mut c = Captions {
+            english_target: true,
+            ..Default::default()
+        };
+        c.ingest(1, 0, 1000, false, sentence, vec![], false, now);
+        assert!(c.next_translation(later).is_none());
+        c.ingest(1, 0, 1000, false, sentence, vec![], false, later);
+        assert!(c.next_translation(later).is_none());
+        let draft = format!("{sentence}{tail}");
+        c.ingest(1, 0, 2000, false, &draft, vec![], false, later);
+        let (request, dispatch) = c
+            .next_for_inputs(later, [true; 2], true, PreviewPolicy::Adaptive)
+            .unwrap();
+        assert!(!request.is_final);
+        assert_eq!(request.text, sentence);
+        assert!(dispatch.candidate_age.is_zero());
+        assert_eq!(c.views()[0].english, draft);
+        assert!(c.translated(&request, Ok("Let's start the questions.".into())));
+        c.ingest(1, 0, 3000, false, &draft, vec![], false, later);
+        assert!(c.next_translation(later + UPDATE_INTERVAL).is_none());
+        let final_text = format!("{sentence}. 다음 화면을 보세요.");
+        c.ingest(1, 0, 4000, true, &final_text, vec![], false, later);
+        let confirmed = c.next_translation(later).unwrap();
+        assert!(confirmed.is_final);
+        assert_eq!(confirmed.text, final_text);
+    }
+}
+
+#[test]
+fn unpunctuated_korean_agreement_rejects_fragments_corrections_and_amounts() {
+    for text in [
+        "초안을 보겠습니다",
+        "승인을 받기 전에 삭제하지",
+        "승인하면 바로 배포합니다",
+        "승인을 받기 전에 배포합니다",
+        "보고서를 보내야 한다면",
+        "우리는 그렇게 안 합니다",
+        "지금은 계약을 못합니다",
+        "지금은 계약할 수 없습니다",
+        "그 자료가 아닙니다",
+        "지금 서버를 끄지 마세요",
+        "서버를 시작하지 않겠습니다",
+        "가격은 총 300원입니다",
+        "가격은 총 삼백만 원입니다",
+        "작업자는 총 세 명입니다",
+        "오늘 오후 두 시에 출발합니다",
+        "Alex 팀에 전달하겠습니다",
+        "김민수님께 바로 전달하겠습니다",
+        "이제 자료를 보겠습니다 아니 다음에",
+        "이제 자료를 보겠습니다 정정 다음에",
+    ] {
+        assert_eq!(agreed_korean_predicate(text, text), None, "{text}");
+    }
+    assert_eq!(
+        agreed_korean_predicate("오늘 문서를 엽니다", "오늘 문서를 닫습니다"),
+        None
+    );
+    for sentence in [
+        "모티부터 질문을 이어 나가도록 하겠습니다",
+        "모티프부터 질문을 이어 나가도록 하겠습니다",
+    ] {
+        assert_eq!(
+            agreed_korean_predicate(sentence, &format!("{sentence} 먼저")),
+            Some(sentence)
+        );
+    }
+}
+
+#[test]
+fn korean_agreement_retracts_visible_and_pending_work() {
+    let now = Instant::now();
+    let later = now + UPDATE_INTERVAL;
+    for visible in [false, true] {
+        for corrected in [
+            "지금 서버를 시작하지 않습니다",
+            "지금 서버를 시작하겠습니다만",
+            "지금 서버를 시작하겠습니다 아니 잠깐",
+            "지금 서버를 시작하겠습니다 정정 잠깐",
+        ] {
+            let mut c = Captions {
+                english_target: true,
+                ..Default::default()
+            };
+            let sentence = "지금 서버를 시작하겠습니다";
+            c.ingest(1, 0, 1200, false, sentence, vec![], false, now);
+            c.ingest(1, 0, 2200, false, sentence, vec![], false, later);
+            let work = c.next_translation(later).unwrap();
+            if visible {
+                assert!(c.translated(&work, Ok("I'll start the server.".into())));
+            }
+            c.ingest(1, 0, 3200, false, corrected, vec![], false, later);
+            if !visible {
+                assert!(!c.translated(&work, Ok("I'll start the server.".into())));
+            }
+            assert!(c.views()[0].korean.is_empty(), "{corrected}");
+            assert!(c.next_translation(later + UPDATE_INTERVAL).is_none());
+        }
+    }
+}
+
+#[test]
+fn hidden_korean_correction_cancels_work_and_requires_fresh_agreement() {
+    let now = Instant::now();
+    let sentence = "지금 서버를 시작하겠습니다";
+    for visible in [false, true] {
+        let mut c = Captions {
+            english_target: true,
+            ..Default::default()
+        };
+        let mut a = crate::sentences::SentenceAssembler::default();
+        a.english_target = true;
+        let mut update = |captions: &mut Captions, end_ms, text: &str| {
+            let source = InputSource::System;
+            let draft = Piece {
+                id: 1,
+                start_ms: 0,
+                end_ms,
+                text: text.into(),
+                finality: Finality::Draft,
+            };
+            for piece in a.push(draft, now) {
+                captions.ingest_piece(source, &piece, vec![], false, now);
+            }
+            if let Some(id) = a.invalidated_preview() {
+                captions.invalidate_preview(source, id);
+            }
+        };
+        let later = now + UPDATE_INTERVAL;
+        update(&mut c, 1000, sentence);
+        update(&mut c, 2000, sentence);
+        let work = c.next_translation(later).unwrap();
+        if visible {
+            assert!(c.translated(&work, Ok("I'll start the server.".into())));
+        }
+        let growing = format!("{sentence} 잠시 다음");
+        update(&mut c, 3000, &growing);
+        assert!(c.next_translation(later + UPDATE_INTERVAL).is_none());
+        update(&mut c, 4000, "지금 서버를 시작하지");
+        assert_eq!(c.views()[0].english, growing);
+        assert!(c.views()[0].korean.is_empty());
+        if visible {
+            assert!(c.views()[0].clear_translation);
+        } else {
+            assert!(!c.translated(&work, Ok("I'll start the server.".into())));
+        }
+        update(&mut c, 5000, sentence);
+        assert!(c.next_translation(later + UPDATE_INTERVAL).is_none());
+        update(&mut c, 6000, sentence);
+        let retry = c.next_translation(later + UPDATE_INTERVAL).unwrap();
+        assert_eq!(retry.text, sentence);
+        assert_ne!(retry.revision, work.revision);
+        assert!(!c.translated(&work, Ok("Obsolete.".into())));
+    }
+}
+
+#[test]
+fn deferred_korean_sentence_survives_a_longer_unfinished_tail() {
+    let now = Instant::now();
+    for tail in ["다음 안건으로 넘어가", "다음 안건으로 넘어가면, 우선"] {
+        let mut c = Captions {
+            english_target: true,
+            ..Default::default()
+        };
+        let sentence = "먼저 자료를 읽으세요.";
+        let draft = format!("{sentence} 다음 안건으로");
+        c.ingest(1, 0, 1800, false, &draft, vec![], false, now);
+        assert_eq!(c.entries[0].preview_text, sentence);
+        assert!(c.next_translation_with_previews(now, false, true).is_none());
+
+        let later = now + UPDATE_INTERVAL;
+        let growing = format!("{sentence} {tail}");
+        c.ingest(1, 0, 2400, false, &growing, vec![], false, later);
+        assert_eq!(c.views()[0].english, growing);
+        let work = c.next_translation_with_previews(later, true, true).unwrap();
+        assert!(!work.is_final);
+        assert_eq!(work.text, sentence);
+        assert!(c.translated(&work, Ok("Read the materials first.".into())));
+        assert!(c.next_translation(later).is_none());
+
+        let full = format!("{sentence} 다음 안건으로 넘어가지 마세요.");
+        c.ingest(1, 0, 3200, true, &full, vec![], false, later);
+        let work = c
+            .next_translation_with_previews(later, false, true)
+            .unwrap();
+        assert!(work.is_final);
+        assert_eq!(work.text, full);
+        let output = "Read the materials first. Do not move to the next item.";
+        assert!(c.translated(&work, Ok(output.into())));
+        assert!(c.next_translation(later + UPDATE_INTERVAL).is_none());
+        assert_eq!(c.archive()[0].korean, output);
+    }
+}
+
+#[test]
+fn retracted_korean_boundary_cancels_queued_and_in_flight_previews() {
+    let now = Instant::now();
+    for dispatched in [false, true] {
+        let mut c = Captions {
+            english_target: true,
+            ..Default::default()
+        };
+        let sentence = "먼저 자료를 읽으세요.";
+        c.ingest(1, 0, 1500, false, sentence, vec![], false, now);
+        let old = dispatched.then(|| c.next_translation(now).unwrap());
+        let later = now + UPDATE_INTERVAL;
+        let corrected = "먼저 자료를 읽으세요 다음";
+        c.ingest(1, 0, 2100, false, corrected, vec![], false, later);
+        if let Some(old) = old {
+            assert!(!c.translated(&old, Ok("Read the materials first.".into())));
+        }
+        assert!(c.next_translation(later).is_none());
+        assert!(c.views()[0].korean.is_empty());
+        assert_eq!(c.views()[0].english, corrected);
+    }
+}
+
+#[test]
+fn korean_sentence_recovery_requires_a_safe_current_predicate() {
+    let now = Instant::now();
+    for (text, expected) in [
+        ("다 같이 해요! 그리고, 다음", Some("다 같이 해요!")),
+        (
+            "모두 준비가 됐나요? 그리고, 다음",
+            Some("모두 준비가 됐나요?"),
+        ),
+        ("승인을 받기 전에 배포하면. 그리고, 다음", None),
+        ("이 파일을 삭제하지. 마세요, 다음", None),
+        ("최소 할인율은 12. 그리고, 다음", None),
+        ("이 파일은 사. 그리고, 다음", None),
+        ("다음 회의는 다. 그리고, 다음", None),
+        ("열두 시부터 시작하면, 다음", None),
+    ] {
+        let mut c = Captions {
+            english_target: true,
+            ..Default::default()
+        };
+        c.ingest(1, 0, 1600, false, text, vec![], false, now);
+        let work = c.next_translation(now + UPDATE_INTERVAL);
+        assert_eq!(work.as_ref().map(|w| w.text.as_str()), expected, "{text}");
+    }
+    let mut c = Captions {
+        english_target: true,
+        ..Default::default()
+    };
+    c.ingest(1, 0, 800, false, "자료 12", vec![], true, now);
+    let correction = "먼저 자료를 읽으세요. 그리고, 다음";
+    c.ingest(1, 0, 1600, false, correction, vec![], true, now);
+    assert!(c.entries[0].risk_changed);
+    assert!(c.next_translation(now + UPDATE_INTERVAL).is_none());
+}
+
+#[test]
 fn a_clipped_korean_action_waits_for_the_prohibition_or_confirmation() {
     let now = Instant::now();
     let mut c = Captions {
@@ -2880,4 +3242,188 @@ fn a_scale_retracts_an_earlier_amount_and_cancels_stale_work() {
         assert!(c.translated(&final_work, Err("실패".into())));
         assert!(c.views()[0].korean.is_empty());
     }
+}
+
+#[test]
+fn a_corrected_quantity_hides_the_old_translation_until_a_successful_retry() {
+    for (english, original, prior, corrected, replacement) in [
+        (
+            false,
+            "The margin was 32%.",
+            "마진은 32%였습니다.",
+            "The margin was 32.3%.",
+            "마진은 32.3%였습니다.",
+        ),
+        (
+            true,
+            "저장 시간은 15초입니다.",
+            "The save time is 15 seconds.",
+            "저장 시간은 15분입니다.",
+            "The save time is 15 minutes.",
+        ),
+        (
+            false,
+            "The save time is 15 seconds.",
+            "저장 시간은 15초입니다.",
+            "The save time is 15 minutes.",
+            "저장 시간은 15분입니다.",
+        ),
+    ] {
+        let mut c = Captions {
+            english_target: english,
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let next = |c: &mut Captions| {
+            let mut work = c.next_translation(now).unwrap();
+            work.diagnostics.english_target = english;
+            work
+        };
+        c.ingest(1, 0, 1500, true, original, vec![], false, now);
+        let first = next(&mut c);
+        assert!(c.translated(&first, Ok(prior.into())));
+        assert_eq!(c.views()[0].korean, prior);
+        c.ingest(1, 0, 1700, true, corrected, vec![], false, now);
+        let hidden = |c: &Captions| {
+            let view = c.views();
+            assert!(view[0].clear_translation && view[0].korean.is_empty());
+            assert_eq!(view[0].english, corrected);
+            let snapshot = c.recent(None).next().unwrap();
+            assert!(snapshot.clear_translation && snapshot.target.is_empty());
+            let eval = c.evaluation_snapshot().next().unwrap();
+            assert!(eval.korean.is_empty() && eval.translation_was_final.is_none());
+            assert_eq!(eval.json()["clear_translation"], true);
+            assert!(c.archive()[0].korean.is_empty());
+        };
+        hidden(&c);
+        let work = next(&mut c);
+        assert_eq!(work.text, corrected);
+        assert!(c.translated(&work, Err("failed".into())));
+        hidden(&c);
+        c.retry_failed_translations();
+        hidden(&c);
+        let repeated = next(&mut c);
+        assert!(c.translated(&repeated, Ok(prior.into())));
+        hidden(&c);
+        assert!(c.views()[0].status == CaptionStatus::Uncertain);
+        assert!(c.next_translation(now).is_none());
+        c.retry_failed_translations();
+        let retry = next(&mut c);
+        assert!(!c.translated(&first, Ok(prior.into())));
+        assert!(c.translated(&retry, Ok(replacement.into())));
+        let row = c.views();
+        assert_eq!(row[0].korean, replacement);
+        assert!(row[0].revised && !row[0].clear_translation);
+        assert!(row[0].status == CaptionStatus::Final);
+        assert_eq!(c.archive()[0].korean, replacement);
+    }
+}
+
+#[test]
+fn a_new_scale_invalidates_a_numeric_prefix_even_before_its_result_arrives() {
+    let mut c = Captions::default();
+    let now = Instant::now();
+    c.ingest(1, 0, 1600, false, "It was 2.", vec![], false, now);
+    let ready = now + PREVIEW_INTERVAL;
+    let early = c.next_translation(ready).unwrap();
+    let corrected = "It was 2 million dollars.";
+    c.ingest(1, 0, 2800, true, corrected, vec![], false, ready);
+    assert!(!c.translated(&early, Ok("2였습니다.".into())));
+    assert!(c.views()[0].korean.is_empty());
+    assert_eq!(c.next_translation(ready).unwrap().text, corrected);
+}
+
+#[test]
+fn a_wrong_numeric_replacement_cannot_republish_the_withdrawn_amount() {
+    let mut c = Captions::default();
+    let now = Instant::now();
+    c.ingest(1, 0, 1500, true, "The margin was 32%.", vec![], false, now);
+    let first = c.next_translation(now).unwrap();
+    assert!(c.translated(&first, Ok("마진은 32%였습니다.".into())));
+    c.ingest(
+        1,
+        0,
+        1700,
+        true,
+        "The margin was 32.3%.",
+        vec![],
+        false,
+        now,
+    );
+    let next = c.next_translation(now).unwrap();
+    assert!(c.translated(&next, Ok("마진은 32%였습니다.".into())));
+    let view = c.views();
+    assert!(view[0].status == CaptionStatus::Uncertain);
+    assert!(view[0].clear_translation && view[0].korean.is_empty());
+    assert!(c.archive()[0].korean.is_empty());
+    assert!(c.next_translation(now).is_none());
+    c.retry_failed_translations();
+    let retry = c.next_translation(now).unwrap();
+    assert!(c.translated(&retry, Ok("마진은 32.3%였습니다.".into())));
+    assert_eq!(c.views()[0].korean, "마진은 32.3%였습니다.");
+}
+
+#[test]
+fn a_hidden_quantity_does_not_block_a_new_stable_prefix() {
+    let mut c = Captions::default();
+    let now = Instant::now();
+    c.ingest(1, 0, 1500, false, "We plan to spend 5.", vec![], false, now);
+    let first = c.next_translation(now + PREVIEW_INTERVAL).unwrap();
+    assert!(c.translated(&first, Ok("5를 지출할 계획입니다.".into())));
+    c.ingest(
+        1,
+        0,
+        2800,
+        false,
+        "We plan to spend six",
+        vec![],
+        false,
+        now,
+    );
+    c.ingest(
+        1,
+        0,
+        3400,
+        false,
+        "We plan to spend 5 million dollars",
+        vec![],
+        false,
+        now,
+    );
+    let later = now + Duration::from_secs(5);
+    let prefix = c.next_translation(later).unwrap();
+    assert_eq!(prefix.text, "We plan to spend");
+    assert!(c.translated(&prefix, Ok("지출할 계획입니다.".into())));
+    assert!(c.next_translation(later).is_none());
+}
+
+#[test]
+fn a_later_numeric_revision_keeps_the_compatible_request_in_flight() {
+    let mut c = Captions::default();
+    let now = Instant::now();
+    c.ingest(1, 0, 1500, false, "The rate is 32%.", vec![], false, now);
+    let first = c.next_translation(now + PREVIEW_INTERVAL).unwrap();
+    c.ingest(
+        1,
+        0,
+        2100,
+        false,
+        "The rate is 32% and 50%.",
+        vec![],
+        false,
+        now,
+    );
+    c.ingest(
+        1,
+        0,
+        2400,
+        false,
+        "The rate is 32% and 51%.",
+        vec![],
+        false,
+        now,
+    );
+    assert!(c.translated(&first, Ok("비율은 32%입니다.".into())));
+    assert_eq!(c.views()[0].korean, "비율은 32%입니다.");
+    assert!(!c.views()[0].clear_translation);
 }

@@ -201,6 +201,7 @@ fn saved_history_and_markdown_pair_korean_only_with_the_corrected_english() {
     for (index, result) in [
         Err("연결 실패".into()),
         Ok("50이었습니다.".into()),
+        Ok("15였습니다.".into()),
         Ok("40이었습니다.".into()),
     ]
     .into_iter()
@@ -210,18 +211,21 @@ fn saved_history_and_markdown_pair_korean_only_with_the_corrected_english() {
         let start = index as i64 * 2000;
         let at = now + Duration::from_millis(start as u64);
         let ready = at + Duration::from_secs(1);
-        captions.ingest(
-            id,
-            start,
-            start + 1000,
-            false,
-            "It was 15.",
-            vec![],
-            false,
-            at,
-        );
-        let preview = captions.next_translation(ready).unwrap();
-        assert!(captions.translated(&preview, Ok("15였습니다.".into())));
+        // The last row has a review warning but no superseded preview.
+        if index < 3 {
+            captions.ingest(
+                id,
+                start,
+                start + 1000,
+                false,
+                "It was 15.",
+                vec![],
+                false,
+                at,
+            );
+            let preview = captions.next_translation(ready).unwrap();
+            assert!(captions.translated(&preview, Ok("15였습니다.".into())));
+        }
         captions.ingest(
             id,
             start,
@@ -244,25 +248,28 @@ fn saved_history_and_markdown_pair_korean_only_with_the_corrected_english() {
         id: draft.id,
         title: "수정된 자막".into(),
         created_at_ms: draft.created_at_ms,
-        elapsed_ms: 6000,
+        elapsed_ms: 8000,
         include_audio: false,
         captions: captions.archive(),
     };
     let (meta, path) = save_record(&parent.0, save).unwrap();
     let opened = read_record(meta, &path).unwrap();
     let rows = opened.captions();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     assert!(rows.iter().all(|row| row.english == "It was 50."));
     assert!(rows[0].korean.is_empty());
     assert!(rows[0].status == CaptionStatus::Untranslated);
     assert!(rows[0].reason.contains("연결 실패"));
     assert_eq!(rows[1].korean, "50이었습니다.");
     assert!(rows[1].status == CaptionStatus::Final);
-    assert_eq!(rows[2].korean, "40이었습니다.");
-    assert!(rows[2].status == CaptionStatus::Uncertain);
+    assert!(rows[2].korean.is_empty());
+    assert!(rows[2].status == CaptionStatus::Untranslated);
+    assert!(!rows[2].reason.is_empty());
+    assert_eq!(rows[3].korean, "40이었습니다.");
+    assert!(rows[3].status == CaptionStatus::Uncertain);
 
     let markup = fs::read_to_string(path.join("번역.md")).unwrap();
-    assert_eq!(markup.matches("> It was 50.").count(), 3);
+    assert_eq!(markup.matches("> It was 50.").count(), 4);
     assert!(!markup.contains("15였습니다."));
     assert!(markup.contains("50이었습니다.\n\n> It was 50."));
     assert_eq!(markup.matches("**확인 필요**").count(), 1);

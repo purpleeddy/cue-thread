@@ -1,7 +1,7 @@
 use super::*;
 
 impl Fixture {
-    fn legacy(&self, speaker: bool, recognized: bool) -> PathBuf {
+    pub(super) fn legacy(&self, speaker: bool, recognized: bool) -> PathBuf {
         let root = if speaker {
             self.dir.path().join("SpeakerModels")
         } else {

@@ -6,6 +6,14 @@ use serde_json::json;
 
 use super::{Profile, Result, STALE, Store, View, check, files, inventory::Plan};
 
+const PROTECTED: &str = "기존 설치 또는 사용 중인 공유 모델은 삭제할 수 없습니다.";
+
+enum Removal<'a> {
+    Profile(&'a Profile),
+    Components,
+    Clear,
+}
+
 impl Store<'_> {
     pub(super) fn remove(
         &self,
@@ -24,45 +32,70 @@ impl Store<'_> {
         )?;
         check(
             view.removal(profile, protected)?.keys == plan.keys,
-            "기존 설치 또는 사용 중인 공유 모델은 삭제할 수 없습니다.",
+            PROTECTED,
         )?;
-        self.delete(&view, plan, Some(profile))
+        self.delete(&view, plan, Removal::Profile(profile))
+    }
+
+    pub(super) fn remove_components(
+        &self,
+        keys: &[String],
+        token: &str,
+        protected: &[&str],
+    ) -> Result<()> {
+        self.ensure_no_download()?;
+        let view = View::read(self)?;
+        let plan = view.component_plan(keys)?;
+        check(plan.token == token, STALE)?;
+        for id in protected {
+            let profile = self.catalog.profile(id)?;
+            check(!profile.keys.iter().any(|k| keys.contains(k)), PROTECTED)?;
+        }
+        self.delete(&view, plan, Removal::Components)
     }
 
     pub(super) fn clear(&self, token: &str) -> Result<()> {
         let view = View::read(self)?;
         let plan = view.clear_plan()?;
         check(!token.is_empty() && token == plan.token, STALE)?;
-        self.delete(&view, plan, None)
+        self.delete(&view, plan, Removal::Clear)
     }
 
-    fn delete(&self, view: &View<'_>, plan: Plan, individual: Option<&Profile>) -> Result<()> {
+    fn delete(&self, view: &View<'_>, plan: Plan, removal: Removal<'_>) -> Result<()> {
         self.verifying("삭제할 모델 파일 확인 중")?;
         for key in &plan.keys {
             let loc = view.location(key).ok_or(STALE)?;
             check(
-                loc.deletable && (!loc.legacy || individual.is_some()),
+                loc.deletable && (!loc.legacy || !matches!(removal, Removal::Clear)),
                 STALE,
             )?;
-            for entry in &self.catalog.parts[key].files {
-                files::verify_file(&loc.path.join(&entry.path), entry)?;
+            for (entry, info) in self.catalog.parts[key].files.iter().zip(&loc.files) {
+                check(
+                    files::verify_file(&loc.path.join(&entry.path), entry)? == *info,
+                    STALE,
+                )?;
             }
         }
         // Reopen even the legacy manifests and parent directories. An exchange
         // of an equal-size file, change in sharing or new folder entry aborts.
         let store = Store::open(self.root, self.catalog, self.context)?;
         let now = View::read(&store)?;
-        let confirmed = match individual {
-            Some(profile) => now.removal(profile, &[])?,
-            None => now.clear_plan()?,
+        let confirmed = match removal {
+            Removal::Profile(profile) => now.removal(profile, &[])?,
+            Removal::Components => {
+                store.ensure_no_download()?;
+                now.component_plan(&plan.keys)?
+            }
+            Removal::Clear => now.clear_plan()?,
         };
         check(plan.token == confirmed.token, STALE)?;
         for key in &plan.keys {
             check(now.location(key) == view.location(key), STALE)?;
         }
-        let receipts = individual
-            .map(|p| vec![p.id.clone()])
-            .unwrap_or(plan.affected);
+        let receipts = match removal {
+            Removal::Profile(p) => vec![p.id.clone()],
+            _ => plan.affected,
+        };
         for id in &receipts {
             files::info(&self.receipt(id))?;
         }

@@ -35,6 +35,22 @@ pub(super) struct Profile {
 }
 
 impl Profile {
+    pub fn reviewed(&self) -> bool {
+        self.details["approved_from"]
+            .as_u64()
+            .zip(self.details["approved_until"].as_u64())
+            .is_some_and(|(start, end)| (start..end).contains(&super::updates::now()))
+    }
+
+    pub fn can_fetch(&self) -> bool {
+        // A matching review can change the label of a bundled trial. Its
+        // download pin still belongs to the app after the review expires.
+        self.details["access"] == "experimental"
+            || (self.details.get("approved_from").is_none()
+                && self.details.get("approved_until").is_none())
+            || self.reviewed()
+    }
+
     pub fn speaker(&self) -> bool {
         self.id == "speaker"
     }

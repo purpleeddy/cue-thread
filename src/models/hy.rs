@@ -7,8 +7,9 @@ mod technology;
 mod transport;
 
 use super::{Cancellation, check_cancellation};
+pub(super) use source::validate_source;
 pub(crate) use technology::literal_product;
-pub(super) use transport::Server;
+pub(super) use transport::{Server, Weights};
 
 include!("../quoted.rs");
 
@@ -18,7 +19,11 @@ pub(crate) enum Translator {
     #[default]
     Hy,
     #[cfg(any(test, feature = "model-lab"))]
+    HyI1,
+    #[cfg(any(test, feature = "model-lab"))]
     Tri,
+    #[cfg(any(test, feature = "model-lab"))]
+    Gaon,
 }
 
 impl Translator {
@@ -26,7 +31,11 @@ impl Translator {
         match self {
             Self::Hy => "Hy-MT3",
             #[cfg(any(test, feature = "model-lab"))]
+            Self::HyI1 => "Hy-MT3-i1",
+            #[cfg(any(test, feature = "model-lab"))]
             Self::Tri => "Tri-1.8B-Translation",
+            #[cfg(any(test, feature = "model-lab"))]
+            Self::Gaon => "Gaon-1.7B-v2-Translate",
         }
     }
 }
@@ -112,12 +121,15 @@ impl Server {
         let result = style::translate(request, |prompt, timeout| {
             check_cancellation(cancellation)?;
             self.complete(prompt, timeout, cancellation)
-                .map_err(|_| "번역 모델의 응답을 받지 못했습니다.".to_owned())
+                .map_err(|error| match error.kind() {
+                    std::io::ErrorKind::TimedOut => super::MT_TIMEOUT_MESSAGE.to_owned(),
+                    _ => "번역 모델의 응답을 받지 못했습니다.".to_owned(),
+                })
         });
         check_cancellation(cancellation)?;
         let text = result?;
         if text.is_empty() || text.len() > 16_000 {
-            return Err("번역 결과가 비어 있거나 너무 깁니다.".into());
+            return Err(crate::translation::INVALID_OUTPUT.into());
         }
         if remember {
             self.replies.remember(request, &text);

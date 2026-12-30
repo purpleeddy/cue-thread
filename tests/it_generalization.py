@@ -21,7 +21,7 @@ def suite(split, manifest=MANIFEST):
             or sum(c["split"] == "holdout" for c in cases) != 5):
         raise ValueError("Invalid split or duplicate samples")
     for case in cases:
-        if not re.fullmatch(r"[\w-]{11}", case["id"]) or len(case["checks"]) != 2:
+        if not re.fullmatch(r"[\w-]{11}", case["id"]) or len(case["checks"]) < 2:
             raise ValueError("Malformed case")
         for source, target in case["checks"]:
             if any(re.search(pattern, "", re.I) for pattern in (source, target)):
@@ -42,6 +42,19 @@ def checks(case, rows):
                     for field, pattern in zip(FIELDS, pair, strict=True))
                 for row in rows)
     return result
+
+
+def runaway_repetition(row, field):
+    """Flag 8+ consecutive copies of 1–6 words spanning at least 64 letters."""
+    text = row[field]
+    # Verbatim passthrough reuses the transcript, so assess it only on the source side.
+    if len(text) < 64 or (field == "target_text" and text == row["source_text"]):
+        return False
+    # Keep numeric tokens as boundaries so a list of measurements cannot
+    # become a repeated unit. Allow punctuation changes and a truncated tail.
+    words = " ".join(re.findall(r"\w+", text.casefold())) + " "
+    runs = re.finditer(r"(?<!\S)((?:[^\W\d_]+ ){1,6}?)\1{7,}", words)
+    return any(len(run[0].replace(" ", "")) >= 64 for run in runs)
 
 
 def signature(row):
@@ -111,6 +124,9 @@ def inspect(case, folder, target="en"):
             or len({row["id"] for row in rows}) != len(rows)):
         raise ValueError("Wrong row count")
     failures = []
+    for field in FIELDS:
+        if any(r["final_input"] and r["status"] == "final" and runaway_repetition(r, field) for r in rows):
+            failures.append(f"runaway_repetition/{field}")
     # Clip-specific review flags are independent of positive keyword hits.
     for index, pattern in enumerate(case.get("review_target", [])):
         if any(re.search(pattern, row["target_text"], re.I) for row in rows):

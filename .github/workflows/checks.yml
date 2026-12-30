@@ -20,6 +20,11 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo fmt --all -- --check
+      - name: Check offline model catalog and evaluation rules
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_model*.py'
+          python3 -B -m unittest discover -s tests -p 'test_bilingual_meeting.py'
+          python3 -B -m unittest discover -s tests -p 'test_ui_copy.py'
       - name: Check embedded JavaScript
         run: |
           for script in ui/*.js tests/ui/*.js; do node --check "$script"; done

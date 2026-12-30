@@ -8,7 +8,8 @@ use std::{
 };
 
 fn main() -> io::Result<()> {
-    let mode = std::env::args().nth(1).unwrap();
+    let mut args = std::env::args().skip(1);
+    let mode = args.next().unwrap();
     let pause = || thread::sleep(Duration::from_secs(30));
     if mode == "loading" {
         pause();
@@ -19,6 +20,17 @@ fn main() -> io::Result<()> {
     for (i, line) in io::stdin().lock().lines().enumerate() {
         let line = line?;
         match mode.as_str() {
+            "script" => {
+                if args.next().as_ref() != Some(&line) {
+                    writeln!(output, "{{}}")?;
+                    return Ok(());
+                }
+                // A request with no reply simulates a disconnect during inference.
+                let Some(reply) = args.next() else {
+                    return Ok(());
+                };
+                writeln!(output, "{reply}")?;
+            }
             "echo" => writeln!(output, "{line}")?,
             "stale" => writeln!(output, r#"{{"id":999,"text":"stale"}}"#)?,
             "decoding" => pause(),

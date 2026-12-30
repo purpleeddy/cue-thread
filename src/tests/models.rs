@@ -1,6 +1,8 @@
 use super::*;
 
 mod streaming_score;
+#[cfg(target_os = "macos")]
+mod whisper_replay;
 
 #[test]
 fn asr_context_modes_match_synthetic_benchmark() {
@@ -169,7 +171,7 @@ fn streaming_protocol_allows_empty_partials_and_checks_finish_flags() {
     let result = worker
         .rpc(
             1,
-            json!({"id":1,"op":"stream_append","finish":false}),
+            &json!({"id":1,"op":"stream_append","finish":false}),
             Duration::from_secs(2),
             None,
         )
@@ -181,7 +183,7 @@ fn streaming_protocol_allows_empty_partials_and_checks_finish_flags() {
     let result = worker
         .rpc(
             2,
-            json!({"id":2,"op":"stream_append","finish":true}),
+            &json!({"id":2,"op":"stream_append","finish":true}),
             Duration::from_secs(2),
             None,
         )
@@ -221,6 +223,20 @@ fn a_loaded_worker_handles_requests_without_reading_the_installation() {
     assert!(models.stream_discard_for(1).is_ok());
     models.stop();
     assert!(models.stream_start_for(1).is_err());
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn replay_uses_the_supplied_recognizer_to_choose_warmup_order() {
+    let folder = tempfile::tempdir().unwrap();
+    let models = Models {
+        root: Err("no installation".into()),
+        eval_qwen_path: Some(folder.path().to_path_buf()),
+        ..Models::new()
+    };
+    assert!(!models.whisper_selected());
+    File::create(folder.path().join("model.bin")).unwrap();
+    assert!(models.worker_models().whisper_selected());
 }
 
 #[test]
@@ -359,12 +375,37 @@ fn explicit_asr_mode_overrides_the_inherited_language() {
 }
 
 #[test]
+fn buffered_text_is_not_new_evidence_in_the_installer_or_live_pipeline() {
+    let mut row = json!({"text":"old text", "is_final":false, "pending_samples":8001,
+                         "windowed":true, "decoded_chunks":0});
+    let end = |r: &Value| {
+        parse_stream_result(r, r["is_final"] == true)
+            .unwrap()
+            .decoded_end_ms(3000)
+    };
+    assert_eq!(end(&row), None);
+    row["decoded_chunks"] = json!(1);
+    assert_eq!(end(&row), Some(2499));
+    row["decoded_chunks"] = json!(0);
+    row["is_final"] = json!(true);
+    row["pending_samples"] = json!(0);
+    assert_eq!(end(&row), Some(3000));
+}
+
+#[test]
 fn windowed_asr_buffers_previews_but_must_flush_every_sample() {
     let mut response =
         json!({"text":"", "is_final":false, "pending_samples":24000,"windowed":true});
     assert!(parse_stream_result(&response, false).is_ok());
-    response["pending_samples"] = json!(64000);
+    let limit = crate::recognizer::MAX_WINDOW_PENDING;
+    response["pending_samples"] = json!(limit - 1);
+    assert!(parse_stream_result(&response, false).is_ok());
+    response["pending_samples"] = json!(limit);
     assert!(parse_stream_result(&response, false).is_err());
+    response["windowed"] = false.into();
+    response["pending_samples"] = json!(64_000);
+    assert!(parse_stream_result(&response, false).is_err());
+    response["windowed"] = true.into();
     response["pending_samples"] = json!(1);
     response["is_final"] = json!(true);
     assert!(parse_stream_result(&response, true).is_err());
@@ -392,10 +433,10 @@ fn research_checkpoints_are_explicit_and_inherited_only_by_their_workers() {
         .with_translation_evaluation_model(Some(&gguf), Translator::Tri)
         .unwrap();
     let worker = probe.worker_models();
-    assert_eq!(worker.eval_hy_path.as_ref(), Some(&gguf));
+    assert_eq!(worker.eval_hy.as_ref().unwrap().path(), gguf.as_path());
     assert_eq!(worker.eval_qwen_path.as_deref(), Some(tmp.path()));
     assert_eq!(worker.translator, Translator::Tri);
     let app = Models::new();
-    assert!(app.eval_hy_path.is_none() && app.eval_qwen_path.is_none());
+    assert!(app.eval_hy.is_none() && app.eval_qwen_path.is_none());
     assert_eq!(app.translator, Translator::Hy);
 }

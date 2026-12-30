@@ -4,7 +4,78 @@ use super::*;
 
 pub(super) const MAX_DRAINS: usize = 8;
 
+#[derive(Clone, Copy)]
+pub(super) struct Progress {
+    pub(super) deadline: Instant,
+    started: Instant,
+    pending: usize,
+    lag_ms: i64,
+}
+
 impl Pipeline {
+    fn frozen_audio(&self) -> (usize, i64) {
+        self.inputs
+            .iter()
+            .filter(|lane| lane.awaiting_asr_drain)
+            .chain(self.drains.iter().flatten())
+            .filter_map(|lane| lane.feed.as_ref())
+            .fold((0, 0), |(count, lag), feed| {
+                (count + 1, lag.saturating_add(feed.processing_lag_ms()))
+            })
+    }
+
+    pub(super) fn watch_drain(&mut self, now: Instant) {
+        let (pending, lag_ms) = self.frozen_audio();
+        self.drain_progress = (lag_ms > ASR_BACKLOG_MS).then_some(Progress {
+            started: now,
+            deadline: now + FINISH_TIMEOUT,
+            pending,
+            lag_ms,
+        });
+    }
+
+    // If the recognizer drained late, a queued final may have spent most
+    // of its grace interval behind the previous translation.
+    pub(super) fn completed_final(&mut self, now: Instant) {
+        if let Some(p) = &mut self.drain_progress
+            && p.pending == 0
+            && now < p.deadline
+            && self.captions.awaiting_final_translation()
+        {
+            let limit = p.started + COLD_FINISH_TIMEOUT;
+            p.deadline = p.deadline.max((now + FINAL_TRANSLATION_GRACE).min(limit));
+        }
+    }
+
+    pub(super) fn observe_drain(&mut self, now: Instant, drained: bool) {
+        let Some(mut p) = self.drain_progress else {
+            return;
+        };
+        if p.pending == 0 || now >= p.deadline {
+            return;
+        }
+        // Drained is sent after the worker commits its last cursor. Sample
+        // before removing that zero-lag feed so the next epoch starts clean.
+        let (pending, lag_ms) = self.frozen_audio();
+        if drained && pending > 0 {
+            // A completed input must keep its translation window even when
+            // a different input fails before finishing its own drain.
+            self.final_translation_deadline = Some(now + FINAL_TRANSLATION_GRACE);
+        }
+        let remaining = pending.saturating_sub(usize::from(drained));
+        if remaining == 0 {
+            let original = p.started + FINISH_TIMEOUT;
+            p.deadline = original.max(self.final_translation_deadline.unwrap_or(original));
+        } else if pending == p.pending && lag_ms < p.lag_ms {
+            // Removing an input can lower the sum without consuming any audio.
+            let limit = p.started + COLD_FINISH_TIMEOUT - FINAL_TRANSLATION_GRACE;
+            p.deadline = (now + FINISH_TIMEOUT).min(limit);
+        }
+        p.pending = remaining;
+        p.lag_ms = lag_ms;
+        self.drain_progress = Some(p);
+    }
+
     pub(super) fn draining(&self, source: InputSource, epoch: u64) -> bool {
         self.drains[source.index()]
             .front()

@@ -803,6 +803,43 @@ fn pending_press_limit_refuses_new_capture_until_the_oldest_finishes() {
 }
 
 #[test]
+fn a_late_final_gets_translation_time_but_drafts_and_retries_cannot_extend_it() {
+    for (confirmed, completed) in [(false, false), (true, true), (true, false)] {
+        let (mut p, _, jobs, now) = live(false, true);
+        let epoch = p.inputs[SYSTEM.index()].epoch;
+        assert!(p.handle_audio(SYSTEM, epoch, AudioEvent::Ready, now, |_, _| unreachable!()));
+        enabled(&jobs, SYSTEM);
+        p.begin_finish(now);
+        finishing(&jobs, SYSTEM, epoch);
+        let deadline = now + FINISH_TIMEOUT;
+        let late = deadline - Duration::from_millis(500);
+        let piece = |id, confirmed| Piece {
+            id: (epoch << 32) | id,
+            start_ms: 0,
+            end_ms: 160,
+            finality: crate::sentences::Finality::from_asr(confirmed),
+            text: "The meeting is over.".into(),
+        };
+        p.add_caption(SYSTEM, piece(1, confirmed), late);
+        if completed {
+            // A stalled ASR drain must not inherit extra time from a finished line.
+            let work = p.captions.next_translation(late).unwrap();
+            p.captions
+                .translated(&work, Ok("회의가 끝났습니다.".into()));
+            assert_eq!(p.captions.evaluation_pending().0, 0);
+        }
+        p.pump(deadline);
+        if confirmed && !completed {
+            assert!(p.phase == Phase::Finishing);
+            p.add_caption(SYSTEM, piece(2, true), deadline + Duration::from_secs(1));
+            p.pump(late + FINAL_TRANSLATION_GRACE);
+        }
+        assert!(p.phase == Phase::Stopped && p.stop_timed_out);
+        assert_eq!(p.final_translation_deadline, None);
+    }
+}
+
+#[test]
 fn finishing_waits_for_each_source_and_stops_each_physical_device_once() {
     let (mut p, capture, jobs, now) = live(true, true);
     let system = p.inputs[SYSTEM.index()].epoch;

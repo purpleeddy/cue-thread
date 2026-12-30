@@ -1,0 +1,5 @@
+{
+  "wsmallq8":  {"name": "Small", "checkpoint": "small", "precision": "Q8_0"},
+  "wmediumq5": {"name": "Medium", "checkpoint": "medium", "precision": "Q5_0"},
+  "turboq5":   {"name": "Large v3 Turbo", "checkpoint": "large-v3-turbo", "precision": "Q5_0"}
+}

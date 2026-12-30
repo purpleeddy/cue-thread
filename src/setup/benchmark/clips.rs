@@ -39,8 +39,16 @@ pub(super) const EN: [Clip; 2] = [
                 r"(?:^|[^0-9가-힣])(?:세|3) *(?:사람|명|분)",
             ),
             (
-                r"(?i)\b(?:(?:none|no one|nobody|no|not|weren't|wasn't)\b[^.?!]{0,32}\b(?:hurt|injur\w*)|unharmed|unhurt)\b",
-                r"다치지 *않|(?:다친|부상)[^.?!]{0,12}없|무사",
+                concat!(
+                    r"(?i)\b(?:(?:none|no one|nobody|no)\b[^.?!]{0,32}\b(?:hurt|injur\w*)|",
+                    r"(?:not|weren['’]t|wasn['’]t) (?:hurt|injured)|",
+                    r"(?:were|was|all|escaped|emerged) (?:unharmed|unhurt))\b",
+                ),
+                concat!(
+                    r"(?:다치|부상(?:을? *입|당하|하))지 *않|",
+                    r"(?:다친 *(?:사람|분|이|곳)|부상자?)[은는이가도]? *(?:(?:한|1) *명도|전혀|아무도)? *없|",
+                    r"무사(?:했|합|해|하[다고며셨]| *(?:[.!?]|$))",
+                ),
             ),
         ],
     },
@@ -90,7 +98,15 @@ mod tests {
         assert!(EN[0].matches("This open-ended sample only checks timing.", true));
         assert!(EN[1].matches("The three people inside were unhurt.", true));
         assert!(EN[1].matches("집 안의 3명 중 다친 사람은 없었습니다.", false));
+        assert!(EN[1].matches("The three people weren’t injured.", true));
+        assert!(EN[1].matches("세 명 모두 무사했습니다.", false));
+        assert!(EN[1].matches("세 명 모두 부상을 입지 않았습니다.", false));
+        assert!(EN[1].matches("세 사람 중 부상자는 한 명도 없었다.", false));
         assert!(!EN[1].matches("All three occupants were hurt.", true));
+        assert!(!EN[1].matches("The three people were not unharmed.", true));
+        assert!(!EN[1].matches("세 명 모두 무사하지 않았습니다.", false));
+        assert!(!EN[1].matches("세 명이 무사 하지는 못했다.", false));
+        assert!(!EN[1].matches("3명이 부상으로 일할 수 없었습니다.", false));
         assert!(!EN[1].matches("13명 모두 무사했습니다.", false));
         assert!(KO[0].matches("약 칠십 킬로미터, 먼 쪽이 약 백 킬로미터입니다.", false));
         assert!(KO[0].matches("About seventy kilometers and 100 km.", true));

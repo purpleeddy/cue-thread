@@ -6,8 +6,8 @@ use crate::{
     capture::{Capture, Native},
     live::AudioFeed,
     platform,
-    recognition::{Language, LanguagePreference, RecognitionMode},
-    session_store,
+    recognition::{Language, LanguagePreference, RecognitionMode, Vocabulary},
+    session_store, setup,
     speakers::Profile,
     storage,
 };
@@ -64,6 +64,10 @@ pub(super) fn write_frame(value: &Value) -> io::Result<()> {
 
 fn error(message: &str) -> io::Result<()> {
     write_frame(&json!({"type":"error","message":message}))
+}
+
+fn model_error(message: &str) -> io::Result<()> {
+    write_frame(&json!({"type":"error","code":"models","message":message}))
 }
 
 #[derive(Default)]
@@ -239,7 +243,7 @@ fn connect() -> io::Result<()> {
         _ => return error("Expected a session request."),
     };
     if !mirror && !available {
-        return error("Install and activate local models in CueThread first.");
+        return model_error("Install and activate local models in CueThread first.");
     }
     let (events, inbox) = mpsc::channel();
     let ui = events.clone();
@@ -301,6 +305,30 @@ fn read_commands(events: Sender<Event>) {
     }
 }
 
+fn start_tab(
+    app: &mut App,
+    mut chooser: crate::chooser::Chooser,
+    mut details: Value,
+    directory: Option<std::path::PathBuf>,
+) -> bool {
+    // A runtime probe alone cannot validate the saved translator for this
+    // language route. The desktop chooser excludes failed and unsupported
+    // pairs, but can keep a working quick pick when its base failed a test.
+    chooser.inventory(&details);
+    if chooser.local_profile().is_none() {
+        return false;
+    }
+    app.pipeline.chooser = chooser;
+    app.setup.take_checks(&mut details);
+    app.model_view.details = details;
+    // The companion handles UI Ready after startup, when glossary changes
+    // are already locked for the session.
+    app.update_vocabulary(Vocabulary::load_from(directory.as_deref()), false);
+    app.pipeline.ptt.load(directory);
+    app.start(Instant::now());
+    matches!(app.pipeline.phase, Phase::Starting | Phase::Live)
+}
+
 fn session(
     app: &mut App,
     tab: &Tab,
@@ -323,8 +351,14 @@ fn session(
         app.pipeline.started_at = Some(Instant::now());
         app.pipeline.inputs[0].state = crate::pipeline::InputPhase::Active;
     } else {
-        app.pipeline.ptt.load(storage::data_dir());
-        app.start(Instant::now());
+        let Ok((chooser, details)) = setup::read_only_inventory(app.performance_context()) else {
+            return model_error("Could not check the installed CueThread models.");
+        };
+        if !start_tab(app, chooser, details, storage::data_dir()) {
+            return model_error(
+                "Check the selected models in CueThread before translating this tab.",
+            );
+        }
     }
     write_frame(&json!({"type":"started","target":target}))?;
     let reader = events.clone();
@@ -455,7 +489,7 @@ fn session(
             app.pump(now);
         }
         if app.pipeline.phase == Phase::Error {
-            return error("Local recognition failed. Check CueThread models.");
+            return model_error("Local recognition failed. Check CueThread models.");
         }
         let finished = app.pipeline.phase == Phase::Stopped;
         if app.dirty && (previous.elapsed() >= TICK || finished) {
@@ -479,6 +513,138 @@ fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tab_app() -> App {
+        let mut app = App::new(
+            Arc::default(),
+            mpsc::channel().0,
+            mpsc::channel().0,
+            mpsc::sync_channel(1).0,
+            Arc::new(crate::capture::Silent),
+            Models::new(),
+        );
+        app.model_view.hy = true;
+        app.model_view.qwen = true;
+        app
+    }
+
+    fn tab_inventory() -> Value {
+        json!({"active":"light", "profiles":[
+            {"id":"light","qwen":"qwen06","hy":"hy18q4","translation":"Q4","installed":true},
+            {"id":"balanced","qwen":"qwen06","hy":"hy18q8","translation":"Q8","installed":true,
+              "test_deferred":true,"suitability":"possible_lag"}
+        ]})
+    }
+
+    #[test]
+    fn tab_uses_saved_translator_and_speaker_setting_without_writing_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = Some(dir.path().to_owned());
+        let file = dir.path().join("translations.json");
+        let prefs = br#"{"base":"light","local":"local:hy18q8"}"#;
+        std::fs::write(&file, prefs).unwrap();
+        for enabled in [false, true] {
+            let mut details = tab_inventory();
+            details["speaker_enabled"] = enabled.into();
+            details["profiles"][0]["failed"] = true.into();
+            let mut app = tab_app();
+            let chooser = crate::chooser::Chooser::read_only(directory.clone());
+            assert!(start_tab(&mut app, chooser, details, directory.clone()));
+            assert_eq!(app.pipeline.speaker_enabled, enabled);
+            let translator = app.pipeline.chooser.profile_at(0).unwrap();
+            assert_eq!(translator.id, "balanced");
+            assert!(!translator.allow_fallback);
+        }
+        // A missing quick pick can fall back for this tab only.
+        let mut details = tab_inventory();
+        details["profiles"][1]["installed"] = false.into();
+        let mut app = tab_app();
+        let chooser = crate::chooser::Chooser::read_only(directory.clone());
+        assert!(start_tab(&mut app, chooser, details, directory));
+        assert_eq!(app.pipeline.chooser.local_profile(), Some("light"));
+        assert_eq!(std::fs::read(file).unwrap(), prefs);
+    }
+
+    #[test]
+    fn tab_loads_desktop_vocabulary_before_worker_warmup_and_ui_ready() {
+        use crate::{AsrCommand, TranslationCommand};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("vocabulary.json");
+        for (target, enabled) in [
+            (Language::Ko, true),
+            (Language::Ko, false),
+            (Language::En, true),
+        ] {
+            let vocabulary = Vocabulary {
+                enabled,
+                terms: vec![("Beam".into(), "빔".into())],
+            };
+            let saved = serde_json::to_vec(&vocabulary).unwrap();
+            std::fs::write(&file, &saved).unwrap();
+            let mut app = tab_app();
+            let mut language = LanguagePreference::load(None, true);
+            language.settings.target = target;
+            app.language = Some(language);
+            let (asr_tx, asr) = mpsc::channel();
+            let (translator_tx, translator) = mpsc::channel();
+            app.pipeline.asr = asr_tx;
+            app.pipeline.translator = translator_tx;
+            assert!(start_tab(
+                &mut app,
+                Default::default(),
+                tab_inventory(),
+                Some(dir.path().into())
+            ));
+            assert!(!app.window_ready);
+            assert_eq!(app.applied_vocabulary.as_ref(), Some(&vocabulary));
+            let commands: Vec<_> = asr.try_iter().collect();
+            let [.., AsrCommand::Vocabulary(hints), AsrCommand::Warm { .. }] = commands.as_slice()
+            else {
+                panic!("missing glossary before ASR warmup");
+            };
+            if target == Language::Ko {
+                assert_eq!(hints, &vocabulary);
+            } else {
+                assert_eq!(hints, &Vocabulary::default());
+            }
+            assert!(
+                matches!(translator.try_recv(), Ok(TranslationCommand::Vocabulary(v)) if v == vocabulary)
+            );
+            assert!(matches!(
+                translator.try_recv(),
+                Ok(TranslationCommand::Run { work: None, .. })
+            ));
+            app.handle(
+                Event::Ui(Request::Ready),
+                &mpsc::channel().0,
+                Instant::now(),
+            );
+            assert!(asr.try_recv().is_err() && translator.try_recv().is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), saved);
+        }
+    }
+
+    #[test]
+    fn tab_rejects_an_unusable_selection_before_starting_audio() {
+        for (key, value) in [
+            ("failed", json!(true)),
+            ("needs_review", json!(true)),
+            ("suitability", json!("unsupported")),
+            ("installed", json!(false)),
+        ] {
+            let mut app = tab_app();
+            let mut details = tab_inventory();
+            details["profiles"][0][key] = value;
+            assert!(!start_tab(&mut app, Default::default(), details, None));
+            assert_eq!(app.pipeline.session, 0);
+        }
+        let mut app = tab_app();
+        app.model_view.hy = false;
+        let details = tab_inventory();
+        assert!(!start_tab(&mut app, Default::default(), details, None));
+        assert_eq!(app.pipeline.session, 0);
+    }
+
     #[test]
     fn native_frame_bounds_and_schema() {
         let frame = |v: &str| [(v.len() as u32).to_le_bytes().as_slice(), v.as_bytes()].concat();

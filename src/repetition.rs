@@ -1,3 +1,4 @@
+#[cfg(target_os = "macos")]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Repetition {
     Stop,
@@ -6,6 +7,7 @@ pub(crate) enum Repetition {
 
 /// Only count tokens from the current update. A wrong frozen transcript
 /// can force a whole phrase to loop until the decoder exhausts its budget.
+#[cfg(target_os = "macos")]
 pub(crate) fn stop_repetition<T: Eq>(generated: &mut Vec<T>, start: usize) -> Option<Repetition> {
     let (size, count) = repeated_suffix(generated, start)?;
     if size > 10 && start > 0 {

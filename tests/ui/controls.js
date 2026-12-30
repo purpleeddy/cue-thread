@@ -48,7 +48,7 @@
   const showScan = extra => show({extra:{items:choices,providers:[],provider_scan:'ready',...extra}});
   const connections = () => [...document.querySelectorAll('.connect-provider:not([hidden])')].map(b=>b.dataset.id);
   const profiles = choices.map((item, i) => ({
-    id: ['light','balanced','custom'][i], name: ['가볍게','균형 있게','직접 선택'][i],
+    id: ['light','balanced','custom'][i], name: ['가볍게','균형 있게','직접 선택'][i], preset: i < 2,
     qwen: 'qwen06', hy: item.id.slice(6), translation: item.name, installed: true, asr_installed:true, mt_installed:true,
     available: true, asr: 'Qwen3-ASR 0.6B 8-bit', suitability: 'estimated_good'
   }));
@@ -73,11 +73,11 @@
     label: mac ? '오른쪽 Option' : 'F8', scope: 'window',
     reason: mac ? '입력 모니터링에서 CueThread를 허용하세요.' : '전역 단축키를 등록할 수 없습니다.' };
   function show({ microphone = ptt, systemSignal = 'speech', priv = false, selected = choices[2],
-    phase = 'live', extra = {}, models = model, reviewedBy = '', library, pending = false, locale } = {}) {
+    phase = 'live', extra = {}, models = model, reviewedBy = '', library, pending = false, locale, target } = {}) {
     const base = models.profiles.find(p => p.id === models.active);
     const local = selected.provider === 'local' ? selected.id : 'local:' + base.hy;
     const localProfile = models.profiles.find(p => p.qwen === base.qwen && 'local:' + p.hy === local);
-    window.cueReceive({ phase, elapsed_ms: phase === 'idle' ? 0 : 5000, models, language: { bilingual: true, locale }, library,
+    window.cueReceive({ phase, elapsed_ms: phase === 'idle' ? 0 : 5000, models, language: { bilingual: true, locale, target }, library,
       inputs: { system: {enabled:true, state:'active', signal:systemSignal},
         microphone: {enabled:true, state:microphoneState(microphone), signal:microphone.signal || 'quiet'} },
       ptt: microphone,
@@ -414,14 +414,24 @@
     const models = {...model,active:'balanced'};
     const use = (selected, updates = {}) => show({models,phase:'idle',selected,...updates});
     close();
-    use(choices[1], {extra:{favorites:choices.map(item=>item.id)}});
+    use(choices[1], {locale:'en'});
+    const gpu = {device:'GPU NVIDIA GeForce MX250 (VRAM 여유 1.5 GiB)'};
+    if (modelCopy(gpu).device !== 'GPU NVIDIA GeForce MX250 (1.5 GiB VRAM free)') return 'English VRAM label';
+    click('models-button'); click('view-mt');
+    if (!first().innerText.includes('Balanced') || [...document.querySelectorAll('.translation-choice')].some(row =>
+        /[가-힣]/.test([row.innerText, row.title, row.getAttribute('aria-label')].join()))) return 'untranslated quick choice';
+    search('Light');
+    if (first()?.dataset.id!==choices[0].id) return 'localized preset not searchable';
+    close();
+    use(choices[1], {locale:'ko',extra:{favorites:choices.map(item=>item.id)}});
+    if (modelCopy(gpu).device !== gpu.device) return 'Korean VRAM label';
     if (el('models-role').textContent !== '균형 있게' || el('models-label').textContent !== '1.8B Q8'
         || !button.title.includes(choices[1].name) || !button.getAttribute('aria-label').includes('균형 있게')) return 'preset header';
     click('models-button');
     if (first() || !el('component-list').hidden) return 'local list opened without input';
     click('view-mt');
     if (current().length !== 1 || current()[0] !== first() || !first().closest('.caption-pair')?.textContent.includes('균형 있게')
-        || !first().textContent.includes('Q8_0') || !document.querySelector('.choice-recommended')
+        || !first().textContent.includes('Q8_0') || !document.querySelector('.choice-recommended:not([hidden])')
         || el('current-asr').textContent !== profiles[1].asr) return 'selected pair missing';
     if (document.querySelectorAll('.translation-choice').length !== 3 || !el('translation-providers').hidden
         || !el('translation-tabs').hidden) return 'duplicate favorite or labs';
@@ -451,7 +461,7 @@
     use(choices[0]);
     if (el('models-role').textContent!=='가볍게' || el('models-label').textContent!=='1.8B Q4') return 'stale preset';
     click('models-button');
-    if (document.querySelector('.choice-recommended') || el('view-mt').dataset.id !== choices[0].id)
+    if (document.querySelector('.choice-recommended:not([hidden])') || el('view-mt').dataset.id !== choices[0].id)
       return 'stale recommendation';
     click('view-mt');
     if (!el('translation-menu').open || el('models-dialog').open || first()?.dataset.id!==choices[0].id
@@ -466,17 +476,17 @@
     if (!el('translation-menu').open || !el('component-list').hidden || document.activeElement !== el('view-asr'))
       return 'inline dismissal lost focus';
     click('manage-profiles');
-    if (el('model-compare').open || el('model-compare').hidden) return 'unexpected comparison visibility';
-    el('model-compare').querySelector('summary').click();
+    if (!el('model-options').offsetHeight) return 'unexpected comparison visibility';
     document.querySelector('.model-option[data-id=light]').click();
     click('model-custom');
-    if (el('model-mt').value!=='light' || !el('custom-name').innerText.includes('현재 선택')
-        || !el('model-asr').selectedOptions[0].text.includes('현재 선택')
-        || !el('model-mt').selectedOptions[0].text.includes('현재 선택')
+    if (el('model-mt').value!=='light' || !el('custom-name').innerText.includes('사용 중')
+        || el('model-asr').title!=='사용 중' || el('model-mt').title!=='사용 중'
         || el('install-models').innerText!=='기본 구성으로 설정') return 'effective caption pair';
     click('model-installed');
-    const installed = id => el('installed-models').querySelector('button[data-id="'+id+'"]');
-    if (!installed('light').innerText.includes('현재 선택') || !installed('balanced').innerText.includes('기본 구성')
+    const installed = id => el('installed-models').querySelector('.installed-grid[data-id="'+id+'"]');
+    if (el('other-setups').open || el('other-setups').hidden) return 'other presets should start collapsed';
+    el('other-setups').querySelector('summary').click();
+    if (!installed('light').innerText.includes('사용 중') || !installed('balanced').innerText.includes('기본 구성')
         || el('installed-models').querySelectorAll('[aria-current=true]').length!==1) return 'installed current versus default';
     const filesIn = root => [...root.querySelectorAll('.installed-component')].map(row=>row.dataset.model).join();
     if (filesIn(installed('light').parentElement)!=='qwen06,hy18q4' ||
@@ -491,9 +501,33 @@
     if (restoreRequests.length!==1 || restoreRequests[0].type!=='select_translation' ||
         restoreRequests[0].id!==choices[1].id || restoreRequests[0].confirmed) return 'restore verified default';
     use(choices[1]);
+    if (el('models-dialog').open) return 'verified preset did not close setup';
+    click('models-button'); click('manage-profiles'); click('model-installed');
     if (installed('balanced').getAttribute('aria-current')!=='true' || installed('light').hasAttribute('aria-current')) return 'stale installed status';
     if (filesIn(installed('balanced').parentElement)!=='qwen06,hy18q8' ||
         filesIn(el('installed-components'))!=='hy18q4,hy7q4') return 'stale installed component';
+    close();
+    const underLoad = available_memory => ({...models,available_memory,
+      profiles:profiles.map(p=>({...p,memory_bytes:7*2**30}))});
+    use(choices[1], {models:underLoad(2*2**30)});
+    click('models-button');
+    const risk = el('pair-status');
+    const heading = el('current-pair').closest('.pair-heading');
+    const warningHeight = heading.offsetHeight;
+    if (risk.hidden || risk.textContent!=='메모리 여유 적음' || !risk.title.includes('5 GiB') || !risk.title.includes('다시 분석')
+        || el('pair-recommended').hidden) return 'quick menu lost the memory warning or recommendation';
+    click('view-mt');
+    const lighter = () => el('translation-items').querySelector('[data-id="' + choices[0].id + '"]');
+    if (risk.hidden || !lighter()?.getAttribute('aria-label').includes('메모리 여유 적음') ||
+        el('translation-items').querySelector('.choice-risk')) return 'shared warning should appear once';
+    const mixedLoad = underLoad(2*2**30);
+    mixedLoad.profiles[1].memory_bytes=2**30;
+    use(choices[1], {models:mixedLoad});
+    if (!risk.hidden || !lighter()?.innerText.includes('메모리 여유 적음')) return 'quick choice missing memory warning';
+    use(choices[1], {models:underLoad(9*2**30)});
+    if (!risk.hidden || el('pair-recommended').hidden || heading.offsetHeight!==warningHeight
+        || !lighter() || lighter().innerText.includes('메모리 여유 적음'))
+      return 'stale low memory warning';
     close();
     use(choices[1],{models:{...models,recommended:'light'}});
     click('models-button'); click('manage-profiles');
@@ -513,8 +547,7 @@
     use(choices[2], {models:{...models,profiles:[...profiles.slice(0,2),...more,profiles[2]],
       tiers:['light','balanced','efficient','accurate']}});
     click('models-button'); click('manage-profiles');
-    if (!el('compare-current').innerText.includes('직접 선택')) return 'missing current selection';
-    el('model-compare').querySelector('summary').click();
+    if (!document.querySelector('.model-option[aria-current=true]')?.innerText.includes('직접 선택')) return 'missing current selection';
     const visibleIds = [...document.querySelectorAll('.model-option:not([hidden])')].map(el=>el.dataset.id);
     if (visibleIds.length!==4 || !visibleIds.includes('light') || !visibleIds.includes('balanced')
         || document.querySelector('.model-option[aria-current=true]')?.dataset.id!=='custom'
@@ -549,10 +582,25 @@
       return 'automatic scope lost';
     use(choices[1], {models:{...models,scanning:true}});
     if (!el('models-role').hidden || el('models-label').textContent!=='확인 중' || el('translation-menu').open) return 'stale scanning display';
+    const localNotice = '현재 모델이 변경되었습니다. 다시 확인하세요.';
+    use(choices[1], {target:'en', locale:'en', extra:{local_notice:localNotice,notice:localNotice}});
+    if (el('translation-strip').hidden || el('strip-notice-text').textContent!==uiText(localNotice))
+      return 'English target hid the local model notice';
+    const live = {id:'codex-live',provider:'codex',kind:'speech',name:'Codex Live'};
+    use(choices[1], {target:'en', locale:'ko', priv:true,
+      extra:{items:[...choices,...remote,live],local_notice:'',notice:'private text provider notice'}});
+    if (!el('translation-strip').hidden) return 'English target exposed a text provider notice';
     await flush();
     if (messages().length) return 'unrequested model or provider call';
-    const risky = choices.map((item,i)=>i===2 ? {...item,warning:'기기 여유 부족'} : item);
+    const warningToken = 'b'.repeat(64);
+    const risky = choices.map((item,i)=>i===2 ? {...item,warning:'기기 여유 부족',warning_token:warningToken} : item);
     const downloading = {...models,job:{action:'download',stage:'downloading',received:45,total:100}};
+    use(choices[1], {models:downloading});
+    click('models-button');
+    if (!el('translation-menu').open) return 'same-route download blocked the picker';
+    use(choices[1], {target:'en',models:{...downloading,route_pending:true}});
+    if (el('translation-menu').open || button.getAttribute('aria-controls')!=='models-dialog')
+      return 'pending language check exposed stale quick picks during download';
     use(choices[1], {phase:'live',models:downloading,extra:{items:risky}});
     if (!button.title.includes('45%') || !button.title.includes('균형 있게')) return 'download hid current model';
     click('models-button');
@@ -572,7 +620,8 @@
     await flush();
     const confirmed = messages();
     if (confirmed.length!==1 || confirmed[0].type!=='select_translation' || !confirmed[0].confirmed
-        || confirmed[0].id!==choices[2].id || 'usage_checked' in confirmed[0]) return 'local approval';
+        || confirmed[0].id!==choices[2].id || confirmed[0].warning_token!==warningToken
+        || 'usage_checked' in confirmed[0]) return 'local approval';
     return 'ok';
   }
 
@@ -636,7 +685,110 @@
     entry('turbo_hy18q8').click();
     click('confirm-local');
     if (!(await expect('install_models','turbo_hy18q8'))) return 'ASR install lost pair';
-    display(expanded,'live');
+    const untested = {...expanded,profiles:expanded.profiles.map(p=>
+      p.id==='wsmall_hy18q8' ? {...p,test_first:true} : p)};
+    display(untested);
+    click('models-button'); click('view-asr');
+    const trial = entry('wsmall_hy18q8');
+    if (!trial.innerText.includes('검사 후 선택')) return 'missing trial disclosure';
+    trial.click();
+    if (menu.open || !el('models-dialog').open || messages().length ||
+        el('install-models').dataset.id!=='wsmall_hy18q8' || el('install-models').dataset.command!=='trial_models')
+      return 'quick menu bypassed test-only setup';
+    close();
+    const candidate = {...profiles[1],id:'wmediumq5_hy18q8',access:'experimental',qwen:'wmediumq5',preset:false,
+      asr:'Whisper Medium Q5_0',name:'Whisper Medium Q5_0 · 1.8B Q8_0',installed:false,asr_installed:false,
+      download_bytes:539212467,required_bytes:606321331,test_first:true};
+    const tested = {...candidate,installed:true,asr_installed:true,download_bytes:0,required_bytes:0,
+      slow:false,test_first:false,first_ms:1100,final_ms:500,asr_ratio:0.4,suitability:'measured_good'};
+    const withCandidate = (...pairs)=>({...expanded,profiles:[...expanded.profiles,...pairs]});
+    const setup = el('install-models');
+    for (const [pair,command] of [[candidate,'trial_models'],[{...tested,slow:undefined},'benchmark_models'],
+        [tested,'activate_profile'],[{...tested,access:'manual'},'activate_profile'],
+        [{...tested,access:'eligible',slow:undefined},'benchmark_models'],
+        [{...tested,access:'eligible'},'activate_profile']]) {
+      display(withCandidate(pair),'idle',choices[2]);
+      click('models-button');click('view-asr');
+      const query=el('translation-query');
+      query.value='Whisper Medium Q8';query.dispatchEvent(new Event('input'));
+      if (entry(candidate.id)) return 'speech search matched the paired translator';
+      query.value='Whisper Q5 Medium';query.dispatchEvent(new Event('input'));
+      const pick=entry(candidate.id), badge=pair.access==='experimental';
+      if (!pick || pick.innerText.includes('시험용')!==badge ||
+          pick.getAttribute('aria-label').includes('시험용')!==badge) return 'quick speech access label';
+      pick.click();
+      if (menu.open || !el('models-dialog').open || messages().length || setup.dataset.id!==candidate.id ||
+          setup.dataset.command!==command || !el('model-pair').innerText.includes(candidate.translation) ||
+          Boolean(el('custom-access').offsetHeight)!==badge) return 'direct speech choice bypassed setup '+command;
+      close();
+    }
+    const second = {...tested,id:'wmediumq5_hy18q4',hy:'hy18q4',translation:profiles[0].translation,
+      name:'Whisper Medium Q5_0 · 1.8B Q4_K_M'};
+    const running = {...withCandidate(tested,second),active:tested.id};
+    for (const [locale,tag] of [['ko','시험용'],['en','Experimental']]) {
+      show({models:running,phase:'live',selected:choices[1],locale});
+      click('models-button');
+      if (el('models-role').innerText!==tag || el('pair-access').innerText!==tag ||
+          !el('models-button').getAttribute('aria-label').includes(tag) || el('current-asr').innerText!==candidate.asr ||
+          !el('pair-recommended').hidden) return 'active speech label '+locale;
+      click('view-mt');
+      if (!entry(second.id)?.disabled || entry('custom') || messages().length) return 'live experimental translation bypass';
+      close();
+    }
+    display(running);click('models-button');click('view-mt');entry(second.id).click();
+    if (menu.open || !el('models-dialog').open || setup.dataset.command!=='activate_profile' ||
+        setup.dataset.id!==second.id || messages().length) return 'quick translation changed experimental pair silently';
+    close();
+    const reviewed = {...withCandidate(tested,{...second,access:'eligible'}),active:tested.id};
+    display(reviewed,'live',choices[1]);click('models-button');click('view-mt');
+    if (!entry(second.id)?.disabled || messages().length) return 'live translation bypassed pair activation';
+    close();
+    display(reviewed);click('models-button');click('view-mt');entry(second.id).click();
+    if (menu.open || !el('models-dialog').open || setup.dataset.command!=='activate_profile' ||
+        setup.dataset.id!==second.id || messages().length) return 'eligible pair bypassed explicit activation';
+    close();
+    const stagedTranslator = {...expanded, profiles:expanded.profiles.map(p=>
+      p.id==='custom' ? {...p,test_first:true} : p)};
+    display(stagedTranslator);
+    click('models-button'); click('view-mt');
+    entry('custom').click();
+    if (!el('models-dialog').open || menu.open || el('install-models').dataset.command!=='benchmark_models'
+        || el('install-models').dataset.id!=='custom' || messages().length)
+      return 'downloaded translator skipped test';
+    close();
+    display(stagedTranslator,'live');
+    click('models-button'); click('view-mt');
+    entry('custom').click();
+    if (!entry('custom').disabled || messages().length) return 'untested translator selected while live';
+    close();
+    for (const flags of [{test_deferred:true}, {expired:true,slow:false}]) {
+      const unverified = {...expanded, profiles:expanded.profiles.map(p=>
+        p.id==='custom' ? {...p,...flags} : p)};
+      display(unverified,'live');
+      click('models-button'); click('view-mt');
+      entry('custom').click();
+      if (!entry('custom').disabled || messages().length) return 'outdated or deferred sample enabled live choice';
+      close();
+      display(unverified);
+      click('models-button'); click('view-mt'); entry('custom').click();
+      if (!el('models-dialog').open || menu.open || el('install-models').dataset.id!=='custom' ||
+          flags.expired && el('install-models').dataset.command!=='benchmark_models' ||
+          flags.test_deferred && !el('install-models').disabled || messages().length)
+        return 'unverified choice bypassed setup';
+      close();
+    }
+    const oversized = {...expanded, profiles:expanded.profiles.map(p=>
+      ['custom','wsmall_hy18q8'].includes(p.id) ? {...p,test_first:true,test_blocked:true} : p)};
+    for (const phase of ['idle','live']) {
+      display(oversized,phase);
+      click('models-button'); click('view-mt');
+      const blocked = entry('custom');
+      blocked.click();
+      if (!blocked.disabled || !blocked.innerText.includes('메모리 부족') || messages().length)
+        return 'impossible test allowed in the quick menu';
+      close();
+    }
+    display(untested,'live');
     click('models-button'); click('view-asr');
     entry('accurate').click();
     if (!entry('accurate').disabled || !entry('accurate').innerText.includes('중지 후 변경') || messages().length)
@@ -668,8 +820,8 @@
         || !installed.parentElement.querySelector('[data-command=benchmark_models]:enabled'))
       return 'failed profile cannot be retested safely';
     click('model-custom');
-    el('model-asr').value = 'qwen17';
-    el('model-asr').dispatchEvent(new Event('change'));
+    click('model-asr');
+    el('model-catalog').querySelector('[value=qwen17]').click();
     if (el('install-models').dataset.command!=='benchmark_models' || messages().length)
       return 'unverified profile activation in full settings';
     close();

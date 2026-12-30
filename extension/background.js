@@ -163,9 +163,13 @@ function openHost(current, command) {
         update({ canSave: false });
         send(message);
         break;
-      case 'error':
-        if (!active()) report(Error(message.message));
-        else fail(Error(message.message));
+      case 'error': {
+        const reason = message.code === 'models'
+          ? text('CueThread 앱에서 선택한 모델을 확인한 뒤 다시 시도하세요.', message.message)
+          : message.message;
+        if (!active()) report(Error(reason));
+        else fail(Error(reason));
+      }
     }
   });
   host.postMessage({ type: 'hello', version: 1 });

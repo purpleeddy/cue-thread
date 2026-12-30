@@ -14,7 +14,7 @@ fn scan_embedded_catalog_without_creating_a_store() {
         .unwrap();
     assert!(!fixture.root.exists());
     assert_eq!(scan["paths"], json!({}));
-    assert_eq!(scan["profiles"].as_array().unwrap().len(), 30);
+    assert_eq!(scan["profiles"].as_array().unwrap().len(), 36);
     assert_eq!(scan["profiles"][0]["download_bytes"], 2_359_203_394u64);
     let speaker = &scan["speaker"];
     assert_eq!(speaker["id"], "speaker");
@@ -85,6 +85,9 @@ fn catalog_pins_and_all_profile_combinations() {
     for (key, size, filename) in [
         ("turbo", 874_188_075, "ggml-large-v3-turbo-q8_0.bin"),
         ("wsmall", 190_085_487, "ggml-small-q5_1.bin"),
+        ("wsmallq8", 264_464_607, "ggml-small-q8_0.bin"),
+        ("wmediumq5", 539_212_467, "ggml-medium-q5_0.bin"),
+        ("turboq5", 574_041_195, "ggml-large-v3-turbo-q5_0.bin"),
         ("hy7iq2", 3_868_365_664, "Hy-MT3-7B-IQ2.gguf"),
         ("qwen06lite", 712_778_752, "model.safetensors"),
         ("qwen17lite", 1_607_630_579, "model.safetensors"),
@@ -161,7 +164,7 @@ fn qwen_and_legacy_installer_pins() {
 fn portable_shards_revisions_and_first_six_transfer_sizes() {
     let data = portable();
     let catalog = Catalog::parse(&data).unwrap();
-    assert_eq!(catalog.profiles.len(), 21); // Includes speaker.
+    assert_eq!(catalog.profiles.len(), 27); // Includes speaker.
     for (key, size, shards) in [
         ("qwen06cpu", 1_880_560_703, 1),
         ("qwen17cpu", 4_703_055_333, 2),
@@ -270,6 +273,7 @@ fn only_explicit_transfer_jobs_can_construct_a_downloader() {
         "clear_partials",
         "remove",
         "remove_current",
+        "remove_components",
         "cancel",
         "unknown",
     ] {

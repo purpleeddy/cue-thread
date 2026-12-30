@@ -7,32 +7,218 @@
   },
   "candidates": {
     "whisperbase": {
-      "route": "asr", "path": "assets/whisperbase",
+      "route": "asr", "adapter": "whisper", "path": "assets/whisperbase",
       "source": "ggerganov/whisper.cpp/ggml-base-q5_1.bin",
       "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+      "size": 59707625,
       "sha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"
     },
+    "whispertiny": {
+      "route": "asr", "adapter": "whisper",
+      "path": "assets/whispertiny",
+      "source": "ggerganov/whisper.cpp/ggml-tiny-q5_1.bin",
+      "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+      "size": 32152673,
+      "sha256": "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
+    },
+    "wsmallq8": {
+      "catalog": "wsmallq8",
+      "path": "assets/wsmallq8"
+    },
+    "wmediumq5": {
+      "catalog": "wmediumq5",
+      "path": "assets/wmediumq5"
+    },
+    "turboq5": {
+      "catalog": "turboq5",
+      "path": "assets/turboq5"
+    },
+    "sensevoiceint8": {
+      "route": "onnx",
+      "path": "assets/sensevoiceint8",
+      "source": "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
+      "revision": "355f4d4884d8afd08aef04b9007a8556d7b463b2",
+      "size": 237431441,
+      "sha256": "12ca1a2ae7ecf3e0019ef2822307ee0b5cadc9196569e379b4c4026f8205276d",
+      "files": {
+        "model.int8.onnx": "12ca1a2ae7ecf3e0019ef2822307ee0b5cadc9196569e379b4c4026f8205276d",
+        "tokens.txt": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
+      }
+    },
+    "qwen06int8": {
+      "route": "onnx",
+      "path": "assets/qwen06int8",
+      "source": "csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+      "revision": "68818b2313fe77bd06f6a7c5068ff3ef59d02b8a",
+      "size": 987015347,
+      "sha256": "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771",
+      "files": {
+        "conv_frontend.onnx": "d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e",
+        "decoder.int8.onnx": "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771",
+        "encoder.int8.onnx": "60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9",
+        "tokenizer/merges.txt": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "tokenizer/tokenizer_config.json": "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+        "tokenizer/vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      }
+    },
+    "cohere2nano": {
+      "route": "onnx",
+      "path": "assets/cohere2nano",
+      "source": "k2-fsa/sherpa-onnx",
+      "revision": "asr-models",
+      "asset": "sherpa-onnx-cohere-transcribe-2.0-nano-int8.tar.bz2",
+      "archive_sha256": "9ebcb7a6e2717f685111d515e39e872bc54e9c2bd45c2b16a52e8b619b9cafb3",
+      "size": 954701982,
+      "sha256": "7625f9d004119645e2060e4838ac89eeece62b7908d69b210a4d33af56723104",
+      "files": {
+        "cohere-encoder.int8.onnx": "7625f9d004119645e2060e4838ac89eeece62b7908d69b210a4d33af56723104",
+        "cohere-decoder.int8.onnx": "2cf352c3c11f894d5bee528a5adbaa66751dd541655996085e3fb0d7a52ed706",
+        "tokens.txt": "21ab6cd6f8e45f78021764f2e904e66434ff3a82508463a7f0a218eada320899"
+      }
+    },
+    "qwen06mlx5": {
+      "route": "asr", "adapter": "qwen_mlx",
+      "path": "assets/qwen06mlx5",
+      "source": "mlx-community/Qwen3-ASR-0.6B-5bit",
+      "revision": "782e765bd462bbe565586d6e55588a3bf0e3750a",
+      "size": 787276896,
+      "sha256": "f44554d401d6e0d6e883a6a57fd66bf298a10f8b44b1cd1421b3c32526ccfbd9",
+      "files": {
+        "chat_template.json": "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
+        "config.json": "52c7ead3838309b7a30c080dcf5887d74c19889e85aa3c8a8ddeb901e4d06d72",
+        "generation_config.json": "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c",
+        "merges.txt": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "model.safetensors": "f44554d401d6e0d6e883a6a57fd66bf298a10f8b44b1cd1421b3c32526ccfbd9",
+        "model.safetensors.index.json": "10f722c9b3cbb241a94e58963d539d1fc961cca56b5ea964106920604943e475",
+        "preprocessor_config.json": "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
+        "tokenizer_config.json": "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+        "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      }
+    },
+    "qwen06mlx6": {
+      "route": "asr", "adapter": "qwen_mlx",
+      "path": "assets/qwen06mlx6",
+      "source": "mlx-community/Qwen3-ASR-0.6B-6bit",
+      "revision": "468b9b6d692d3397d5d17b84a1166876a00c9bfa",
+      "size": 861775040,
+      "sha256": "1df8abe1df012cf60cbf953acb9e2515ea1d1ac081ca09b5f6c1d6c9538c8d0c",
+      "files": {
+        "chat_template.json": "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
+        "config.json": "81c21f975d386f859328045dc963e2de04ac6a55f0cdcca24e691a361cf29e3e",
+        "generation_config.json": "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c",
+        "merges.txt": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "model.safetensors": "1df8abe1df012cf60cbf953acb9e2515ea1d1ac081ca09b5f6c1d6c9538c8d0c",
+        "model.safetensors.index.json": "d806c704c5205f466c9963b9e653b893bf8296adef86c93e3bf3a19508bd2bcb",
+        "preprocessor_config.json": "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
+        "tokenizer_config.json": "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+        "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      }
+    },
+    "qwen17mlx5": {
+      "route": "asr", "adapter": "qwen_mlx",
+      "path": "assets/qwen17mlx5",
+      "source": "mlx-community/Qwen3-ASR-1.7B-5bit",
+      "revision": "af6ce82200cac21fecc1b8f9e4e5184bde2e1fab",
+      "size": 1822687089,
+      "sha256": "e3c06b59b07d7bed0f9207f0ff7652e326e997c9061ba7db469bba6ed99cafac",
+      "files": {
+        "chat_template.json": "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
+        "config.json": "dd4b553e035f7521f61becec83307fc0f1220317782396eae9749fddde949666",
+        "generation_config.json": "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c",
+        "merges.txt": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "model.safetensors": "e3c06b59b07d7bed0f9207f0ff7652e326e997c9061ba7db469bba6ed99cafac",
+        "model.safetensors.index.json": "4c252e2b86a18223a666706e1fcde1d6f50c372a77e36f91481d282e12d0901f",
+        "preprocessor_config.json": "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
+        "tokenizer_config.json": "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+        "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      }
+    },
+    "qwen17mlx6": {
+      "route": "asr", "adapter": "qwen_mlx",
+      "path": "assets/qwen17mlx6",
+      "source": "mlx-community/Qwen3-ASR-1.7B-6bit",
+      "revision": "edd077a475c4da058e25b6e6ec1199115ca1be2b",
+      "size": 2037743519,
+      "sha256": "cacb094fef227ec2a5908d0136b3ad3384d95e0e2a8a915984ce577e4b12b2ba",
+      "files": {
+        "chat_template.json": "75a8cfca24f00de72d796fbfed6858fc9614ef3dabd8696684cc3bc03a9c58ff",
+        "config.json": "243c07b95f6ade8db20e73b3aa2b0ba101f8bcce75b82557f7d8e957838bcf25",
+        "generation_config.json": "1da527824d81e07118facff437e03f2e24a23311e3bdeb2368973fe77e5f275c",
+        "merges.txt": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+        "model.safetensors": "cacb094fef227ec2a5908d0136b3ad3384d95e0e2a8a915984ce577e4b12b2ba",
+        "model.safetensors.index.json": "703625934380698dbe06a62aa0e50167ec30fb4d9a383da171af6dd07c56e82d",
+        "preprocessor_config.json": "45e120a4eda2c20c5d7f2ea9354e63536bf35e27aa573fb7cdf78017b378770d",
+        "tokenizer_config.json": "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c",
+        "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+      }
+    },
     "whisperbaseen": {
-      "route": "asr", "path": "assets/whisperbaseen", "english_only": true,
+      "route": "asr", "adapter": "whisper", "path": "assets/whisperbaseen", "english_only": true,
       "source": "ggerganov/whisper.cpp/ggml-base.en-q5_1.bin",
       "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+      "size": 59721011,
       "sha256": "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f"
     },
     "tinyen": {
-      "route": "asr", "path": "assets/tinyen", "english_only": true,
+      "route": "asr", "adapter": "whisper", "path": "assets/tinyen", "english_only": true,
       "source": "ggerganov/whisper.cpp/ggml-tiny.en-q5_1.bin",
       "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+      "size": 32166155,
       "sha256": "c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b"
     },
     "nemotron160": {
-      "route": "asr", "path": "nemotron/160ms", "stride_ms": 160,
+      "route": "asr", "adapter": "nemotron", "path": "nemotron/160ms", "stride_ms": 160,
       "source": "k2-fsa/sherpa-onnx", "revision": "nemotron-3.5-asr-streaming-0.6b-int8-2026-06-11",
       "sha256": "e1b39e5e16bef578a54ed2fba5f031438e000cc36c3ea2ca49d55699d5baebd4"
     },
     "nemotron560": {
-      "route": "asr", "path": "nemotron/560ms", "stride_ms": 560,
+      "route": "asr", "adapter": "nemotron", "path": "nemotron/560ms", "stride_ms": 560,
       "source": "k2-fsa/sherpa-onnx", "revision": "nemotron-3.5-asr-streaming-0.6b-int8-2026-06-11",
       "sha256": "012e9321373af99021415e0b0eb3ec827b4be3153be6f30d9b448fe65e896e68"
+    },
+    "hy18i1iq2": {
+      "route": "mt", "path": "assets/Hy-MT3-1.8B.i1-IQ2_M.gguf", "translator": "hyi1",
+      "source": "mradermacher/Hy-MT3-1.8B-i1-GGUF/Hy-MT3-1.8B.i1-IQ2_M.gguf",
+      "revision": "cd6e3cb93f4c2d90bcc474d1f2fd95ec2d52c2af", "license": "apache-2.0",
+      "size": 698484256,
+      "sha256": "8949c22c19fc7483bcbec9ef1defdcafc865cb9f3911f2fedb70604c40584b2a"
+    },
+    "hy18i1q3": {
+      "route": "mt", "path": "assets/Hy-MT3-1.8B.i1-Q3_K_M.gguf", "translator": "hyi1",
+      "source": "mradermacher/Hy-MT3-1.8B-i1-GGUF/Hy-MT3-1.8B.i1-Q3_K_M.gguf",
+      "revision": "cd6e3cb93f4c2d90bcc474d1f2fd95ec2d52c2af", "license": "apache-2.0",
+      "size": 951023424,
+      "sha256": "41d295931796d3f82a24268646f87911b9dc360ebc1dc06fa310f0453e3a5a66"
+    },
+    "hy18i1q4": {
+      "route": "mt", "path": "assets/Hy-MT3-1.8B.i1-Q4_K_M.gguf", "translator": "hyi1",
+      "source": "mradermacher/Hy-MT3-1.8B-i1-GGUF/Hy-MT3-1.8B.i1-Q4_K_M.gguf",
+      "revision": "cd6e3cb93f4c2d90bcc474d1f2fd95ec2d52c2af", "license": "apache-2.0",
+      "size": 1133082432,
+      "sha256": "3164345bbdf48b60c96170d0d73e0e3540d726a1ae903bcf8747279ba3b46581"
+    },
+    "hy18i1q6": {
+      "route": "mt", "path": "assets/Hy-MT3-1.8B.i1-Q6_K.gguf", "translator": "hyi1",
+      "source": "mradermacher/Hy-MT3-1.8B-i1-GGUF/Hy-MT3-1.8B.i1-Q6_K.gguf",
+      "revision": "cd6e3cb93f4c2d90bcc474d1f2fd95ec2d52c2af", "license": "apache-2.0",
+      "size": 1474787136,
+      "sha256": "ff8ae95aeb7f9e42b3077bc9492f6e4a76a367af241ab4998a28e34f3da2d859"
+    },
+    "gaonf16": {
+      "route": "mt", "path": "assets/gaon-1.7b-v2-translate-f16.gguf", "translator": "gaon",
+      "source": "k08200/gaon-1.7b-v2-translate-GGUF/gaon-1.7b-v2-translate-f16.gguf",
+      "revision": "f6306d5b6375df3b24cf31959c01c615a07ec03e",
+      "size": 3447348864,
+      "note": "Local evaluation only. The GGUF repository does not declare a separate license.",
+      "sha256": "9e9f2267918f0d88b0d04d787ce98dd61655a3ba765c6d00dc5b625854cb9148"
+    },
+    "gaonq4": {
+      "route": "mt", "path": "assets/gaon-q4.gguf", "translator": "gaon",
+      "source": "k08200/gaon-1.7b-v2-translate-GGUF",
+      "revision": "f6306d5b6375df3b24cf31959c01c615a07ec03e",
+      "size": 1107408512,
+      "note": "Local Q4_K_M conversion of gaonf16 with llama.cpp 1579b02545274244eb159d204218d8dfab37baf0. Evaluation only.",
+      "sha256": "758f6bd85a85cbfe246e0d9bd9b75a9acd7b5ad9760113936e4b8b04d08e9221"
     },
     "triq8": {
       "route": "mt", "path": "assets/tri-q8.gguf", "translator": "tri",

@@ -6,6 +6,9 @@ rust-version = "1.89"
 license = "Apache-2.0"
 publish = false
 
+[features]
+model-lab = []
+
 [dependencies]
 rustfft = "6.4"
 safetensors = "0.8"

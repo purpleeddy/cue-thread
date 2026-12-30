@@ -20,7 +20,7 @@ function port(name) {
 }
 
 let instance = 0;
-async function launch(mode, locale = 'en') {
+async function launch(mode, locale = 'en', prepareOnly = false) {
   const host = port('host'), audio = port('audio'), panel = port('panel');
   const onConnect = signal();
   globalThis.chrome = {
@@ -39,13 +39,29 @@ async function launch(mode, locale = 'en') {
   await panel.message(mode === 'share' ? 'share' : 'start', { preferApp: mode === 'start', target: 'ko' });
   await host.message('ready', { targets: ['ko', 'en'] });
   assert.deepEqual(host.output.map(m => m.type), ['hello', mode]);
+  const state = () => panel.output.findLast(m => m.type === 'state');
+  if (prepareOnly) return { audio, host, panel, state };
   await host.message('started', { target: 'ko' });
   await setImmediate();
   if (mode !== 'share') await audio.message('live');
-  const state = () => panel.output.findLast(m => m.type === 'state');
   assert.equal(state().phase, 'live');
   return { audio, host, panel, state };
 }
+
+test('a rejected model selection stops before tab capture and keeps the app paired', async () => {
+  for (const locale of ['ko', 'en']) {
+    const { audio, host, state } = await launch('start', locale, true);
+    const message = 'Check the selected models in CueThread before translating this tab.';
+    await host.message('error', { code: 'models', message });
+    host.onDisconnect.emit();
+    assert.equal(state().phase, 'stopped');
+    assert.equal(state().connected, true);
+    assert.equal(state().canSave, false);
+    assert.equal(audio.output.length, 0);
+    if (locale === 'ko') assert.match(state().message, /선택한 모델/);
+    else assert.equal(state().message, message);
+  }
+});
 
 test('closing the desktop window ends app translation without a disconnect warning', async () => {
   for (const phase of ['live', 'finishing', 'stopped']) {

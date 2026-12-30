@@ -441,6 +441,7 @@ fn damaged_selection_keeps_inventory_visible_but_disables_deletion() {
     for bytes in [b"[]".to_vec(), b"{".to_vec(), vec![b'x'; 32_000]] {
         write(&f.root.join("selection.json"), bytes);
         let scan = f.scan();
+        assert_eq!(scan["selection_error"], UNREADABLE_SELECTION);
         assert_eq!(scan["clear_token"], "");
         assert_eq!(scan["clear_reason"], BAD_SELECTION);
         let p = profile(&scan, "accurate");

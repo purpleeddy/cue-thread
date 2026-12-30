@@ -155,10 +155,12 @@ pub fn translate_reference(mut args: Vec<String>) -> Result<(), String> {
             (input, out, Some(PathBuf::from(path))),
         [input, model, path, option, out] if option == "--out" && model == "--hy-model" =>
             (input, out, Some(PathBuf::from(path))),
-        _ => return Err("Usage: CueThread --eval-translate <input.jsonl> --out <new.jsonl> [--target en|ko] [--hy-model <absolute GGUF path>] [--translator hy|tri]".into()),
+        _ => return Err("Usage: CueThread --eval-translate <input.jsonl> --out <new.jsonl> [--target en|ko] [--hy-model <absolute GGUF path>] [--translator <name>]".into()),
     };
     let mut models =
         Models::new().with_translation_evaluation_model(hy_path.as_deref(), translator)?;
+    #[cfg(any(test, feature = "model-lab"))]
+    models.check_translation_runtime()?;
     let file = File::open(input).map_err(|error| error.to_string())?;
     if file.metadata().map_err(|error| error.to_string())?.len() > 16_000_000 {
         return Err("The input JSONL file must be 16 MB or smaller.".into());
@@ -199,6 +201,8 @@ pub fn translate_reference(mut args: Vec<String>) -> Result<(), String> {
             "review":review,
             "error":result.as_ref().err(), "translation_ms":started.elapsed().as_millis(),
             "input":reference_input(english, &diagnostics)});
+        #[cfg(any(test, feature = "model-lab"))]
+        models.record_translation_verification(&mut item);
         if english_target {
             item["target"] = "en".into();
             item["source_text"] = english.into();
@@ -230,7 +234,7 @@ impl Options {
         let usage = concat!(
             "Usage: CueThread --eval-meeting <mp4> --out <new directory> [--target en|ko] [--recognition auto|en|ko] ",
             "[--mic-track <file>] [--loop-mic] [--qwen-model <absolute directory path>] ",
-            "[--hy-model <absolute GGUF path>] [--translator hy|tri] [--start-ms N] [--duration-ms N] ",
+            "[--hy-model <absolute GGUF path>] [--translator <name>] [--start-ms N] [--duration-ms N] ",
             "[--policy baseline|adaptive|responsive|conservative] [--drain-seconds N] [--stop-at-eof] [--record]"
         );
         let mut args = args.into_iter();
@@ -614,6 +618,13 @@ impl Journal {
     }
 }
 
+fn speaker_labels(timeline: bool) -> bool {
+    crate::models::model_root().is_ok_and(|root| {
+        crate::setup::labels_enabled(&root)
+            && (timeline || crate::speaker_engine::SpeakerEngine::model_path(&root).is_ok())
+    })
+}
+
 pub(super) fn replay(path: &Path) -> Result<(), String> {
     let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
     if metadata.len() < 2 || metadata.len() % 2 != 0 || metadata.len() > 19_200_000 {
@@ -681,7 +692,9 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
         return Err("No speech was recognized during replay.".into());
     }
     let mut history = TranslationHistory::default();
-    let mut speaker_detector = speakers::Detector::open().ok();
+    let mut speaker_detector = speaker_labels(false)
+        .then(speakers::Detector::open)
+        .and_then(Result::ok);
     let mut failed = 0;
     for piece in &finals {
         let context = history.recent(piece.start_ms);
@@ -724,6 +737,15 @@ pub(super) fn replay(path: &Path) -> Result<(), String> {
     } else {
         Err(format!("Translations requiring review: {failed}."))
     }
+}
+
+// The desktop keeps drawing after Stop. A successful replay must also let
+// the last dirty frame reach its normal deadline before the drain-only scan.
+fn stopped_replay_result(all_drained: bool, timed_out: bool, dirty: bool) -> Option<bool> {
+    if !all_drained || timed_out {
+        return Some(false);
+    }
+    (!dirty).then_some(true)
 }
 
 pub fn run(mut args: Vec<String>) -> Result<(), String> {
@@ -776,8 +798,13 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
     let origin = Instant::now();
     let mut journal = Journal::open(&options, origin)?;
     journal.english_target = english_target;
+    // Replay skips the desktop inventory scan but honors the fixture's
+    // speaker setting and uses the same scheduling policy.
+    let timeline = crate::speaker_engine::timeline_models().is_some();
+    let labels = speaker_labels(timeline);
     let mut metadata = json!({
         "event":"metadata", "app_version":env!("CARGO_PKG_VERSION"),
+        "evaluator":format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
         "target":if english_target {"en"}else{"ko"},
         "recognition":recognition, "bilingual":recognition == RecognitionMode::Auto,
         "speaker_experiment":crate::experiments::OPTIONS.speaker,
@@ -792,7 +819,8 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         "clip_start_ms":options.start_ms, "requested_duration_ms":options.duration_ms,
         "stop_at_eof":options.stop_at_eof,
         "microphone_track":options.microphone,"microphone_looped":options.loop_microphone,
-        "speaker_timeline_enabled":crate::speaker_engine::timeline_models().is_some(),
+        "speaker_labels_enabled":labels,
+        "speaker_timeline_enabled":labels && timeline,
         "drain_limit_ms":options.drain.as_millis(), "source_path":options.media,
         "source_probe":probe, "model_start":"cold_process", "os_cache":"uncontrolled",
         "asr":asr_models.asr_name(), "translation":translator.name(), "speaker":"production_detector",
@@ -801,6 +829,8 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         "policy":policy, "translator":translator,
         "pipeline":"App/start/handle/pump + live::run + translate + speakers::run",
     });
+    #[cfg(any(test, feature = "model-lab"))]
+    model_probe.record_translation_verification(&mut metadata);
     if options.record {
         metadata["recording"] = json!(true);
     }
@@ -837,6 +867,7 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
     if english_target {
         language.settings.target = crate::recognition::Language::En;
     }
+    app.model_view.details["speaker_enabled"] = json!(labels);
     app.pipeline.preview_policy = policy;
     app.language = Some(language);
     app.refresh();
@@ -894,6 +925,7 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
             )?);
         }
         let mut eof_at = None;
+        let mut stop_deadline: Option<Instant> = None;
         let mut decoded_samples = 0;
         let mut padding = 0;
         let mut decode_error = None;
@@ -908,13 +940,20 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
         let mut warm_translation_ms = None;
         let completed;
         loop {
-            let event =
-                match inbox.recv_timeout(crate::frame_wait(app.dirty, last_ui.elapsed(), false)) {
-                    Ok(event) => Some(event),
-                    Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(error) => return Err(error.to_string()),
-                };
+            let mut wait = crate::frame_wait(app.dirty, last_ui.elapsed(), false);
+            if let Some(end) = stop_deadline {
+                wait = wait.min(end.saturating_duration_since(Instant::now()));
+            }
+            let event = match inbox.recv_timeout(wait) {
+                Ok(event) => Some(event),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(error) => return Err(error.to_string()),
+            };
             let now = Instant::now();
+            if stop_deadline.is_some_and(|end| now >= end) {
+                completed = false;
+                break;
+            }
             let source_ms = ring.lock().unwrap().total / 16;
             if let Some(event) = event {
                 record_event(&mut journal, &event, source_ms)?;
@@ -960,6 +999,7 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
                         if input_ended.iter().all(|&ended| ended) {
                             eof_at = Some(now);
                             if options.stop_at_eof {
+                                stop_deadline = Some(now + options.drain);
                                 app.handle(Event::Ui(crate::Request::Stop), &events, now);
                             }
                         }
@@ -975,6 +1015,9 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
                         "id": dispatched.id.to_string(), "revision": dispatched.revision,
                         "is_final": dispatched.is_final, "source_bytes": dispatched.source_bytes,
                         "queued_context_turns": dispatched.context_turns,
+                        "first_candidate_age_ms": dispatched.first_candidate_age.as_millis(),
+                        "candidate_age_ms": dispatched.candidate_age.as_millis(),
+                        "eligible_wait_ms": dispatched.eligible_wait.as_millis(),
                     }),
                     source_ms,
                 )?;
@@ -1001,7 +1044,12 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
             if let Some(eof) = eof_at {
                 let all_drained = drained.iter().all(|&ended| ended);
                 if options.stop_at_eof && app.pipeline.phase == Phase::Stopped {
-                    completed = all_drained && !app.pipeline.stop_timed_out;
+                    let Some(result) =
+                        stopped_replay_result(all_drained, app.pipeline.stop_timed_out, app.dirty)
+                    else {
+                        continue;
+                    };
+                    completed = result;
                     break;
                 }
                 let (translations, speakers) = app.pipeline.captions.evaluation_pending();
@@ -1313,6 +1361,7 @@ fn record_event(journal: &mut Journal, event: &Event, source_ms: u64) -> Result<
                     samples,
                     trailing_quiet_ms,
                     finalizing,
+                    filtered_tail,
                     decoded_chunks,
                     elapsed,
                 },
@@ -1329,7 +1378,7 @@ fn record_event(journal: &mut Journal, event: &Event, source_ms: u64) -> Result<
                 "event":"asr_decode","source":source,"epoch":epoch,"source_id":((epoch<<32)|id).to_string(),
                 "source_end_ms":journal.source_start_ms+(*end_ms).max(0) as u64,
                 "samples":samples,"finalizing":finalizing,"decoded_chunks":decoded_chunks,"decode_us":elapsed.as_micros(),
-                "trailing_quiet_ms":trailing_quiet_ms
+                "trailing_quiet_ms":trailing_quiet_ms,"filtered_tail":filtered_tail
             })
         }
         Event::Asr {
@@ -1512,9 +1561,43 @@ fn english_journal_uses_role_based_timing_without_mutating_legacy_records() {
 }
 
 #[test]
+fn hy_i1_rejects_missing_relative_or_unpinned_weights_before_writing_results() {
+    let tmp = tempfile::tempdir().unwrap();
+    let model = tmp.path().join("Hy-MT3-1.8B.i1-IQ2_M.gguf");
+    let input = tmp.path().join("input.jsonl");
+    let output = tmp.path().join("output.jsonl");
+    std::fs::write(&model, b"fixture").unwrap();
+    std::fs::write(&input, b"").unwrap();
+    for (path, expected) in [
+        (None, "explicit"),
+        (Some("relative.gguf"), "absolute"),
+        (model.to_str(), "pinned"),
+    ] {
+        let mut args = vec![
+            input.to_str().unwrap().into(),
+            "--out".into(),
+            output.to_str().unwrap().into(),
+            "--translator".into(),
+            "hyi1".into(),
+        ];
+        if let Some(path) = path {
+            args.extend(["--hy-model", path].map(str::to_owned));
+        }
+        assert!(translate_reference(args).unwrap_err().contains(expected));
+        assert!(!output.exists());
+    }
+}
+
+#[test]
 fn evaluation_options_are_explicit_and_unambiguous() {
     use crate::{captions::PreviewPolicy, models::Translator};
     assert_eq!(Translator::Hy.name(), "Hy-MT3");
+    assert_eq!(Translator::HyI1.name(), "Hy-MT3-i1");
+    let mut i1 = vec!["--translator".into(), "hyi1".into()];
+    let translator = evaluation_option::<Translator>(&mut i1, "--translator").unwrap();
+    assert_eq!(translator, Translator::HyI1);
+    assert_eq!(json!(translator), "hyi1");
+    assert!(i1.is_empty());
     assert_eq!(Translator::Tri.name(), "Tri-1.8B-Translation");
     let mut args = vec![
         "--policy".to_owned(),

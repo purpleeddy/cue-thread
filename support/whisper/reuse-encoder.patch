@@ -1,0 +1,96 @@
+--- a/whisper.cpp
++++ b/whisper.cpp
+@@ -883,7 +883,8 @@
+     std::vector<float> inp_mask;
+
+     // decode output (2-dimensional array: [n_tokens][n_vocab])
+     std::vector<float> logits;
++    bool previous_filtered = false;
+
+     std::vector<whisper_segment> result_all;
+
+@@ -6808,16 +6809,55 @@
+         }
+     }
+
++    // overwrite audio_ctx, max allowed is hparams.n_audio_ctx
++    if (params.audio_ctx > whisper_n_audio_ctx(ctx)) {
++        WHISPER_LOG_ERROR("%s: audio_ctx is larger than the maximum allowed (%d > %d)\n", __func__, params.audio_ctx, whisper_n_audio_ctx(ctx));
++        return -5;
++    }
++    // Fixed-language prompts can read a previous first logit row when
++    // estimating silence. Isolate compact drafts and filtered retries.
++    const bool filtered = params.logits_filter_callback != nullptr;
++    if (state->exp_n_audio_ctx != 0 || params.audio_ctx != 0 ||
++        state->previous_filtered || filtered) {
++        state->logits.clear();
++    }
++    state->previous_filtered = filtered;
++    if (state->exp_n_audio_ctx != params.audio_ctx) {
++        // Flash attention also reads the padding beyond the new window.
++        whisper_kv_cache_clear(state->kv_cross);
++        whisper_kv_cache_clear(state->kv_pad);
++        state->exp_n_audio_ctx = params.audio_ctx;
++    }
++
++    bool reuse_lang_encoder = false;
+     // auto-detect language if not specified
+-    if (params.language == nullptr || strlen(params.language) == 0 || strcmp(params.language, "auto") == 0 || params.detect_language) {
++    const bool bilingual = params.language && strcmp(params.language, "en+ko") == 0;
++    if (bilingual || params.language == nullptr || strlen(params.language) == 0 || strcmp(params.language, "auto") == 0 || params.detect_language) {
+         std::vector<float> probs(whisper_lang_max_id() + 1, 0.0f);
+
+-        const auto lang_id = whisper_lang_auto_detect_with_state(ctx, state, 0, params.n_threads, probs.data());
++        auto lang_id = whisper_lang_auto_detect_with_state(ctx, state, 0, params.n_threads, probs.data());
+         if (lang_id < 0) {
+             WHISPER_LOG_ERROR("%s: failed to auto-detect language\n", __func__);
+             return -3;
+         }
++        // Keep the original detection for other clients and fixed-language prompts.
++        if (bilingual && !params.detect_language) {
++            const int en = whisper_lang_id("en");
++            const int ko = whisper_lang_id("ko");
++            if (lang_id != en && lang_id != ko) {
++                const int preferred = probs[ko] > probs[en] ? ko : en;
++                const int other = preferred == ko ? en : ko;
++                // Avoid forcing a language when both scores are weak or close.
++                if (probs[preferred] >= 0.10f && probs[preferred] >= 4 * probs[other]) {
++                    lang_id = preferred;
++                }
++            }
++        }
+         state->lang_id = lang_id;
++        // Detection at offset zero has already populated kv_cross. The prompt
++        // decoder only reads it, with the same audio context and seek.
++        reuse_lang_encoder = params.offset_ms == 0 && !params.progress_callback &&
++                             !params.encoder_begin_callback && !params.abort_callback;
+         params.language = whisper_lang_str(lang_id);
+
+         WHISPER_LOG_INFO("%s: auto-detected language: %s (p = %f)\n", __func__, params.language, probs[whisper_lang_id(params.language)]);
+@@ -6943,13 +6983,6 @@
+         }
+     }
+
+-    // overwrite audio_ctx, max allowed is hparams.n_audio_ctx
+-    if (params.audio_ctx > whisper_n_audio_ctx(ctx)) {
+-        WHISPER_LOG_ERROR("%s: audio_ctx is larger than the maximum allowed (%d > %d)\n", __func__, params.audio_ctx, whisper_n_audio_ctx(ctx));
+-        return -5;
+-    }
+-    state->exp_n_audio_ctx = params.audio_ctx;
+-
+     // these tokens determine the task that will be performed
+     std::vector<whisper_token> prompt_init = { whisper_token_sot(ctx), };
+
+@@ -7016,8 +7049,10 @@
+             }
+         }
+
+-        // encode audio features starting at offset seek
+-        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
++        // Never reuse across windows or calls, even if a later seek repeats.
++        const bool encoded = reuse_lang_encoder && seek == 0;
++        reuse_lang_encoder = false;
++        if (!encoded && !whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
+             WHISPER_LOG_ERROR("%s: failed to encode\n", __func__);
+             return -6;
+         }

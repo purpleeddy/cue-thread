@@ -16,7 +16,7 @@ build = "build.rs"
 # Personal experiments only. Release builds must remain local by default.
 private-cli = []
 # Offline checkpoint adapters. No effect on the installable catalog.
-model-lab = ["dep:cue-qwen-cpu"]
+model-lab = ["dep:cue-qwen-cpu", "cue-qwen-core/model-lab"]
 
 [dependencies]
 base64 = "0.22.1"
@@ -25,7 +25,8 @@ getrandom = "0.3"
 libloading = "0.8.9"
 regex = "1.12"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# Model warning confirmations bind the exact timing ratio before and after a reload.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.10.9"
 tempfile = "3.23"
 

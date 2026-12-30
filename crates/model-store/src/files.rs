@@ -207,8 +207,14 @@ impl Drop for Lock {
     }
 }
 
+pub(super) fn lock_file(path: &Path) -> Result<File> {
+    let file = options().read(true).write(true).create(true).open(path)?;
+    handle_info(&file)?;
+    Ok(file)
+}
+
 pub(super) fn lock(root: &Path) -> Result<Lock> {
-    let file = writer(&root.join(".models.lock"), false)?;
+    let file = lock_file(&root.join(".models.lock"))?;
     file.try_lock()
         .map_err(|_| "다른 모델 작업이 진행 중입니다. 작업이 끝나면 다시 시도하세요.")?;
     Ok(Lock(file))

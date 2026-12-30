@@ -10,6 +10,7 @@ use std::{
 use transfer::Response;
 
 mod catalogs;
+mod components;
 mod legacy;
 mod recovery;
 mod removals;

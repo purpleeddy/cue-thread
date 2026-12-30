@@ -385,6 +385,8 @@ pub(super) fn translate(
     match request.translator {
         super::Translator::Hy => {}
         #[cfg(any(test, feature = "model-lab"))]
+        super::Translator::HyI1 => {}
+        #[cfg(any(test, feature = "model-lab"))]
         super::Translator::Tri => {
             let (from, to, tag) = if request.english_target {
                 ("Korean", "English", "en")
@@ -395,6 +397,16 @@ pub(super) fn translate(
                 "Translate the following {from} text into {to}:\n{} <{tag}>",
                 request.text
             );
+            return complete(&prompt, MAIN_TIMEOUT);
+        }
+        #[cfg(any(test, feature = "model-lab"))]
+        super::Translator::Gaon => {
+            let language = if request.english_target {
+                "영어"
+            } else {
+                "한국어"
+            };
+            let prompt = format!("다음 문장을 {language}로 번역해줘: {}", request.text);
             return complete(&prompt, MAIN_TIMEOUT);
         }
     }
@@ -487,21 +499,69 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn tri_uses_the_selected_target_without_hy_context_or_instructions() {
-        for (english_target, text, expected) in [
+    fn hy_i1_preserves_hy_prompts_and_postprocessing_in_both_directions() {
+        use crate::models::Translator;
+        for (text, english_target) in [
+            ("The meeting starts at 3:30.", false),
+            ("3시 반입니다.", true),
+        ] {
+            let run = |translator| {
+                let request = Request {
+                    translator,
+                    text: text.into(),
+                    english_target,
+                    context: vec!["Meeting".into()],
+                    review: true,
+                    ..Default::default()
+                };
+                let mut calls = Vec::new();
+                let result = translate(&request, |prompt, timeout| {
+                    calls.push((prompt.to_owned(), timeout));
+                    Ok(if english_target {
+                        "At 3:30."
+                    } else {
+                        "회의는 3시 반에 시작한다."
+                    }
+                    .into())
+                })
+                .unwrap();
+                (calls, result)
+            };
+            assert_eq!(run(Translator::HyI1), run(Translator::Hy));
+        }
+    }
+
+    #[test]
+    fn lab_translators_use_the_selected_target_without_hy_context_or_instructions() {
+        use crate::models::Translator::{Gaon, Tri};
+        for (translator, english_target, text, expected) in [
             (
+                Tri,
                 true,
                 "안녕하세요.",
                 "Translate the following Korean text into English:\n안녕하세요. <en>",
             ),
             (
+                Tri,
                 false,
                 "Hello.",
                 "Translate the following English text into Korean:\nHello. <ko>",
             ),
+            (
+                Gaon,
+                true,
+                "안녕하세요.",
+                "다음 문장을 영어로 번역해줘: 안녕하세요.",
+            ),
+            (
+                Gaon,
+                false,
+                "Hello.",
+                "다음 문장을 한국어로 번역해줘: Hello.",
+            ),
         ] {
             let req = Request {
-                translator: crate::models::Translator::Tri,
+                translator,
                 english_target,
                 text: text.into(),
                 context: vec!["unrelated".into()],

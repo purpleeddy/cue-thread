@@ -1,4 +1,4 @@
-use super::{Device, Time, Times, graphics, load, physical_mask};
+use super::{Device, InferenceLimits, Time, Times, affinity_limits, graphics, load, physical_mask};
 use ::windows::{
     Wdk::System::SystemInformation::{
         NtQuerySystemInformation, SystemProcessorPerformanceInformation,
@@ -35,16 +35,16 @@ fn processor() -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn affinity() -> Option<usize> {
+fn affinity() -> Option<(usize, usize)> {
     let (mut process, mut system) = (0usize, 0usize);
     // SAFETY: This process's pseudo-handle and two writable masks are valid.
     unsafe {
         GetProcessAffinityMask(GetCurrentProcess(), &mut process, &mut system).ok()?;
     }
-    (process != 0 && process & system == process).then_some(process)
+    (process != 0 && process & system == process).then_some((process, system))
 }
 
-fn physical(allowed: usize) -> Option<u32> {
+fn physical_masks() -> Option<Vec<usize>> {
     let mut bytes = 0;
     // SAFETY: The first call queries the byte count. The second receives a
     // correctly aligned, fully initialized array of that exact size.
@@ -57,13 +57,29 @@ fn physical(allowed: usize) -> Option<u32> {
         let mut rows =
             vec![SYSTEM_LOGICAL_PROCESSOR_INFORMATION::default(); (bytes / size) as usize];
         GetLogicalProcessorInformation(Some(rows.as_mut_ptr()), &mut bytes).ok()?;
-        Some(physical_mask(
-            allowed,
+        Some(
             rows.into_iter()
                 .filter(|r| r.Relationship == RelationProcessorCore)
-                .map(|r| r.ProcessorMask),
-        ))
+                .map(|r| r.ProcessorMask)
+                .collect(),
+        )
     }
+}
+
+pub fn inference_limits() -> Option<InferenceLimits> {
+    let (allowed, system) = affinity()?;
+    // SAFETY: ALL_PROCESSOR_GROUPS is a supported sentinel. A single
+    // affinity mask must describe every active CPU for this comparison.
+    if allowed == system
+        || unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) } != system.count_ones()
+    {
+        return None;
+    }
+    let masks = physical_masks()?;
+    if affinity()? != (allowed, system) {
+        return None;
+    }
+    affinity_limits(allowed, system, &masks)
 }
 
 fn times(count: usize) -> Option<Times> {
@@ -108,21 +124,23 @@ fn times(count: usize) -> Option<Times> {
 fn sample() -> Option<(u32, f64)> {
     // SAFETY: ALL_PROCESSOR_GROUPS is a supported sentinel. The mask and
     // topology APIs below describe only one group.
-    let count = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    let processor_count = || unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    let count = processor_count();
     if count == 0 || count > usize::BITS {
         return None;
     }
-    let allowed = affinity()?;
-    let first = times(count as usize)?;
+    let (allowed, _) = affinity()?;
+    // Keep a valid physical core count when performance counters are unavailable.
+    let first = times(count as usize).unwrap_or_default();
     thread::sleep(Duration::from_millis(200));
-    let last = times(count as usize)?;
-    if affinity()? != allowed {
+    let last = times(count as usize).unwrap_or_default();
+    if processor_count() != count || affinity()?.0 != allowed {
         return None;
     }
     let selected = (0..usize::BITS).filter(|cpu| (1usize << cpu) & allowed != 0);
     Some((
-        physical(allowed).unwrap_or(0),
-        load(&first, &last, selected)?,
+        physical_masks().map_or(0, |masks| physical_mask(allowed, masks)),
+        load(&first, &last, selected).unwrap_or(-1.),
     ))
 }
 

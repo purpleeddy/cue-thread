@@ -501,6 +501,52 @@ fn preview_reuses_only_the_same_caption_and_audio_once_per_input() {
 }
 
 #[test]
+fn similar_endpoints_with_conflicting_known_voices_never_label_or_learn() {
+    let mut voices = Voices::default();
+    voices.classify(vec![1., 0.], Sample::Full).unwrap();
+    voices.classify(vec![0., 1.], Sample::Full).unwrap();
+    let before = voices.profiles.clone();
+    // The endpoints have cosine 0.80, yet their average strongly favors B.
+    let a = vec![0.8, 0.6];
+    let b = vec![0.28, 0.96];
+    let pcm = vec![0; PROFILE_WINDOW * 3];
+    for stage in [Stage::Preview, Stage::Final] {
+        for samples in [PROFILE_WINDOW * 2, PROFILE_WINDOW * 3] {
+            for (first, last) in [(&a, &b), (&b, &a)] {
+                let result = voices
+                    .classify_long(stage, &pcm[..samples], first.clone(), last.clone(), |_| {
+                        panic!("a confirmed switch needs no middle inference")
+                    })
+                    .unwrap();
+                assert!(result.is_none());
+                assert_eq!(voices.profiles, before);
+            }
+        }
+    }
+}
+
+#[test]
+fn ambiguous_or_weak_endpoint_alone_does_not_establish_a_switch() {
+    let pcm = vec![0; PROFILE_WINDOW * 3];
+    let b = normalize(vec![0.28, 0.94, 0.2]).unwrap();
+    // Both lean toward A, but one lacks the margin and the other the score.
+    for uncertain in [vec![0.74, 0.68, 0.], vec![0.52, 0.32, 0.79]] {
+        let a = normalize(uncertain).unwrap();
+        for (first, last) in [(&a, &b), (&b, &a)] {
+            let mut voices = Voices::default();
+            voices.classify(vec![1., 0., 0.], Sample::Full).unwrap();
+            let speaker = voices.classify(vec![0., 1., 0.], Sample::Full).unwrap();
+            let result = voices
+                .classify_long(Stage::Final, &pcm, first.clone(), last.clone(), |_| {
+                    panic!("the endpoints do not confirm the same known voice")
+                })
+                .unwrap();
+            assert_eq!(result, Some(speaker));
+        }
+    }
+}
+
+#[test]
 fn long_caption_recovery_requires_three_known_matches_and_never_learns() {
     let mut voices = Voices::default();
     let a = vec![1., 0., 0.];

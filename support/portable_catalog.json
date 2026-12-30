@@ -12,6 +12,16 @@
   },
   "components": {
     "qwen06cpu": {
+      "adapter": "qwen_cpu",
+      "info": {
+        "family": "Qwen3-ASR",
+        "variant": "0.6B (CPU)",
+        "publisher": "Qwen",
+        "runtime": "CPU",
+        "precision": "BF16",
+        "license": "Apache-2.0",
+        "languages": ["en", "ko"]
+      },
       "files": [
         {
           "path": "chat_template.json",
@@ -64,6 +74,16 @@
       ]
     },
     "qwen17cpu": {
+      "adapter": "qwen_cpu",
+      "info": {
+        "family": "Qwen3-ASR",
+        "variant": "1.7B (CPU)",
+        "publisher": "Qwen",
+        "runtime": "CPU",
+        "precision": "BF16",
+        "license": "Apache-2.0",
+        "languages": ["en", "ko"]
+      },
       "files": [
         {
           "path": "chat_template.json",
@@ -126,6 +146,38 @@
           "url": "https://huggingface.co/Qwen/Qwen3-ASR-1.7B/resolve/7278e1e70fe206f11671096ffdd38061171dd6e5/vocab.json?download=true"
         }
       ]
+    }
+  },
+  "asr_benchmarks": {
+    "qwen06cpu": {
+      "metric": "asr", "values": [8.15], "totals": [120], "environment": "Apple M4 Pro CPU",
+      "reference": "speech-en-fixed-v1", "artifact_sha256": "c029081a60169b28448aa2f3bab8594787f1ff52f7bec0c6c0019929909abca1",
+      "runtime_sha256": "986f54b0aa7db3eeadee6d1ee73eaad4d46d4fd30ea17cc5b95fdbe304d280ca"
+    },
+    "qwen17cpu": {
+      "metric": "asr", "values": [5.72], "totals": [120], "environment": "Apple M4 Pro CPU",
+      "reference": "speech-en-fixed-v1", "artifact_sha256": "107c3247d31bb8cc770d5aa9d442dcc7ca4d728fdcd4e1135a4f75380515f99f",
+      "runtime_sha256": "986f54b0aa7db3eeadee6d1ee73eaad4d46d4fd30ea17cc5b95fdbe304d280ca"
+    },
+    "wsmall": {
+      "metric": "asr", "values": [8.97], "totals": [120], "environment": "Apple M4 Pro CPU",
+      "reference": "speech-en-fixed-v1", "artifact_sha256": "51eb892212bc63a8bf918cde5bc587d69fc8d5d1c5e60f0607a85087ed547e14",
+      "runtime_sha256": "986f54b0aa7db3eeadee6d1ee73eaad4d46d4fd30ea17cc5b95fdbe304d280ca"
+    },
+    "wmediumq5": {
+      "metric": "asr", "values": [7.42], "totals": [120], "environment": "Apple M4 Pro CPU",
+      "reference": "speech-en-fixed-v1", "artifact_sha256": "b5e76289cf67c34b530151ecac87181d160ff6a7bc2f827714ab9d7656604a43",
+      "runtime_sha256": "986f54b0aa7db3eeadee6d1ee73eaad4d46d4fd30ea17cc5b95fdbe304d280ca"
+    },
+    "turboq5": {
+      "metric": "asr", "values": [6.74], "totals": [120], "environment": "Apple M4 Pro CPU",
+      "reference": "speech-en-fixed-v1", "artifact_sha256": "e150cb51a54df25010ed3ec85843bb8d4d5fef85f24d2bd3499b12f87c7e49f0",
+      "runtime_sha256": "986f54b0aa7db3eeadee6d1ee73eaad4d46d4fd30ea17cc5b95fdbe304d280ca"
+    },
+    "turbo": {
+      "metric": "asr", "values": [6.74], "totals": [120], "environment": "Apple M4 Pro CPU",
+      "reference": "speech-en-fixed-v1", "artifact_sha256": "9fcd9d934a700469c26f50c6c707dded4bdd746668d94d9d0b9cfcc8b7e50eaa",
+      "runtime_sha256": "986f54b0aa7db3eeadee6d1ee73eaad4d46d4fd30ea17cc5b95fdbe304d280ca"
     }
   }
 }

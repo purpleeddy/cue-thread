@@ -69,6 +69,7 @@ fn selection(automatic: bool) -> Selection {
         effort: "low".into(),
         automatic,
         confirmed: true,
+        warning_token: None,
         consent_version: Some(0),
     }
 }
@@ -1405,6 +1406,7 @@ fn speech_consent_is_separate_from_text_and_expires_on_reset() {
         effort: String::new(),
         automatic: true,
         confirmed: false,
+        warning_token: None,
         consent_version: before["consent_version"].as_u64(),
     };
     chooser.select_live(&request);

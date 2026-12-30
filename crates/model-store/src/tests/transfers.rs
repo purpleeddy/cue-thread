@@ -370,3 +370,45 @@ fn private_file_permissions_on_posix() {
         assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
     }
 }
+
+#[test]
+fn bundled_trials_keep_their_pinned_download_when_review_expires() {
+    let mut f = Fixture::new();
+    let id = f.data["profiles"][0]["id"].as_str().unwrap().to_owned();
+    f.data["profiles"][0]["access"] = "experimental".into();
+    f.data["profiles"][0]["approved_from"] = 0.into();
+    f.data["profiles"][0]["approved_until"] = u64::MAX.into();
+    assert_eq!(profile(&f.scan(), &id)["access"], "manual");
+    f.data["profiles"][0]["approved_until"] = 1.into();
+    let scan = f.scan();
+    assert_eq!(profile(&scan, &id)["access"], "experimental");
+    assert_eq!(profile(&scan, &id)["available"], true);
+    f.install(&id);
+}
+
+#[test]
+fn an_expired_addition_is_offline_only_and_does_not_block_other_models() {
+    let mut f = Fixture::new();
+    f.data["profiles"][0]["approved_from"] = 0.into();
+    f.data["profiles"][0]["approved_until"] = 1.into();
+    let id = f.data["profiles"][0]["id"].as_str().unwrap().to_owned();
+    for action in ["install", "trial", "download", "stage"] {
+        assert!(f.run(action, &id).is_err());
+    }
+    assert!(f.calls.borrow().is_empty());
+    assert_eq!(profile(&f.scan(), &id)["available"], false);
+    f.data["profiles"][0]["approved_until"] = u64::MAX.into();
+    f.data["profiles"][0]["approved_from"] = (u64::MAX - 1).into();
+    assert!(f.run("stage", &id).is_err());
+    assert!(f.calls.borrow().is_empty());
+    f.data["profiles"][0]["approved_from"] = 0.into();
+    f.install(&id);
+    assert!(profile(&f.scan(), &id).get("offline_only").is_none());
+    f.data["profiles"][0]["approved_until"] = 1.into();
+    assert_eq!(profile(&f.scan(), &id)["available"], true);
+    assert_eq!(profile(&f.scan(), &id)["offline_only"], true);
+    assert_eq!(
+        profile(&f.run("verify", &id).unwrap(), &id)["installed"],
+        true
+    );
+}

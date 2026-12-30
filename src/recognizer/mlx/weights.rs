@@ -16,7 +16,11 @@ pub(super) struct Weights {
 
 impl Weights {
     pub fn open(root: &Path) -> Result<Self> {
-        let config = Architecture::open(root).map_err(|_| LOAD_ERROR)?;
+        #[cfg(feature = "model-lab")]
+        let config = Architecture::open_mlx_lab(root);
+        #[cfg(not(feature = "model-lab"))]
+        let config = Architecture::open(root);
+        let config = config.map_err(|_| LOAD_ERROR)?;
         let bits = config.bits.ok_or(LOAD_ERROR)? as i32;
         Ok(Self {
             shard: Shard::open(&root.join("model.safetensors")).map_err(|_| LOAD_ERROR)?,

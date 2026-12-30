@@ -3,7 +3,7 @@
 use serde_json::Value;
 use std::{
     fs::{self, File},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -32,17 +32,23 @@ fn isolated_scan_is_read_only_and_uses_the_platform_catalog() {
     let scan = worker(&root, &["scan"], 0);
     assert_eq!(scan["paths"], serde_json::json!({}));
     assert_eq!(scan["speaker"]["installed_bytes"], 26_534_404);
-    assert_eq!(
-        scan["profiles"].as_array().unwrap().len(),
-        if cfg!(target_os = "macos") { 30 } else { 20 }
-    );
+    let pairs = scan["profiles"].as_array().unwrap();
+    assert_eq!(pairs.len(), if cfg!(target_os = "macos") { 36 } else { 26 });
+    for asr in ["wsmallq8", "wmediumq5", "turboq5"] {
+        let matches: Vec<_> = pairs.iter().filter(|p| p["qwen"] == asr).collect();
+        assert_eq!(matches.len(), 2);
+        for mt in ["hy18q4", "hy18q8"] {
+            let pair = matches.iter().find(|p| p["hy"] == mt).unwrap();
+            assert_eq!(pair["id"], format!("{asr}_{mt}"));
+            assert_eq!(pair["access"], "experimental");
+            assert_eq!(pair["available"], true);
+            assert_eq!(pair["installed"], false);
+        }
+    }
     assert!(!root.exists());
 }
 
-#[test]
-fn a_removal_checks_lock_token_and_hash_in_that_order() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
+fn synthetic_speaker(root: &Path) -> PathBuf {
     let base: Value = serde_json::from_str(include_str!("../support/catalog.json")).unwrap();
     let entry = &base["components"]["speaker"]["files"][0];
     let folder = root.join("components/speaker");
@@ -54,6 +60,59 @@ fn a_removal_checks_lock_token_and_hash_in_that_order() {
         .unwrap()
         .set_len(entry["size"].as_u64().unwrap())
         .unwrap();
+    path
+}
+
+#[test]
+fn component_removal_worker_rejects_malformed_requests_before_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("absent");
+    let token = "a".repeat(64);
+    for args in [
+        &["remove_components"][..],
+        &["remove_components", "speaker"],
+        &["remove_components", "speaker", &"A".repeat(64)],
+        &["remove_components", "../speaker", &token],
+        &["remove_components", "light", &token],
+        &["remove_components", "speaker,", &token],
+        &["remove_components", "speaker,speaker", &token],
+        &["remove_components", "speaker,hy18q4", &token],
+    ] {
+        let rejected = worker(&root, args, 1);
+        assert_eq!(rejected["stage"], "error");
+        assert!(rejected["message"].as_str().unwrap().contains("다시 확인"));
+        assert!(!root.exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn component_removal_worker_verifies_the_file_after_matching_the_preview() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = synthetic_speaker(root);
+    let scan = worker(root, &["scan"], 0);
+    let preview =
+        cue_model_store::preview_model_removal(&scan["component_removal"], &["speaker".into()])
+            .unwrap();
+    let token = preview["token"].as_str().unwrap();
+    let profile_token = scan["speaker"]["removal_token"].as_str().unwrap();
+    let stale = worker(root, &["remove_components", "speaker", profile_token], 1);
+    assert!(stale["message"].as_str().unwrap().contains("다시 확인"));
+    let rejected = worker(root, &["remove_components", "speaker", token], 1);
+    assert_eq!(rejected["stage"], "error");
+    assert!(rejected["message"].as_str().unwrap().contains("무결성"));
+    assert_eq!(
+        fs::metadata(path).unwrap().len(),
+        preview["bytes"].as_u64().unwrap()
+    );
+    assert!(!root.join("selection.json").exists());
+}
+
+#[test]
+fn a_removal_checks_lock_token_and_hash_in_that_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = synthetic_speaker(root);
     let scan = worker(root, &["scan"], 0);
     let token = scan["speaker"]["removal_token"].as_str().unwrap();
     assert_eq!(token.len(), 64);
@@ -73,4 +132,16 @@ fn a_removal_checks_lock_token_and_hash_in_that_order() {
     let rejected = worker(root, &["remove", "speaker", token], 1);
     assert!(rejected["message"].as_str().unwrap().contains("무결성"));
     assert!(path.is_file());
+}
+
+#[test]
+fn worker_rejects_a_different_snapshot_before_opening_the_store() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("absent");
+    for digest in ["", "../catalog", &"0".repeat(64)] {
+        let result = worker(&root, &["--catalog-digest", digest, "scan"], 1);
+        assert_eq!(result["stage"], "error");
+        assert!(result["message"].as_str().unwrap().contains("목록"));
+        assert!(!root.exists());
+    }
 }

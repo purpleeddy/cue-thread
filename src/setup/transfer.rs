@@ -1,8 +1,25 @@
 //! Transfer-only jobs cannot publish files or change the running session.
 use super::*;
 use crate::pipeline::Pipeline;
+use std::{path::PathBuf, sync::OnceLock};
 
-const YIELD: u64 = 3;
+#[derive(Clone, Copy, PartialEq)]
+enum Transfer {
+    Start,
+    Resume,
+    Cancel,
+}
+
+impl Transfer {
+    fn claim<'a>(self, root: &'a Path, id: &str) -> Result<pending::Reservation<'a>> {
+        // Another window may have cancelled the job while this one yielded.
+        if self == Self::Resume {
+            pending::resume(root, id, "download")?;
+        }
+        pending::Reservation::claim(root, id, "download", false)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     id: String,
@@ -10,9 +27,24 @@ pub(super) struct State {
     waiting: bool,
     staged: bool,
     stable_since: Option<Instant>,
+    guard: Arc<OnceLock<(PathBuf, OperationLock)>>,
 }
 
 impl Manager {
+    // Staging only writes partial files. A local change in this window can
+    // use the lock it already holds, including while the worker is exiting.
+    pub(super) fn selection_lock(&self, root: &Path) -> Result<Option<OperationLock>> {
+        if self
+            .transfer
+            .guard
+            .get()
+            .is_some_and(|(path, _)| path == root)
+        {
+            return Ok(None);
+        }
+        lock_operation(root).map(Some)
+    }
+
     pub fn next_transfer(
         &mut self,
         pipeline: &Pipeline,
@@ -47,17 +79,22 @@ impl Manager {
                 if !live {
                     return Some(id);
                 }
-                self.stage(id, events.clone());
+                self.transfer_job(id, events.clone(), Transfer::Resume);
             }
         }
         None
     }
 
-    pub fn stage(&mut self, id: String, events: Sender<Event>) {
-        self.transfer_job(id, events, false);
+    pub fn stage(&mut self, id: String, events: Sender<Event>, resume: bool) {
+        let intent = if resume {
+            Transfer::Resume
+        } else {
+            Transfer::Start
+        };
+        self.transfer_job(id, events, intent);
     }
     pub fn cancel_staged(&mut self, id: String, events: Sender<Event>) {
-        self.transfer_job(id, events, true);
+        self.transfer_job(id, events, Transfer::Cancel);
     }
     pub fn finish_transfer(&mut self, job: &Value) {
         self.busy = false;
@@ -68,25 +105,26 @@ impl Manager {
             ..State::default()
         };
     }
-    fn transfer_job(&mut self, id: String, events: Sender<Event>, cancel: bool) {
+    fn transfer_job(&mut self, id: String, events: Sender<Event>, intent: Transfer) {
         self.busy = true;
         self.current = id.clone();
         self.signal = Arc::default();
         self.transfer = State {
-            active: !cancel,
+            active: intent != Transfer::Cancel,
             ..State::default()
         };
         let signal = self.signal.clone();
+        let guard = self.transfer.guard.clone();
         self.task = Some(thread::spawn(move || {
             let task = Task {
                 context: Context::default(),
                 signal,
                 events: &events,
                 id: &id,
-                removal_token: None,
+                confirmation: None,
             };
             let mut job = task
-                .transfer(cancel)
+                .transfer(intent, &guard)
                 .unwrap_or_else(|e| json!({"stage":"error","message":e}));
             job["id"] = json!(id);
             job["action"] = json!("download");
@@ -99,28 +137,34 @@ impl Manager {
                     .and_then(|root| task.script(&root, "scan"))
                     .ok()
             };
+            // The receiver can start verification as soon as it releases its own guard.
+            drop(guard);
             let _ = events.send(Event::TransferFinished(job, storage));
         }));
     }
 }
 
 impl Task<'_> {
-    fn transfer(&self, cancel: bool) -> Result<Value> {
+    fn transfer(
+        &self,
+        intent: Transfer,
+        guard: &OnceLock<(PathBuf, OperationLock)>,
+    ) -> Result<Value> {
         let root = models::model_root()?;
-        let _lock = lock_operation(&root)?;
+        let lock = lock_operation(&root)?;
+        guard
+            .set((root.clone(), lock))
+            .map_err(|_| "다른 모델 작업이 진행 중입니다. 잠시 후 다시 시도하세요.")?;
         setup_selection(&root)?;
-        let pending = root.join("pending.json");
-        let saved = read_json(&pending);
-        if pending.exists() && (saved["id"] != self.id || saved["action"] != "download") {
-            return Err("기존 다운로드를 마치거나 취소하세요.".into());
-        }
-        if !cancel {
-            models::atomic_write(
-                &pending,
-                json!({"id":self.id,"action":"download"})
-                    .to_string()
-                    .as_bytes(),
-            )?;
+        if intent == Transfer::Cancel {
+            pending::check_cancel(&root, self.id, true)?;
+        } else {
+            let reservation = match intent.claim(&root, self.id) {
+                Err(e) if e == pending::UNAVAILABLE && pending::job(&root)["id"] == self.id => {
+                    return Ok(json!({"stage":"paused","resume_blocked":true,"message":e}));
+                }
+                result => result?,
+            };
             let transferred = store::run(
                 &root,
                 "stage",
@@ -131,6 +175,7 @@ impl Task<'_> {
                     self.progress(job);
                 },
             );
+            reservation.check(&transferred)?;
             match self.signal.load(Ordering::Acquire) {
                 YIELD => {
                     return Ok(
@@ -143,7 +188,7 @@ impl Task<'_> {
                 CANCEL => (),
                 _ => {
                     if let Err(error) = transferred {
-                        release_pending(&pending, self.id)?;
+                        pending::release(&root, self.id)?;
                         return Err(error);
                     }
                     return Ok(
@@ -153,7 +198,7 @@ impl Task<'_> {
             }
         }
         self.script(&root, "cancel")?;
-        release_pending(&pending, self.id)?;
+        pending::release(&root, self.id)?;
         Ok(json!({"stage":"idle"}))
     }
 }
@@ -161,7 +206,57 @@ impl Task<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resume_never_recreates_a_cancelled_or_replaced_download() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let record = root.join("pending.json");
+        let id = "light";
+        Transfer::Start.claim(root, id).unwrap();
+        Transfer::Resume.claim(root, id).unwrap();
+        pending::release(root, id).unwrap();
+        assert!(Transfer::Resume.claim(root, id).is_err());
+        assert!(!record.exists());
+        for (next, action) in [("light", "install"), ("balanced", "download")] {
+            pending::Reservation::claim(root, next, action, false).unwrap();
+            let before = fs::read(&record).unwrap();
+            assert!(Transfer::Resume.claim(root, id).is_err());
+            assert_eq!(fs::read(&record).unwrap(), before);
+            pending::release(root, next).unwrap();
+        }
+    }
     use crate::{capture::Silent, pipeline::Phase};
+
+    #[test]
+    fn staging_allows_this_windows_switches_and_protects_against_other_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut manager = Manager::default();
+        let lock = lock_operation(root).unwrap();
+        assert!(manager.transfer.guard.set((root.to_owned(), lock)).is_ok());
+        assert!(manager.selection_lock(root).unwrap().is_none());
+        assert!(Manager::default().selection_lock(root).is_err());
+        assert!(lock_operation(root).is_err());
+        manager.finish_transfer(&json!({"staged":true}));
+        assert!(manager.selection_lock(root).unwrap().is_some());
+    }
+
+    #[test]
+    fn explicit_controls_override_a_pending_automatic_pause() {
+        for (cancel, expected) in [(false, PAUSE), (true, CANCEL)] {
+            let mut manager = Manager {
+                current: "light".into(),
+                busy: true,
+                signal: Arc::new(AtomicU64::new(YIELD)),
+                ..Manager::default()
+            };
+            manager.interrupt("light", cancel);
+            assert_eq!(manager.signal.load(Ordering::Acquire), expected);
+            manager.shutdown();
+            assert_eq!(manager.signal.load(Ordering::Acquire), expected);
+        }
+    }
 
     #[test]
     fn deferred_download_survives_scan_and_resumes_once_after_stop() {

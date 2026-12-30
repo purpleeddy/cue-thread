@@ -1,6 +1,5 @@
-//! A lightweight publication check on the system lane only. Keep sending every
-//! sample to Qwen, so speech starting in background sound has full context.
-//! Never examine the words, and never retract a previously displayed utterance.
+//! Check system audio before publishing a new utterance. Whisper can also
+//! verify a pause or a short tail while the full audio is still available.
 #[derive(Default)]
 pub(super) struct Evidence {
     envelope: [[f64; 25]; 2],
@@ -84,6 +83,50 @@ impl Evidence {
         self.passed = varying;
         self.passed
     }
+    // A fragment after a window cut can be decoded as a sign-off or a
+    // spurious language switch. A short response alone is not a reason to
+    // drop it. Require the full clip and an explicit negative speech check.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn unvoiced_tail(
+        &self,
+        last: &[i16],
+        text: &str,
+        ms: i64,
+        after_limit: bool,
+        detect: impl FnOnce(&[i16]) -> Option<bool>,
+    ) -> bool {
+        if !(400..=640).contains(&ms)
+            || self.short_clip.len() + last.len() != ms as usize * super::SAMPLES_PER_MS
+        {
+            return false;
+        }
+        let syllables = text.chars().filter(|c| ('가'..='힣').contains(c)).count() as i64;
+        let latin = text.bytes().filter(u8::is_ascii_alphabetic).count() as i64;
+        let too_long = syllables >= 6 && latin > 0 && (syllables + latin) * 1000 > ms * 16;
+        let switch = after_limit
+            && latin > 4
+            && latin * 1000 > ms * 12
+            && crate::translation::latin_only(text);
+        if !too_long && !switch {
+            return false;
+        }
+        let joined;
+        let clip = if self.short_clip.is_empty() {
+            last
+        } else {
+            joined = [self.short_clip.as_slice(), last].concat();
+            &joined
+        };
+        if switch {
+            let tail = &clip[clip.len() - super::FRAME_MS as usize * super::SAMPLES_PER_MS..];
+            if tail.iter().map(|&v| i64::from(v).pow(2)).sum::<i64>() >= 36 * 36 * tail.len() as i64
+            {
+                return false;
+            }
+        }
+        detect(clip) == Some(false)
+    }
+
     // A click can trigger Silero on its own. Require a continuous 100 ms
     // before allowing the detector to rescue a blocked short response.
     pub(super) fn short_response(&self) -> Option<&[i16]> {
@@ -147,6 +190,58 @@ impl Evidence {
         // more support at their peak, capped at two frames of RMS 36.
         let margin = (second * 1.5).min(2.0 * 36.0);
         sum + second >= second * 5.5 + margin && squares * f64::from(count - 1) > sum * sum * 1.01
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(super) struct NoiseGap {
+    clip: Vec<i16>,
+    low: f64,
+    high: f64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl NoiseGap {
+    pub(super) fn reset(&mut self) {
+        self.clip.clear();
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        gate: &super::SpeechGate,
+        end_ms: i64,
+        frame: &[i16],
+        detect: impl FnOnce(&[i16]) -> Option<bool>,
+    ) -> bool {
+        let level = gate.level;
+        // A steady noise floor may mask an otherwise clear pause. Require
+        // a longer speech-free run when the energy gate still reports voice.
+        let quiet = gate.quiet_ms > 0;
+        let samples = if quiet { 400 } else { 720 } * super::SAMPLES_PER_MS;
+        if end_ms - gate.start_ms < 1_600
+            || gate.recent_voice_level < 600.
+            || level < 36.
+            || level > (gate.recent_voice_level * 0.24).min(240.)
+        {
+            self.reset();
+            return false;
+        }
+        self.low = self.low.min(level);
+        self.high = self.high.max(level);
+        if self.clip.is_empty()
+            || gate.quiet_ms == super::FRAME_MS
+            || self.high > self.low * if quiet { 2. } else { 1.5 }
+        {
+            self.reset();
+            self.low = level;
+            self.high = level;
+        }
+        if self.clip.len() >= samples {
+            return false;
+        }
+        self.clip.extend_from_slice(frame);
+        self.clip.len() == samples && detect(&self.clip) == Some(false)
     }
 }
 
@@ -328,6 +423,10 @@ pub(super) struct LateOnset {
 }
 
 impl LateOnset {
+    pub(super) fn require_voice(&mut self) {
+        self.checked = true;
+    }
+
     pub(super) fn allows(
         &mut self,
         pcm: &[i16],

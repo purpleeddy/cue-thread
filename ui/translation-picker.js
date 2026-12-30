@@ -182,7 +182,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
   }
 
   function componentMap() {
-    return new Map(componentOptions(part).map(item => [item.id, item]));
+    return new Map(componentOptions(part, choices).map(item => [item.id, item]));
   }
 
   function togglePart(next) {
@@ -204,8 +204,8 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     return inLabs ? labsTab : parts[part] || asr;
   }
 
-  const riskLabel = (warning, profile) => profile?.load_warning ? uiText('여유 적음') :
-    profile?.content_warning ? uiText('내용 확인') : warning ? uiText('지연 주의') : '';
+  const riskLabel = (warning, profile, load) => profile?.content_warning ? uiText('내용 확인') :
+    load?.label || (warning ? uiText('지연 주의') : '');
 
   function renderPair() {
     const { models } = getState();
@@ -213,19 +213,21 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const tier = Math.max(0, models.tiers.indexOf(models.current));
     const wave = $('pair-wave');
     if (wave.dataset.tier !== String(tier)) {
-      wave.replaceChildren(modelWave(tier, true));
+      wave.replaceChildren(modelWave(tier));
       wave.dataset.tier = String(tier);
     }
     setText(pairHeading.querySelector('.pair-current'), direct() ? uiText('이 기기의 구성') : uiText('현재 구성'));
     setText(mt.querySelector('.pair-label'), direct() ? uiText('기기 번역') : uiText('한국어 번역'));
     setText($('pair-name'), local.preset || uiText('직접 선택'));
+    setText($('pair-access'), captionModels.accessLabel(profile));
     const status = $('pair-status');
     const recommended = models.current && models.current === models.recommended;
-    const risk = riskLabel(local.warning, profile);
-    status.hidden = !risk && !recommended;
-    status.className = risk ? 'choice-risk' : recommended ? 'choice-recommended' : '';
-    status.title = profile?.load_warning || local.warning || '';
-    setText(status, risk || (recommended ? uiText('추천') : ''));
+    const load = captionModels.loadStatus(models, profile);
+    const risk = riskLabel(local.warning, profile, load);
+    $('pair-recommended').hidden = !recommended;
+    status.hidden = !risk;
+    status.title = (profile?.content_warning && profile.suitability_reason) || load?.message || local.warning || '';
+    setText(status, risk);
     mt.dataset.id = local.id;
     setText($('current-asr'), profile?.asr || uiText('직접 선택'));
     setText($('current-mt'), label(local));
@@ -284,6 +286,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
   function apply(item, confirmed, level = '', automatic = false) {
     if (!item || unavailable(item) || locked() || !menu.open) return;
     const fields = { id: item.id, confirmed };
+    if (confirmed && item.provider === 'local' && item.warning_token) fields.warning_token = item.warning_token;
     if (external(item)) {
       if (confirmed && confirmationVersion !== data.consent_version) return;
       if (item.efforts.length ? !item.efforts.includes(level) : level !== '') return;
@@ -389,7 +392,8 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     if (fresh.command === 'select_translation') apply(choices.get(fresh.id), confirmed);
     else {
       menu.close();
-      modelAction(fresh.command, fresh.profile);
+      if (fresh.command === 'review_profile') openModelSettings(fresh.profile, 'custom');
+      else modelAction(fresh.command, fresh.profile, undefined, confirmed);
     }
   }
 
@@ -400,7 +404,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     else configure(item);
   }
 
-  function row(item, favorite) {
+  function row(item, favorite, sharedWarning) {
     const line = make('div', 'choice-row');
     const button = make('button', 'translation-choice');
     button.dataset.id = item.id;
@@ -408,16 +412,16 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const backup = fallback(item);
     const selected = external(item) ? item.id === current.id : item.selected && !backup;
     button.setAttribute('aria-pressed', String(selected));
-    const risk = riskLabel(item.warning, item);
+    const risk = riskLabel(item.warning, item, item.load);
     const detail = external(item) ? selected && effortLabel(data.effort)
       : backup ? uiText('기기 번역으로 전환') : item.detail;
-    button.setAttribute('aria-label', [title(item), detail, risk].filter(Boolean).join(' · '));
-    button.title = [title(item), item.warning].filter(Boolean).join(' · ');
+    button.setAttribute('aria-label', [title(item), item.access, detail, risk].filter(Boolean).join(' · '));
+    button.title = [title(item), item.access, item.warning].filter(Boolean).join(' · ');
     const copy = make('span', 'choice-copy');
     copy.append(make('span', 'choice-name', label(item)));
-    const caution = risk && !item.blocked && !selected;
+    const caution = risk && !item.blocked && !selected && !sharedWarning;
     // A model outside the presets is its own configuration. Do not repeat its name.
-    const preset = item.preset === item.name ? '' : item.preset;
+    const preset = item.access || (item.preset === item.name ? '' : item.preset);
     if (preset || caution) {
       const note = make('small', 'choice-preset', preset);
       if (caution) note.append(make('span', 'choice-risk', (preset ? ' · ' : '') + risk));
@@ -719,8 +723,16 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const scrollTop = menu.scrollTop;
     const rendered = new Set();
     const rows = document.createDocumentFragment();
-    const matches = item => !list.hidden && item?.provider === source
-      && (title(item) + ' ' + item.id).toLocaleLowerCase().includes(query);
+    // A load warning shared by every choice is already visible above the list.
+    // Keep individual warnings in each accessible name and confirmation.
+    const sharedWarning = !inLabs && !$('pair-status').hidden && [...inventory.values()].every(item =>
+      !item.content_warning && item.load?.message && item.load.message === $('pair-status').title);
+    const terms = captionModels.searchTerms(query);
+    const matches = item => {
+      if (list.hidden || item?.provider !== source) return false;
+      if (inLabs) return [title(item), item.id].join(' ').toLocaleLowerCase().includes(query);
+      return terms.every(term => captionModels.matchesTerm(item.keywords, term));
+    };
     const group = (name, ids) => {
       let first = true;
       for (const id of ids) {
@@ -728,7 +740,7 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
         if (rendered.has(id) || !matches(item)) continue;
         if (first && name) rows.append(make('h3', 'choice-heading', name));
         first = false;
-        rows.append(row(item, includes(data.favorites, id)));
+        rows.append(row(item, includes(data.favorites, id), sharedWarning));
         rendered.add(id);
       }
     };
@@ -767,8 +779,9 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     data = state.translations || {};
     speech = new Map((data.items || []).filter(isSpeechService).map(item => [item.id, item]));
     if (state.language?.target === 'en') {
+      // A text provider can leave a notice even after it returns to local translation.
       data = { local: data.local, selected: speech.has(data.selected) ? data.selected : data.local,
-        consent_version: data.consent_version, automatic: speech.has(data.selected), notice: speech.size ? data.notice : '',
+        consent_version: data.consent_version, automatic: speech.has(data.selected), notice: data.local_notice,
         items: data.items?.filter(item => item.provider === 'local') };
     }
     choices = new Map((data.items || []).filter(item => item && item.kind !== 'speech' && typeof item.name === 'string'
@@ -786,21 +799,22 @@ function createTranslationPicker({ $, dom, getState, post, setText, modalOpen, p
     const { models } = state;
     const transfer = !models.installing && !models.scanning && models.hy && models.qwen
       && models.job?.action === 'download' && ['downloading', 'paused'].includes(models.job.stage);
-    available = !!current && local?.provider === 'local' && (status.kind === 'ready' || transfer);
+    available = !models.route_pending && !!current && local?.provider === 'local' && (status.kind === 'ready' || transfer);
     host.dataset.status = available ? 'ready' : status.kind;
     host.classList.toggle('background-transfer', available && transfer);
     setText($('model-transfer'), transfer ? status.title : '');
     host.setAttribute('aria-controls', available ? menu.id : dom.models.id);
     host.classList.toggle('has-model', available);
     const outside = external(current);
-    host.classList.toggle('has-preset', available && !direct() && !!local.preset);
+    const access = captionModels.accessLabel(models.profiles.find(p => p.id === models.current));
+    host.classList.toggle('has-preset', available && !direct() && !!(access || local.preset));
     $('models-role').hidden = !available;
     if (available) {
-      setText($('models-role'), speechMode() ? modeLabel() : direct() ? labels[current.provider] : local.preset || uiText('번역'));
+      setText($('models-role'), speechMode() ? modeLabel() : direct() ? labels[current.provider] : access || local.preset || uiText('번역'));
       setText($('models-label'), direct() ? label(current) : headerName(local));
       const description = speechMode() ? current.name + ' · ' + speechRoute() : direct() ? uiText('자동 번역 · ') + title(current) + uiText(' · 기기 번역 · ') + title(local)
         : uiText('실시간 자막 · ') + title(local) + (outside ? uiText(' · 수동 재번역 · ') + title(current) : '');
-      host.title = description + (transfer ? ' · ' + status.title : '');
+      host.title = [description, !speechMode() && access, transfer && status.title].filter(Boolean).join(' · ');
       host.setAttribute('aria-label', host.title);
     } else {
       setText($('models-label'), status.label);

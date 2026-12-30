@@ -13,6 +13,17 @@ mod linux;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(not(windows))]
+pub use linux::inference_limits;
+#[cfg(windows)]
+pub use windows::inference_limits;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct InferenceLimits {
+    pub threads: Option<u32>,
+    pub share_turns: bool,
+}
+
 #[derive(Debug)]
 pub struct Device {
     pub cpu: String,
@@ -64,13 +75,34 @@ fn physical_mask(allowed: usize, masks: impl IntoIterator<Item = usize>) -> u32 
     }
 }
 
+#[cfg(any(windows, test))]
+fn affinity_limits(allowed: usize, system: usize, masks: &[usize]) -> Option<InferenceLimits> {
+    // Every logical CPU must belong to exactly one physical core. Missing
+    // or overlapping records make comparison with the host unreliable.
+    let mut covered = 0;
+    for &mask in masks {
+        if mask == 0 || mask & covered != 0 {
+            return None;
+        }
+        covered |= mask;
+    }
+    if covered != system {
+        return None;
+    }
+    let threads = physical_mask(allowed, masks.iter().copied());
+    (threads > 0 && (threads as usize) < masks.len()).then_some(InferenceLimits {
+        threads: Some(threads),
+        share_turns: false,
+    })
+}
+
 fn gpu_label(rows: &str) -> Option<String> {
     let (gpu, free) = rows.lines().next()?.rsplit_once(',')?;
-    let free = free.trim().parse::<u64>().ok()?;
+    let free_mib = free.trim().parse::<u64>().ok()?;
     Some(format!(
-        "{} (VRAM 여유 {:.1}GB)",
+        "{} (VRAM 여유 {:.1} GiB)",
         gpu.trim(),
-        free as f64 / 1024.
+        free_mib as f64 / 1024.
     ))
 }
 

@@ -23,6 +23,13 @@ fn model_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
 }
 
+fn confirmation_token(token: &str) -> bool {
+    token.len() == 64
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn effort(value: &str) -> bool {
     value.is_empty()
         || (value.len() <= 32
@@ -60,6 +67,7 @@ pub(crate) fn parse(raw: &str) -> Option<Action> {
             out["mode"] = mode.into();
         }
         "edit_ptt" => out["editing"] = boolean("editing")?.into(),
+        "set_speaker_labels" => out["enabled"] = boolean("enabled")?.into(),
         "set_ptt" => {
             let key = string("key")?;
             Key::parse(key)?;
@@ -98,6 +106,11 @@ pub(crate) fn parse(raw: &str) -> Option<Action> {
                 out["confirmed"] = boolean("confirmed")?.into();
             }
             if action == "select_translation" {
+                if id.starts_with("local:") && data.get("warning_token").is_some() {
+                    out["warning_token"] = string("warning_token")
+                        .filter(|s| confirmation_token(s))?
+                        .into();
+                }
                 if let Some(version) = data.get("consent_version") {
                     out["consent_version"] = version.as_u64().filter(|&n| n < 1 << 53)?.into();
                 }
@@ -113,11 +126,33 @@ pub(crate) fn parse(raw: &str) -> Option<Action> {
                 }
             }
         }
+        "preview_model_removal" | "remove_model_components" => {
+            let keys = data["keys"].as_array()?;
+            if !(1..=64).contains(&keys.len()) {
+                return None;
+            }
+            let mut previous = "";
+            for key in keys {
+                let key = key.as_str()?;
+                if !model_id(key) || key <= previous {
+                    return None;
+                }
+                previous = key;
+            }
+            out["keys"] = data["keys"].clone();
+            if action == "remove_model_components" {
+                out["token"] = string("token").filter(|s| confirmation_token(s))?.into();
+            }
+        }
+        "dismiss_pending" => {
+            out["token"] = string("token").filter(|s| confirmation_token(s))?.into();
+        }
         "install_models"
         | "trial_models"
         | "download_models"
         | "pause_install"
         | "resume_install"
+        | "resume_test"
         | "cancel_install"
         | "verify_models"
         | "benchmark_models"
@@ -129,19 +164,19 @@ pub(crate) fn parse(raw: &str) -> Option<Action> {
             if !matches!(action, "clear_models" | "clear_partials") {
                 out["id"] = string("id").filter(|s| model_id(s))?.into();
             }
+            if action == "activate_profile" && data.get("warning_token").is_some() {
+                out["warning_token"] = string("warning_token")
+                    .filter(|s| confirmation_token(s))?
+                    .into();
+            }
+            if action == "install_models" && data.get("include_speaker").is_some() {
+                out["include_speaker"] = boolean("include_speaker")?.into();
+            }
             if matches!(
                 action,
                 "remove_profile" | "remove_current_profile" | "clear_models" | "clear_partials"
             ) {
-                let token = string("token")?;
-                if token.len() != 64
-                    || !token
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                {
-                    return None;
-                }
-                out["token"] = token.into();
+                out["token"] = string("token").filter(|s| confirmation_token(s))?.into();
             }
         }
         "set_language" => {
@@ -197,6 +232,7 @@ pub(crate) fn parse(raw: &str) -> Option<Action> {
         | "pause_caption_follow"
         | "show_latest_captions"
         | "analyze_device"
+        | "refresh_model_catalog"
         | "clear_performance"
         | "reveal_models"
         | "restore_model_folder"

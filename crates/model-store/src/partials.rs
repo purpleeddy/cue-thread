@@ -57,10 +57,7 @@ impl Store<'_> {
     }
 
     pub(super) fn clear_partials(&self, token: &str) -> Result<()> {
-        check(
-            !files::present(&self.root.join("pending.json"))?,
-            "기존 다운로드를 마치거나 취소하세요.",
-        )?;
+        self.ensure_no_download()?;
         let plan = self.partials()?;
         check(!plan.files.is_empty() && plan.token()? == token, STALE)?;
         for key in plan.bytes.keys() {

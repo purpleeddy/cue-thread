@@ -32,7 +32,7 @@ pub(super) struct Pacing {
     waiting: Option<Instant>,
     under_load: Duration,
     recovered: Duration,
-    limited: bool,
+    pub(super) limited: bool,
     pub warning: Option<&'static str>,
 }
 

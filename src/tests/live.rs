@@ -2,6 +2,347 @@ use std::cell::RefCell;
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+mod stop_backlog {
+    use super::*;
+    use crate::{
+        TranslationCommand,
+        pipeline::{InputLane, InputPhase, Phase, Pipeline},
+    };
+    use std::sync::mpsc;
+
+    const SYSTEM: InputSource = InputSource::System;
+
+    fn stopping(
+        phase: Phase,
+        lag_ms: i64,
+        queued: bool,
+    ) -> (Pipeline, Instant, Receiver<AsrCommand>) {
+        setup(phase, lag_ms, queued, false)
+    }
+
+    fn setup(
+        phase: Phase,
+        lag_ms: i64,
+        queued: bool,
+        microphone: bool,
+    ) -> (Pipeline, Instant, Receiver<AsrCommand>) {
+        let start = Instant::now();
+        let (asr, jobs) = mpsc::channel();
+        let mut p = Pipeline::new(
+            Arc::new(AtomicU64::new(1)),
+            asr,
+            mpsc::channel().0,
+            mpsc::sync_channel(1).0,
+            Arc::new(crate::capture::Silent),
+        );
+        p.phase = phase;
+        p.session = 1;
+        p.speaker_enabled = false;
+        p.speaker_timeline = false;
+        let lane = |epoch| {
+            let feed = Arc::new(AudioFeed::default());
+            feed.advance(lag_ms);
+            InputLane {
+                state: InputPhase::Active,
+                epoch,
+                feed: Some(feed),
+                ..InputLane::new(true)
+            }
+        };
+        p.inputs[0] = lane(2);
+        if microphone {
+            p.inputs[1] = lane(3);
+        }
+        if queued {
+            p.drains[0].push_back(lane(1));
+        }
+        p.begin_finish(start);
+        p.pump(start);
+        (p, start, jobs)
+    }
+
+    fn consume(lane: &InputLane, through: i64) {
+        lane.feed
+            .as_ref()
+            .unwrap()
+            .processed_ms
+            .store(through, Ordering::Release);
+    }
+
+    fn asr(p: &mut Pipeline, now: Instant, event: AsrEvent) {
+        p.handle(Event::Asr { session: 1, event }, now, |_, _| {});
+        p.pump(now);
+    }
+
+    fn drained(epoch: u64, end_ms: i64) -> AsrEvent {
+        AsrEvent::Drained {
+            source: SYSTEM,
+            epoch,
+            end_ms,
+        }
+    }
+
+    #[test]
+    fn only_cursor_progress_extends_a_stop_at_epoch_handoff() {
+        for success in [true, false] {
+            let (mut p, start, jobs) = stopping(Phase::Live, 7_360, true);
+            let event = if success {
+                consume(&p.drains[0][0], 7_360);
+                drained(1, 7_360)
+            } else {
+                AsrEvent::Error {
+                    source: Some(SYSTEM),
+                    epoch: 1,
+                    message: "failed read".into(),
+                }
+            };
+            asr(&mut p, start + Duration::from_secs(14), event);
+            assert!(matches!(
+                jobs.try_recv(),
+                Ok(AsrCommand::Enable { epoch: 2, .. })
+            ));
+            assert!(matches!(
+                jobs.try_recv(),
+                Ok(AsrCommand::Finish { epoch: 2, .. })
+            ));
+            p.pump(start + Duration::from_secs(15));
+            assert_eq!(p.phase == Phase::Finishing, success);
+            if success {
+                p.pump(start + Duration::from_secs(29));
+            }
+            assert!(p.phase == Phase::Stopped && p.stop_timed_out);
+        }
+    }
+
+    #[test]
+    fn late_drain_keeps_bounded_time_for_translation_and_speaker() {
+        for stalled in [false, true] {
+            let (mut p, start, _jobs) = stopping(Phase::Live, 23_360, false);
+            let at = |s| start + Duration::from_secs(s);
+            let (translator, work) = mpsc::channel();
+            p.translator = translator;
+            p.translation_warm = true;
+            for s in 1..39 {
+                consume(&p.inputs[0], s as i64 * 400);
+                p.pump(at(s));
+            }
+            consume(&p.inputs[0], 23_280);
+            asr(
+                &mut p,
+                at(39),
+                AsrEvent::Transcript {
+                    source: SYSTEM,
+                    epoch: 2,
+                    id: 1,
+                    start_ms: 15_600,
+                    end_ms: 23_360,
+                    is_final: true,
+                    text: "The blue train leaves at eight.".into(),
+                },
+            );
+            let TranslationCommand::Run {
+                session,
+                work: Some(work),
+                ..
+            } = work.try_recv().unwrap()
+            else {
+                panic!("expected final translation")
+            };
+            assert!(work.is_final);
+            p.captions
+                .queue_speaker(work.id, crate::speakers::Stage::Final, || true);
+            let end = at(40) - Duration::from_millis(1);
+            consume(&p.inputs[0], 23_360);
+            asr(&mut p, end, drained(2, 23_360));
+            p.pump(at(44));
+            assert!(p.phase == Phase::Finishing);
+            if stalled {
+                p.pump(at(45));
+            } else {
+                p.handle(
+                    Event::Translation {
+                        session,
+                        work: Some(work),
+                        result: Ok("파란 열차는 여덟 시에 출발합니다.".into()),
+                    },
+                    at(44),
+                    |_, _| {},
+                );
+                p.pump(at(44));
+                assert!(p.phase == Phase::Finishing);
+                assert_eq!(p.captions.evaluation_pending(), (0, 1));
+                p.pump(at(44) + Duration::from_millis(500));
+            }
+            assert!(p.phase == Phase::Stopped);
+            assert_eq!(p.stop_timed_out, stalled);
+        }
+    }
+
+    #[test]
+    fn a_final_queued_behind_a_late_translation_gets_time_only_after_success() {
+        for (end, success) in [(14, false), (14, true), (17, false), (17, true)] {
+            let (mut p, start, _jobs) = stopping(Phase::Live, 20_000, false);
+            let at = |s| start + Duration::from_secs(s);
+            let (tx, rx) = mpsc::channel();
+            p.translator = tx;
+            p.translation_warm = true;
+            consume(&p.inputs[0], 12_000);
+            p.pump(at(12));
+            for (id, from, through, text) in [
+                (1, 10_000, 14_000, "The bus leaves in ten minutes."),
+                (2, 16_000, 20_000, "Please take your seats."),
+            ] {
+                consume(&p.inputs[0], through);
+                asr(
+                    &mut p,
+                    at(end - 2 + id),
+                    AsrEvent::Transcript {
+                        source: SYSTEM,
+                        epoch: 2,
+                        id,
+                        start_ms: from,
+                        end_ms: through,
+                        is_final: true,
+                        text: text.into(),
+                    },
+                );
+            }
+            asr(&mut p, at(end), drained(2, 20_000));
+            let TranslationCommand::Run {
+                session,
+                work: Some(work),
+                ..
+            } = rx.try_recv().unwrap()
+            else {
+                panic!("expected the first translation")
+            };
+            assert!(work.is_final);
+            assert_eq!(p.captions.evaluation_pending().0, 2);
+            let result = if success {
+                Ok("버스는 10분 후에 출발합니다.".into())
+            } else {
+                Err("translation failed".into())
+            };
+            p.handle(
+                Event::Translation {
+                    session,
+                    work: Some(work),
+                    result,
+                },
+                at(end + 4),
+                |_, _| {},
+            );
+            p.pump(at(end + 4));
+            let TranslationCommand::Run {
+                work: Some(next), ..
+            } = rx.try_recv().unwrap()
+            else {
+                panic!("expected the queued translation")
+            };
+            assert!(next.is_final);
+            p.pump(at(end + 5));
+            assert_eq!(p.phase == Phase::Finishing, success);
+            if success {
+                p.handle(
+                    Event::Translation {
+                        session,
+                        work: Some(next),
+                        result: Ok("자리에 앉아주세요.".into()),
+                    },
+                    at(end + 7),
+                    |_, _| {},
+                );
+                p.pump(at(end + 7));
+            }
+            assert!(p.phase == Phase::Stopped);
+            assert_eq!(p.stop_timed_out, !success);
+        }
+    }
+
+    #[test]
+    fn a_failed_second_input_cannot_cancel_a_healthy_final_in_either_order() {
+        for first in [true, false] {
+            let (mut p, start, _jobs) = setup(Phase::Live, 20_000, false, true);
+            let at = |s| start + Duration::from_secs(s);
+            let (tx, rx) = mpsc::channel();
+            p.translator = tx;
+            p.translation_warm = true;
+            for lane in &p.inputs {
+                consume(lane, 12_000);
+            }
+            p.pump(at(12));
+            let fail = || AsrEvent::Error {
+                source: Some(InputSource::Microphone),
+                epoch: 3,
+                message: "failed input".into(),
+            };
+            if first {
+                asr(&mut p, at(16), fail());
+            }
+            consume(&p.inputs[0], 20_000);
+            asr(
+                &mut p,
+                at(17),
+                AsrEvent::Transcript {
+                    source: SYSTEM,
+                    epoch: 2,
+                    id: 1,
+                    start_ms: 14_000,
+                    end_ms: 20_000,
+                    is_final: true,
+                    text: "Please take your seats.".into(),
+                },
+            );
+            asr(&mut p, at(17), drained(2, 20_000));
+            if !first {
+                asr(&mut p, at(18), fail());
+            }
+            let TranslationCommand::Run {
+                session,
+                work: Some(work),
+                ..
+            } = rx.try_recv().unwrap()
+            else {
+                panic!("expected healthy translation")
+            };
+            p.pump(at(21));
+            assert!(p.phase == Phase::Finishing);
+            p.handle(
+                Event::Translation {
+                    session,
+                    work: Some(work),
+                    result: Ok("자리에 앉아주세요.".into()),
+                },
+                at(21),
+                |_, _| {},
+            );
+            p.pump(at(21));
+            assert!(p.phase == Phase::Stopped && !p.stop_timed_out);
+        }
+    }
+
+    #[test]
+    fn only_a_warm_moving_backlog_can_renew_before_expiry() {
+        for (phase, lag, moving, seconds) in [
+            (Phase::Live, 2_000, true, 15),
+            (Phase::Live, 23_360, false, 15),
+            (Phase::Starting, 23_360, true, 45),
+            (Phase::Live, 23_360, true, 40),
+        ] {
+            let (mut p, start, _jobs) = stopping(phase, lag, false);
+            for s in 1..=seconds {
+                if moving || s == seconds {
+                    consume(&p.inputs[0], s as i64 * 80);
+                }
+                p.pump(start + Duration::from_secs(s));
+                assert_eq!(p.phase == Phase::Finishing, s < seconds);
+            }
+            assert!(p.phase == Phase::Stopped && p.stop_timed_out);
+        }
+    }
+}
+
 #[test]
 fn detached_ring_preserves_exactly_sixty_seconds_and_retries_a_partial_edge() {
     for oldest in [0, 1] {
@@ -118,6 +459,10 @@ fn microphone_rejects_click_and_hum_then_accepts_speech() {
 #[derive(Default)]
 struct MockModel {
     english: bool,
+    whisper: bool,
+    transcript: Option<&'static str>,
+    forgotten: Vec<InputSource>,
+    windowed: [bool; 2],
     languages: Vec<bool>,
     starts: Vec<InputSource>,
     pacing: Vec<(InputSource, bool)>,
@@ -132,6 +477,9 @@ struct MockModel {
 }
 
 impl StreamingModel for MockModel {
+    fn whisper(&self) -> bool {
+        self.whisper
+    }
     fn english_captions(&self) -> bool {
         self.english
     }
@@ -155,6 +503,9 @@ impl StreamingModel for MockModel {
     fn discard(&mut self, source: InputSource) -> Result<(), String> {
         self.streams[source.index()] = false;
         Ok(())
+    }
+    fn forget_audio(&mut self, source: InputSource) {
+        self.forgotten.push(source);
     }
     fn append(
         &mut self,
@@ -181,10 +532,13 @@ impl StreamingModel for MockModel {
         Ok(StreamTranscript {
             text: if rejected {
                 String::new()
+            } else if let Some(text) = self.transcript {
+                text.into()
             } else {
                 format!("{source:?}")
             },
             rejected,
+            windowed: self.windowed[source.index()],
             stable_text: String::new(),
             is_final: finish,
             decoded_chunks,
@@ -213,7 +567,9 @@ fn extended_mic_preroll_survives_fallback_and_respects_decode_size() {
         for at_ms in (480..1680).step_by(frame_ms as usize) {
             let frame = vec![100; frame_ms as usize * SAMPLES_PER_MS];
             captured.extend_from_slice(&frame);
-            decoder.push(&mut model, at_ms, &frame, &|_| true).unwrap();
+            decoder
+                .push(&mut model, at_ms, &frame, None, &|_| true)
+                .unwrap();
             assert!(decoder.gate.pending.len() < UPDATE_MS as usize * SAMPLES_PER_MS);
         }
         assert_eq!(decoder.gate.start_ms, 0);
@@ -313,6 +669,11 @@ fn enable(
         active,
         &|_, _| true,
     );
+    // Scheduling tests encode frame positions as tones. A packaged speech
+    // detector correctly rejects those, even when the energy gate opens.
+    if let Some(lane) = &mut worker.lanes[source.index()] {
+        lane.decoder.gate.vad = None;
+    }
     feed
 }
 
@@ -514,6 +875,69 @@ fn evaluation_eof_finishes_every_backlogged_sample_and_short_tail() {
         let events = events.borrow();
         assert!(matches!(events.last(),Some(AsrEvent::Drained { end_ms:end,.. }) if *end==end_ms));
         assert!(events.iter().any(|event| matches!(event,AsrEvent::Transcript { end_ms:end,is_final:true,.. } if *end==end_ms)));
+    }
+}
+
+#[test]
+fn queued_stop_combines_only_the_last_windowed_update_with_the_tail() {
+    for (windowed, frame_ms, end_ms) in [
+        (InputSource::System, 80, 1_099),
+        (InputSource::Microphone, 40, 1_039),
+    ] {
+        let active = Arc::new(AtomicU64::new(7));
+        let mut worker = AsrWorker::new(MockModel::default());
+        worker.models.windowed[windowed.index()] = true;
+        for source in InputSource::ALL {
+            enable(&mut worker, &active, source, 1, end_ms);
+            let gate = &mut worker.lanes[source.index()].as_mut().unwrap().decoder.gate;
+            gate.vad = None;
+            gate.settings = GateSettings {
+                frame_ms,
+                ..Default::default()
+            };
+            worker.command(
+                AsrCommand::Finish {
+                    session: 7,
+                    source,
+                    epoch: 1,
+                },
+                &active,
+                &|_, _| true,
+            );
+        }
+        let finals = RefCell::new(Vec::new());
+        let now = Instant::now();
+        while worker.step(&active, now, &source_pcm, &|_, event| {
+            if let AsrEvent::Transcript {
+                source,
+                end_ms,
+                is_final: true,
+                ..
+            } = event
+            {
+                finals.borrow_mut().push((source, end_ms));
+            }
+            true
+        }) {}
+        for source in InputSource::ALL {
+            let mut start = 0;
+            let mut packets = Vec::new();
+            for (lane, pcm, finish) in &worker.models.appends {
+                if *lane == source {
+                    let end = start + (pcm.len() / SAMPLES_PER_MS) as i64;
+                    assert_eq!(*pcm, source_pcm(7, source, 1, start, end));
+                    packets.push((end, *finish));
+                    start = end;
+                }
+            }
+            if source == windowed {
+                assert_eq!(packets, [(500, false), (end_ms, true)]);
+            } else {
+                assert_eq!(packets, [(500, false), (1_000, false), (end_ms, true)]);
+            }
+            assert!(finals.borrow().contains(&(source, end_ms)));
+        }
+        assert_eq!(finals.into_inner().len(), 2);
     }
 }
 
@@ -798,12 +1222,12 @@ fn an_invalidated_native_ring_only_removes_its_input() {
     enable(&mut worker, &active, InputSource::System, 1, 800);
     enable(&mut worker, &active, InputSource::Microphone, 2, 800);
     let events = RefCell::new(Vec::new());
-    for _ in 0..11 {
+    for _ in 0..20 {
         worker.step(
             &active,
             Instant::now(),
             &|session, source, epoch, start, end| {
-                if source == InputSource::System {
+                if source == InputSource::System && start >= UPDATE_MS {
                     Vec::new()
                 } else {
                     source_pcm(session, source, epoch, start, end)
@@ -817,6 +1241,14 @@ fn an_invalidated_native_ring_only_removes_its_input() {
     }
     assert!(worker.lanes[0].is_none());
     assert!(worker.lanes[1].is_some());
+    assert!(
+        worker
+            .models
+            .appends
+            .iter()
+            .any(|(source, _, _)| *source == InputSource::System)
+    );
+    assert_eq!(worker.models.forgotten, [InputSource::System]);
     assert!(events.borrow().iter().any(|event| matches!(
         event,
         AsrEvent::Error {
@@ -1080,6 +1512,190 @@ fn weak_system_onset_requires_modulation_and_never_changes_the_mic_fallback() {
 }
 
 #[test]
+fn noise_gap_checks_one_complete_clip_and_requires_a_negative_vote() {
+    use system_noise::NoiseGap;
+    let mut gate = SpeechGate {
+        recent_voice_level: 1200.,
+        ..Default::default()
+    };
+    let frame = [150; 1280];
+    for (quiet, frames, level) in [(false, 9, 150.), (true, 5, 65.)] {
+        for vote in [None, Some(true), Some(false)] {
+            let mut gap = NoiseGap::default();
+            gate.level = level;
+            let mut checks = 0;
+            for i in 1..=frames + 3 {
+                gate.quiet_ms = if quiet { i * FRAME_MS } else { 0 };
+                let end = 2_000 + i * FRAME_MS;
+                let split = gap.observe(&gate, end, &frame, |clip| {
+                    checks += 1;
+                    assert_eq!(clip.len(), frames as usize * frame.len());
+                    vote
+                });
+                assert_eq!(split, i == frames && vote == Some(false));
+            }
+            assert_eq!(checks, 1);
+        }
+    }
+}
+
+#[test]
+fn a_changed_level_or_backlog_breaks_the_noise_window() {
+    let mut decoder = Decoder::new(InputSource::System, 7);
+    decoder.response_vad.set(None).ok().unwrap();
+    decoder.gate.recent_voice_level = 1250.;
+    let frame = [150; 1280];
+    for i in 0..20 {
+        decoder.behind = i == 6;
+        decoder.gate.level = if i == 12 { 580. } else { 150. };
+        assert!(!decoder.whisper_pause(2_000 + i * FRAME_MS, &frame));
+    }
+    // Only the last seven frames can count. A late failure keeps the gate open.
+    let mut calls = 0;
+    for i in 20..=21 {
+        assert!(
+            !decoder
+                .noise_gap
+                .observe(&decoder.gate, 2_000 + i * FRAME_MS, &frame, |_| {
+                    calls += 1;
+                    assert_eq!(i, 21);
+                    None
+                })
+        );
+    }
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn early_whisper_pauses_preserve_incomplete_korean_phrases() {
+    for sentence in [
+        "아직 서버를 시작하지",
+        "승인을 받기 전에",
+        "다음 업데이트를 하면",
+        "이번 요금은 12",
+        "이번 회의는 열두",
+        "새 파일을 열지",
+        "다음 달 요금은 삼백만 원입니다",
+        "오늘은 절대로 안",
+        "If we do not",
+        "다음 질문은",
+    ] {
+        assert!(
+            !crate::sentences::korean_pause_candidate(sentence),
+            "{sentence}"
+        );
+    }
+    assert!(crate::sentences::korean_pause_candidate(
+        "지금 말씀을 드리고 있는데"
+    ));
+}
+
+#[test]
+fn terminal_noise_check_does_not_discard_short_speech_or_an_incomplete_vote() {
+    let mut e = system_noise::Evidence::default();
+    let mut clip = [0; 580 * SAMPLES_PER_MS];
+    for (i, frame) in clip.chunks_exact_mut(1280).take(5).enumerate() {
+        frame.fill(if i % 2 == 0 { 300 } else { 1300 });
+    }
+    e.allows(&clip[..8000]);
+    let last = &clip[8000..];
+    for text in ["ABC 뉴스 진행자입니다.", "Thank you."] {
+        for vote in [None, Some(true), Some(false)] {
+            let skip = e.unvoiced_tail(last, text, 580, true, |audio| {
+                assert_eq!(audio, clip);
+                vote
+            });
+            assert_eq!(skip, vote == Some(false), "{text}");
+        }
+    }
+    for (text, limit) in [
+        ("네.", true),
+        ("예.", true),
+        ("네네.", false),
+        ("123", true),
+        ("Yes.", false),
+        ("Yes.", true),
+        ("No!", true),
+        ("OK.", true),
+        ("Yeah.", true),
+        ("뉴스 진행자입니다.", false),
+    ] {
+        assert!(!e.unvoiced_tail(last, text, 580, limit, |_| panic!(
+            "unexpected detector call for {text}"
+        )));
+    }
+    assert!(!e.unvoiced_tail(last, "Thank you.", 600, true, |_| panic!()));
+    assert!(!e.unvoiced_tail(&[1100; 1280], "Thank you.", 580, true, |_| panic!()));
+    assert!(!system_noise::Evidence::default().unvoiced_tail(
+        &[0; 3200],
+        "Absolutely.",
+        200,
+        true,
+        |_| panic!()
+    ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the packaged speaker runtime"]
+fn verified_noise_pause_reopens_only_the_whisper_lane_and_keeps_every_sample() {
+    let source = InputSource::System;
+    for (english, whisper, behind, split) in [
+        (true, true, false, true),
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, true, false),
+    ] {
+        let mut model = MockModel {
+            english,
+            whisper,
+            transcript: Some(""),
+            ..Default::default()
+        };
+        model.start(source).unwrap();
+        let mut decoder = Decoder::new(source, 1);
+        decoder.behind = behind;
+        let vad = crate::models::MicVad::load(
+            crate::runtime_process::worker_path().unwrap(),
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("support/silero_vad.onnx"),
+        )
+        .expect("load speech detector");
+        assert!(decoder.response_vad.set(Some(vad)).is_ok());
+        let mut expected = Vec::new();
+        let mut end = 0;
+        for i in 0..48 {
+            let frame = [if (25..34).contains(&i) {
+                150
+            } else if i % 2 == 0 {
+                900
+            } else {
+                1500
+            }; 1280];
+            if i >= 33 {
+                model.transcript = Some("모델을 이용한 방법입니다");
+            }
+            decoder
+                .push(&mut model, end, &frame, None, &|_| true)
+                .unwrap();
+            expected.extend_from_slice(&frame);
+            end += FRAME_MS;
+        }
+        decoder.finish(&mut model, end, true, &|_| true).unwrap();
+        assert_eq!(model.starts.len(), 1 + usize::from(split));
+        assert_eq!(
+            model.appends.iter().filter(|(_, _, done)| *done).count(),
+            model.starts.len()
+        );
+        let delivered = model
+            .appends
+            .into_iter()
+            .flat_map(|(_, pcm, _)| pcm)
+            .collect::<Vec<_>>();
+        assert_eq!(delivered, expected);
+    }
+}
+
+#[test]
 fn quiet_meeting_speech_remains_above_the_audio_floor() {
     let mut gate = SpeechGate::default();
     let background = vec![17; FRAME_MS as usize * SAMPLES_PER_MS];
@@ -1097,6 +1713,7 @@ fn soft_initial_microphone_speech_preserves_preroll_and_reports_activity_early()
     let mut models = MockModel::default();
     models.start(source).unwrap();
     let mut decoder = Decoder::new(source, 9);
+    decoder.gate.vad = None;
     let events = RefCell::new(Vec::new());
     let mut captured = Vec::new();
     // Quiet first syllables precede the first frame that crosses the gate.
@@ -1105,10 +1722,16 @@ fn soft_initial_microphone_speech_preserves_preroll_and_reports_activity_early()
         let frame = vec![level; FRAME_MS as usize * SAMPLES_PER_MS];
         captured.extend_from_slice(&frame);
         decoder
-            .push(&mut models, index as i64 * FRAME_MS, &frame, &|event| {
-                events.borrow_mut().push(event);
-                true
-            })
+            .push(
+                &mut models,
+                index as i64 * FRAME_MS,
+                &frame,
+                None,
+                &|event| {
+                    events.borrow_mut().push(event);
+                    true
+                },
+            )
             .unwrap();
         if index == 2 {
             assert!(models.appends.is_empty());
@@ -1176,6 +1799,7 @@ fn continuous_speech_keeps_activity_across_model_window_splits() {
     let mut models = MockModel::default();
     models.start(source).unwrap();
     let mut decoder = Decoder::new(source, 9);
+    decoder.gate.vad = None;
     let events = RefCell::new(Vec::new());
     let emit = |event| {
         events.borrow_mut().push(event);
@@ -1184,7 +1808,9 @@ fn continuous_speech_keeps_activity_across_model_window_splits() {
     let speech = vec![3000; FRAME_MS as usize * SAMPLES_PER_MS];
     let quiet = vec![0; speech.len()];
     for at_ms in (0..MAX_UTTERANCE_MS + FRAME_MS).step_by(FRAME_MS as usize) {
-        decoder.push(&mut models, at_ms, &speech, &emit).unwrap();
+        decoder
+            .push(&mut models, at_ms, &speech, None, &emit)
+            .unwrap();
     }
     assert_eq!(models.starts.len(), 2);
     assert_eq!(
@@ -1208,6 +1834,7 @@ fn continuous_speech_keeps_activity_across_model_window_splits() {
                 &mut models,
                 MAX_UTTERANCE_MS + FRAME_MS + quiet_ms,
                 &quiet,
+                None,
                 &emit,
             )
             .unwrap();
@@ -1359,18 +1986,24 @@ fn a_pause_only_nudges_a_current_draft_and_does_not_close_the_gate() {
         let events = RefCell::new(Vec::new());
         for i in 0..5 {
             decoder
-                .push(&mut model, 1_000 + i * FRAME_MS, &[0; 1280], &|event| {
-                    assert!(matches!(
-                        event,
-                        AsrEvent::PreviewPause {
-                            source: InputSource::System,
-                            epoch: 7,
-                            id: 1
-                        }
-                    ));
-                    events.borrow_mut().push(i);
-                    true
-                })
+                .push(
+                    &mut model,
+                    1_000 + i * FRAME_MS,
+                    &[0; 1280],
+                    None,
+                    &|event| {
+                        assert!(matches!(
+                            event,
+                            AsrEvent::PreviewPause {
+                                source: InputSource::System,
+                                epoch: 7,
+                                id: 1
+                            }
+                        ));
+                        events.borrow_mut().push(i);
+                        true
+                    },
+                )
                 .unwrap();
         }
         assert_eq!(events.borrow().len(), hints);
@@ -1397,7 +2030,7 @@ fn punctuation_on_a_stale_decode_cannot_split_the_current_clause() {
         decoder.draft.preview_through_ms = through;
         for time in [8_000, 8_080] {
             decoder
-                .push(&mut model, time, &[0; 1280], &|_| true)
+                .push(&mut model, time, &[0; 1280], None, &|_| true)
                 .unwrap();
         }
         assert_eq!(!decoder.gate.open, expected_close);
@@ -1447,7 +2080,7 @@ fn a_quiet_question_handoff_is_scoped_and_does_not_create_artificial_silence() {
         let quiet = RefCell::new(None);
         for time in [4000, 4080, 4160, 4240] {
             decoder
-                .push(&mut model, time, &[135; 1280], &|event| {
+                .push(&mut model, time, &[135; 1280], None, &|event| {
                     if let AsrEvent::DecodeTiming {
                         trailing_quiet_ms, ..
                     } = event

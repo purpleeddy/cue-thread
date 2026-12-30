@@ -32,7 +32,6 @@ mod recognition;
 mod recognizer;
 #[cfg(target_os = "macos")]
 mod recording;
-#[cfg(target_os = "macos")]
 mod repetition;
 mod runtime_process;
 mod sentences;
@@ -55,10 +54,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use captions::{AudioEvent, Work};
+use captions::{AudioEvent, TranslationDispatch, Work};
 use live::{AsrCommand, AsrEvent, InputSource};
 use models::Models;
-use pipeline::{Phase, Pipeline, TranslationDispatch};
+use pipeline::{Phase, Pipeline};
 use serde::{Deserialize, Serialize};
 use translation::{SAMPLE, korean, translate};
 
@@ -141,6 +140,11 @@ enum Request {
     ShowLatestCaptions,
     InstallModels {
         id: String,
+        #[serde(default)]
+        include_speaker: bool,
+    },
+    SetSpeakerLabels {
+        enabled: bool,
     },
     TrialModels {
         id: String,
@@ -154,8 +158,14 @@ enum Request {
     ResumeInstall {
         id: String,
     },
+    ResumeTest {
+        id: String,
+    },
     CancelInstall {
         id: String,
+    },
+    DismissPending {
+        token: String,
     },
     VerifyModels {
         id: String,
@@ -165,6 +175,7 @@ enum Request {
     },
     ActivateProfile {
         id: String,
+        warning_token: Option<String>,
     },
     RemoveProfile {
         id: String,
@@ -174,7 +185,15 @@ enum Request {
         id: String,
         token: String,
     },
+    PreviewModelRemoval {
+        keys: Vec<String>,
+    },
+    RemoveModelComponents {
+        keys: Vec<String>,
+        token: String,
+    },
     AnalyzeDevice,
+    RefreshModelCatalog,
     ClearPerformance,
     RevealModels,
     ChooseModelFolder {
@@ -233,19 +252,26 @@ enum Request {
 impl Request {
     fn model_action(&self) -> Option<(&'static str, &str, Option<&str>)> {
         let (action, id) = match self {
-            Self::InstallModels { id } => ("install", id),
+            Self::InstallModels { id, .. } => ("install", id),
             Self::TrialModels { id } => ("trial", id),
             Self::DownloadModels { id } => ("download", id),
             Self::ResumeInstall { id } => ("resume", id),
+            Self::ResumeTest { id } => ("resume_test", id),
             Self::PauseInstall { id } => ("pause", id),
             Self::CancelInstall { id } => ("cancel", id),
             Self::VerifyModels { id } => ("verify", id),
             Self::BenchmarkModels { id } => ("benchmark", id),
-            Self::ActivateProfile { id } => ("activate", id),
-            Self::RemoveProfile { id, token } if catalog::is_removal_token(token) => {
+            Self::ActivateProfile { id, warning_token } => {
+                let token = warning_token.as_deref();
+                if token.is_some_and(|t| !catalog::is_confirmation_token(t)) {
+                    return None;
+                }
+                return Some(("activate", id, token));
+            }
+            Self::RemoveProfile { id, token } if catalog::is_confirmation_token(token) => {
                 return Some(("remove", id, Some(token)));
             }
-            Self::RemoveCurrentProfile { id, token } if catalog::is_removal_token(token) => {
+            Self::RemoveCurrentProfile { id, token } if catalog::is_confirmation_token(token) => {
                 return Some(("remove_current", id, Some(token)));
             }
             Self::ClearModels { token } => ("clear", token),
@@ -320,6 +346,9 @@ enum Event {
 struct ModelView {
     hy: bool,
     qwen: bool,
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    whisper: bool,
     installing: bool,
     changing_pair: bool,
     retest_required: bool,
@@ -332,6 +361,26 @@ struct ModelView {
 }
 
 impl ModelView {
+    // A quick pick can change the consequence of removal without changing
+    // the saved selection or any files in the store.
+    fn removal_preview(&self, keys: &[String], current: Option<&str>) -> Option<serde_json::Value> {
+        let inventory = &self.details["component_removal"];
+        let mut preview = cue_model_store::preview_model_removal(inventory, keys)?;
+        preview["revision"] = inventory["revision"].clone();
+        let selected = if self.hy && self.qwen {
+            current.or_else(|| self.details["active"].as_str().filter(|id| !id.is_empty()))
+        } else {
+            None
+        };
+        preview["current"] = serde_json::json!(selected);
+        Some(preview)
+    }
+
+    fn confirm_removal(&mut self, keys: &[String], token: &str, current: Option<&str>) -> bool {
+        let preview = self.details["removal_preview"].take();
+        preview["token"] == token && self.removal_preview(keys, current).as_ref() == Some(&preview)
+    }
+
     fn refresh_downloads(&mut self, mut scan: serde_json::Value) {
         for key in ["free_bytes", "partials"] {
             self.details[key] = scan[key].take();
@@ -340,10 +389,13 @@ impl ModelView {
             self.details["profiles"].as_array_mut(),
             scan["profiles"].as_array_mut(),
         ) {
-            // The same catalog order is used for every scan. A shared file
-            // changes the remaining size of every pair that uses it.
-            for (p, next) in profiles.iter_mut().zip(fresh) {
-                if p["id"] == next["id"] {
+            // A shared download updates every pair that refers to its files.
+            let mut rows = fresh
+                .iter_mut()
+                .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row)))
+                .collect::<std::collections::HashMap<_, _>>();
+            for p in profiles {
+                if let Some(next) = p["id"].as_str().and_then(|id| rows.remove(id)) {
                     for key in [
                         "partial_bytes",
                         "download_bytes",
@@ -357,10 +409,71 @@ impl ModelView {
         }
     }
 
+    // A stale control must not activate a pair that now needs an explicit
+    // choice after its test. Paused transfers keep their original intent.
+    fn checked_action(
+        &self,
+        action: &'static str,
+        id: &str,
+        current: Option<&str>,
+    ) -> Option<&'static str> {
+        let job = &self.details["job"];
+        let resume = matches!(action, "resume" | "resume_test");
+        if resume && (job["resume_blocked"] == true || job["stage"] == "paused" && job["id"] != id)
+        {
+            return None;
+        }
+        if id == "speaker" {
+            return Some(action);
+        }
+        let pair = self.details["profiles"]
+            .as_array()
+            .and_then(|list| list.iter().find(|p| p["id"] == id));
+        if action == "resume_test"
+            && (job["stage"] != "paused"
+                || job["action"] != "install"
+                || job["awaiting_test"] != true
+                || job["include_speaker"] != true
+                || !pair.is_some_and(|p| p["installed"] == true))
+        {
+            return None;
+        }
+        if resume && pair.is_some_and(|p| p["available"] == false) {
+            return None;
+        }
+        let test_first = self.details["trial"] == id
+            || pair.is_some_and(|p| p["test_first"] == true || p["manual_test"] == true);
+        if action == "activate" && pair.is_some_and(device::Device::untested_deferred) {
+            return None;
+        }
+        if pair.is_some_and(|p| p["test_blocked"] == true)
+            && (matches!(
+                action,
+                "install" | "trial" | "benchmark" | "download" | "resume_test"
+            ) || action == "activate" && test_first
+                || action == "resume" && self.details["job"]["action"] == "trial")
+        {
+            return None;
+        }
+        let saved = current.is_some_and(|picked| picked == id || self.details["active"] == id);
+        Some(match action {
+            "install" if test_first => "trial",
+            "activate" if test_first && !saved => "benchmark",
+            _ => action,
+        })
+    }
+
     fn begin_setup(&mut self, action: &str, id: &str) {
+        if let Some(data) = self.details.as_object_mut() {
+            data.remove("removal_preview");
+        }
         // Worker progress can change the displayed action to "verify".
         // Retain the original intent until SetupFinished.
-        self.changing_pair = id != "speaker" && matches!(action, "install" | "resume" | "activate");
+        self.changing_pair = id != "speaker"
+            && matches!(
+                action,
+                "install" | "install_with_speaker" | "resume" | "resume_test" | "activate"
+            );
     }
 
     // A new target, input mix or quick pick can arrive before a scan returns.
@@ -373,7 +486,17 @@ impl ModelView {
             return;
         }
         self.advice_invalid = true;
-        for key in ["recommended", "trial", "trial_reason", "reason", "assessed"] {
+        for key in [
+            "recommended",
+            "resource_warning",
+            "available_memory",
+            "memory_saver",
+            "alternative",
+            "trial",
+            "trial_reason",
+            "reason",
+            "assessed",
+        ] {
             data.remove(key);
         }
         if let Some(job) = data
@@ -382,6 +505,8 @@ impl ModelView {
             && job.remove("measurement").is_some()
         {
             job.remove("message");
+            job.remove("failure_stage");
+            job.remove("failure_code");
             self.message.clear();
         }
         if let Some(profiles) = data
@@ -687,6 +812,7 @@ fn main() {
     if let Err(reason) = platform::check_bundle(true) {
         platform::launch_error(reason);
     }
+    let _catalog_session = catalog::approved::on_launch();
     let (events, inbox) = mpsc::channel();
     let app_events = events.clone();
     let state = thread::spawn(move || event_loop(inbox, app_events));
@@ -918,7 +1044,7 @@ impl App {
                 .filter(|lane| lane.enabled)
                 .count()
                 .max(1) as u8,
-            speaker: self.model_view.details["speaker"] == true,
+            speaker: self.model_view.details["speaker_enabled"] == true,
         }
     }
 
@@ -1013,13 +1139,21 @@ impl App {
         &mut self,
         action: &'static str,
         id: &str,
-        removal_token: Option<&str>,
+        confirmation: Option<&str>,
+        include_speaker: bool,
         events: &Sender<Event>,
     ) {
         if !catalog::allows(action, id) {
             return;
         }
-        let profile = if matches!(action, "clear" | "clear_partials") {
+        let Some(action) =
+            self.model_view
+                .checked_action(action, id, self.pipeline.chooser.local_profile())
+        else {
+            self.dirty = true;
+            return;
+        };
+        let profile = if matches!(action, "clear" | "clear_partials" | "remove_components") {
             ""
         } else {
             id
@@ -1031,7 +1165,8 @@ impl App {
         } else if action == "download"
             || (action == "resume" && self.model_view.details["job"]["action"] == "download")
         {
-            self.setup.stage(id.into(), events.clone());
+            self.setup
+                .stage(id.into(), events.clone(), action == "resume");
             self.model_view.details["job"] = serde_json::json!({"id":id,"stage":"downloading","action":"download","message":"다운로드 준비 중"});
         } else if action == "cancel" && self.model_view.details["job"]["action"] == "download" {
             self.setup.cancel_staged(id.into(), events.clone());
@@ -1058,11 +1193,17 @@ impl App {
             self.launch_setup(
                 if action == "resume" && intent == "trial" {
                     "resume_trial"
+                } else if action == "install"
+                    && id != "speaker"
+                    && include_speaker
+                    && self.model_view.details["speaker_offer"] == true
+                {
+                    "install_with_speaker"
                 } else {
                     action
                 },
                 id.into(),
-                removal_token.map(str::to_owned),
+                confirmation.map(str::to_owned),
                 events,
             );
         }
@@ -1093,12 +1234,68 @@ impl App {
             return;
         }
         if let Event::Ui(request) = &event
-            && let Some((action, id, removal_token)) = request.model_action()
+            && let Some((action, id, confirmation)) = request.model_action()
         {
-            self.manage_models(action, id, removal_token, events);
+            let include = matches!(
+                request,
+                Request::InstallModels {
+                    include_speaker: true,
+                    ..
+                }
+            );
+            self.manage_models(action, id, confirmation, include, events);
             return;
         }
         match event {
+            Event::Ui(Request::DismissPending { token }) => {
+                let job = &self.model_view.details["job"];
+                if !self.setup.busy
+                    && !self.pipeline.phase.session_active()
+                    && job["stage"] == "paused"
+                    && job["action"] == "orphan"
+                    && catalog::is_confirmation_token(&token)
+                    && job["dismiss_token"] == token
+                {
+                    self.launch_setup("dismiss_pending", String::new(), Some(token), events);
+                }
+            }
+            Event::Ui(Request::PreviewModelRemoval { keys }) => {
+                if !self.setup.busy
+                    && !self.pipeline.phase.session_active()
+                    && self.model_view.details["job"]["stage"] != "paused"
+                {
+                    self.model_view.details["removal_preview"] = self
+                        .model_view
+                        .removal_preview(&keys, self.pipeline.chooser.local_profile())
+                        .unwrap_or_default();
+                }
+            }
+            Event::Ui(Request::RemoveModelComponents { keys, token }) => {
+                if self.setup.busy
+                    || self.pipeline.phase.session_active()
+                    || self.model_view.details["job"]["stage"] == "paused"
+                {
+                    return;
+                }
+                if self.model_view.confirm_removal(
+                    &keys,
+                    &token,
+                    self.pipeline.chooser.local_profile(),
+                ) {
+                    self.manage_models(
+                        "remove_components",
+                        &keys.join(","),
+                        Some(&token),
+                        false,
+                        events,
+                    );
+                } else {
+                    self.model_view.details["job"] = serde_json::json!({
+                        "stage":"error", "action":"remove_components",
+                        "message":"설치 상태가 바뀌었습니다. 삭제할 모델을 다시 확인하세요."
+                    });
+                }
+            }
             Event::Ui(Request::Ready) => {
                 // WebKit can replace the page while it is capturing a binding.
                 self.pipeline.edit_ptt(false);
@@ -1129,6 +1326,18 @@ impl App {
                 {
                     language.save(enabled);
                 }
+            }
+            Event::Ui(Request::SetSpeakerLabels { enabled })
+                if !self.pipeline.phase.session_active()
+                    && !self.setup.busy
+                    && self.model_view.details["speaker_profile"]["installed"] == true
+                    && self.model_view.details["speaker_profile"]["needs_retry"] != true
+                    && self.model_view.details["speaker_enabled"] != enabled =>
+            {
+                let action = if enabled { "speaker_on" } else { "speaker_off" };
+                self.model_view.details["job"] =
+                    serde_json::json!({"id":"speaker","action":action,"stage":"idle"});
+                self.launch_setup(action, String::new(), None, events);
             }
             Event::Ui(Request::SaveVocabulary { vocabulary }) => {
                 let saved = if self.pipeline.phase.session_active() {
@@ -1276,6 +1485,21 @@ impl App {
                     && !self.library.busy
                     && self.library.selected.is_none()
                 {
+                    let local = self.pipeline.chooser.changing_local(&selection);
+                    // A download can delay the scan for a new language route.
+                    if local.is_some() && self.route_check_pending() {
+                        self.dirty = true;
+                        return;
+                    }
+                    let _guard = match self.setup.guard_local_change(local) {
+                        Ok(lock) => lock,
+                        Err(message) => {
+                            self.pipeline.chooser.warn(message);
+                            self.model_view.invalidate_advice();
+                            self.dirty = true;
+                            return;
+                        }
+                    };
                     self.pipeline.choose_translation(selection, now);
                     self.pipeline
                         .chooser
@@ -1401,6 +1625,11 @@ impl App {
             {
                 self.launch_setup("clear_performance", String::new(), None, events);
             }
+            Event::Ui(Request::RefreshModelCatalog)
+                if !self.setup.busy && !self.pipeline.phase.session_active() =>
+            {
+                catalog::approved::refresh();
+            }
             Event::Ui(Request::AnalyzeDevice) if !self.setup.busy => {
                 self.launch_setup("scan", String::new(), None, events);
             }
@@ -1411,19 +1640,32 @@ impl App {
                 }
                 self.model_view.details["job"] = job;
             }
-            Event::InstallUpdate(job) => self.model_view.details["job"] = job,
+            Event::InstallUpdate(job) => {
+                self.setup.track_progress(&job);
+                self.model_view.details["job"] = job;
+            }
             Event::SetupFinished(result, ready) => {
+                let job = &self.model_view.details["job"];
+                let moving = job["action"] == "move" && job["stage"] == "moving";
+                let independent = job["action"] == "trial"
+                    || job["action"] == "orphan"
+                    || job["id"] == "speaker"
+                        && !self.model_view.changing_pair
+                        && (self.model_view.installing
+                            || matches!(
+                                job["action"].as_str(),
+                                Some("speaker_on" | "speaker_off")
+                            ));
                 self.setup.busy = false;
                 self.model_view.installing = false;
                 self.model_view.changing_pair = false;
-                // Trial setup can fail before acquiring the operation lock or
-                // probing either engine. No selection was changed in that case.
+                // An independent job can fail before the lock or engine probes.
                 if let Err(message) = &result
-                    && self.model_view.details["job"]["action"] == "trial"
+                    && independent
                     && models::model_root().is_ok()
                 {
                     let job = &mut self.model_view.details["job"];
-                    *job = serde_json::json!({"id":job["id"],"action":"trial","stage":"error","message":message});
+                    *job = serde_json::json!({"id":job["id"],"action":job["action"],"stage":"error","message":message});
                     self.model_view.message = message.clone();
                     self.dirty = true;
                     return;
@@ -1443,15 +1685,22 @@ impl App {
                             self.dirty = true;
                             return;
                         }
-                        self.setup.context.speaker = details["speaker"] == true;
+                        self.setup.context.speaker = details["speaker_enabled"] == true;
+                        self.setup.take_checks(&mut details);
                         self.pipeline.chooser.inventory(&details);
                         let pick = self.pipeline.chooser.local_profile();
                         let current =
                             pick.unwrap_or_else(|| details["active"].as_str().unwrap_or_default());
-                        let rejected = details["profiles"]
+                        let selected = details["profiles"]
                             .as_array()
-                            .filter(|_| pick.is_none() && !current.is_empty())
+                            .filter(|_| !current.is_empty())
                             .and_then(|profiles| profiles.iter().find(|p| p["id"] == current));
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.model_view.whisper =
+                                selected.is_some_and(|p| p["recognizer_kind"] == "whisper");
+                        }
+                        let rejected = selected.filter(|_| pick.is_none());
                         self.model_view.retest_required = rejected
                             .is_some_and(|p| p["failed"] == true || p["needs_review"] == true);
                         self.model_view.unsupported =
@@ -1470,6 +1719,9 @@ impl App {
                         }
                         self.model_view.details["job"] =
                             serde_json::json!({"stage":"error","message":message});
+                        if moving {
+                            self.model_view.details["job"]["action"] = "move".into();
+                        }
                         self.model_view.details["reason"] = serde_json::json!(message);
                     }
                 }
@@ -1537,6 +1789,12 @@ impl App {
             self.pipeline.capture_issue = Some(("models", message.into()));
             return;
         }
+        if let Err(message) = self.setup.check_start(&self.pipeline.chooser) {
+            self.model_view.invalidate_advice();
+            self.pipeline.chooser.warn(message.clone());
+            self.pipeline.status = message;
+            return;
+        }
         if self.library.commands.is_some() {
             self.library.draft = session_store::Draft::start();
         }
@@ -1559,6 +1817,11 @@ impl App {
         }
         self.pipeline.target = settings.target;
         self.pipeline.fixed_korean = settings.recognition == recognition::RecognitionMode::Ko;
+        self.pipeline.speaker_enabled = self.model_view.details["speaker_enabled"] == true;
+        #[cfg(target_os = "macos")]
+        {
+            self.pipeline.defer_translation_warmup = self.model_view.whisper;
+        }
         self.pipeline.start(
             now,
             settings.recognition == recognition::RecognitionMode::Auto,
@@ -1596,6 +1859,10 @@ impl App {
 
     fn refresh(&mut self) {
         (self.model_view.hy, self.model_view.qwen) = self.model_probe.capabilities();
+        #[cfg(target_os = "macos")]
+        {
+            self.model_view.whisper = self.model_view.qwen && self.model_probe.whisper_selected();
+        }
     }
 
     fn update_vocabulary(

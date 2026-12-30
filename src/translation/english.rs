@@ -66,6 +66,54 @@ pub(super) fn spoken_won(source: &str) -> std::borrow::Cow<'_, str> {
     })
 }
 
+// Compare a single explicit elapsed time. A different count and unit can
+// express the same duration, and calendar labels can be dates.
+fn duration_conflict(source: &str, output: &str) -> Option<super::Review> {
+    use super::measurements::{Quantity, Unit, measurements, standalone_value};
+    fn single(text: &str) -> Option<(u64, Unit)> {
+        let start = text.find(|c: char| c.is_ascii_digit())?;
+        let rest = text[start..].trim_start_matches(|c: char| c.is_ascii_digit());
+        if !standalone_value(&text[..start], rest, &[]) {
+            return None;
+        }
+        let mut values = measurements(text).into_iter();
+        let (value, Some(unit)) = values.next()? else {
+            return None;
+        };
+        let count = value.parse::<u64>().ok()?;
+        (count > 0
+            && values.next().is_none()
+            && matches!(
+                unit,
+                Unit::Millisecond
+                    | Unit::Quantity(Quantity::Second | Quantity::Minute | Quantity::Hour)
+            ))
+        .then_some((count, unit))
+    }
+    let (expected, unit) = single(source)?;
+    let output = output.to_ascii_lowercase();
+    let (actual, other) = single(&output)?;
+    // Mixed spellings like "한 시간 30분" also have only one digit group.
+    static MIXED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"[한두세네섯곱덟홉열일이삼사오육칠팔구십]\s*(?:시간|분)\s*[0-9]|",
+            r"(?:시간|분|초)\s*(?:반|[일이삼사오육칠팔구십]+\s*(?:분|초))"
+        ))
+        .unwrap()
+    });
+    static EN_UNITS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(?:days?|hours?|minutes?|seconds?|milliseconds?|ms)\b").unwrap()
+    });
+    if MIXED.is_match(source) || EN_UNITS.find_iter(&output).nth(1).is_some() {
+        return None;
+    }
+    match (expected == actual, unit == other) {
+        (true, false) => Some(super::Review::UnitMismatch),
+        (false, true) => Some(super::Review::NumberMismatch),
+        _ => None,
+    }
+}
+
 // Limit automated review to explicit cues. A literal number comparison is
 // unsafe for clock conversions, spellings such as "five", and Korean scales.
 pub(super) fn review(source: &str, output: &str) -> Option<super::Review> {
@@ -160,7 +208,7 @@ pub(super) fn review(source: &str, output: &str) -> Option<super::Review> {
             }
         }
     }
-    None
+    duration_conflict(source, output)
 }
 
 pub(super) fn direct(source: &str) -> Option<String> {
@@ -182,7 +230,7 @@ pub(super) fn translate(
         ..Default::default()
     };
     if source.trim().is_empty() {
-        return (Err("번역할 원문이 없습니다.".into()), trace);
+        return (Err(super::EMPTY_SOURCE.into()), trace);
     }
     if let Some(text) = direct(source) {
         return (Ok(text), trace);
@@ -279,6 +327,49 @@ mod tests {
                 Some(super::super::Review::MissingNegation)
             );
             assert_eq!(review(source, correct), None);
+        }
+    }
+
+    #[test]
+    fn one_explicit_duration_can_change_units_only_with_a_new_count() {
+        use super::super::Review;
+        for (source, output, reason) in [
+            (
+                "저장 시간은 15분입니다.",
+                "The save time is 15 seconds.",
+                Review::UnitMismatch,
+            ),
+            (
+                "15초 동안 기다리세요.",
+                "Wait for 50 seconds.",
+                Review::NumberMismatch,
+            ),
+            ("대기 시간 15분", "Wait 15 hours.", Review::UnitMismatch),
+            (
+                "응답은 150밀리초입니다.",
+                "The response takes 150 seconds.",
+                Review::UnitMismatch,
+            ),
+        ] {
+            assert_eq!(review(source, output), Some(reason), "{source}");
+        }
+        for (source, output) in [
+            ("저장 시간은 15분입니다.", "The save time is 15 minutes."),
+            ("저장 시간은 15분입니다.", "The save time is 900 seconds."),
+            ("응답은 1000밀리초입니다.", "The response takes 1 second."),
+            ("한 시간 30분입니다.", "It takes 90 minutes."),
+            ("90분입니다.", "It takes one hour and 30 minutes."),
+            ("1시간 30분입니다.", "It takes 90 minutes."),
+            ("0초입니다.", "It takes 0 minutes."),
+            ("15분입니다.", "It takes fifteen minutes."),
+            ("오후 3시 15분입니다.", "It is 15 minutes past three."),
+            ("2025년이었어요.", "It was 1 year ago."),
+            (
+                "회의에 15분이 참석했습니다.",
+                "15 people attended the meeting.",
+            ),
+        ] {
+            assert_eq!(review(source, output), None, "{source}");
         }
     }
 

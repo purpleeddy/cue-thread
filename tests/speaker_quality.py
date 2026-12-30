@@ -3,7 +3,12 @@
 python3 tests/speaker_quality.py REFERENCES RUN [--baseline BASE_RUN]
 REFERENCES contains manifest.json and <id>.ref / <id>.asr.jsonl.
 RUN and BASE_RUN contain <id>/summary.json, <id>/events.jsonl and <id>/captions.jsonl.
-Comparisons fail on any clip with increased DER, false alarm time, English WER or cpWER.
+Comparisons fail on any clip with increased DER, confusion time, false alarm time,
+English WER or cpWER.
+
+fixed_caption_min_errors_ms is a diagnostic floor for the DER numerator with
+one reference speaker or no label per final system caption. It is null when
+captions overlap and does not participate in comparisons.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -37,10 +42,10 @@ def best_match(weights, refs, outputs):
     return max(states.values(), key=lambda item: item[0])
 
 
-def diarize(reference, captions, duration):
+def _speaker_intervals(reference, captions, duration):
+    """Yield each interval's duration and distinct active speaker IDs on each side."""
     events = defaultdict(list)
-    refs, outputs = set(), set()
-    for side, (rows, labels) in enumerate(((reference, refs), (captions, outputs))):
+    for side, rows in enumerate((reference, captions)):
         for row in rows:
             label = row["speaker"]
             if isinstance(label, dict):
@@ -54,16 +59,53 @@ def diarize(reference, captions, duration):
                 raise ValueError("Invalid segment duration")
             start, end = max(0, start), min(duration, end)
             if start < end:
-                labels.add(str(label))
                 events[start].append((side, str(label), 1))
                 events[end].append((side, str(label), -1))
 
     active = [Counter(), Counter()]
-    weights = Counter()
-    previous = total = missed = false_alarm = overlap = 0
+    previous = 0
     for time, changes in sorted(events.items()):
-        dt = time - previous
-        ref, out = active
+        if time > previous:
+            yield time - previous, tuple(active[0]), tuple(active[1])
+        for side, label, delta in changes:
+            active[side][label] += delta
+            if not active[side][label]:
+                del active[side][label]
+        previous = time
+
+
+def fixed_caption_min_errors_ms(reference, captions, duration):
+    """Minimum DER error time if only the label of each caption may change."""
+    # Give even unlabeled captions a unique ID so duplicate or overlapping
+    # output intervals cannot disappear behind a shared speaker label.
+    indexed = (dict(start_ms=start, end_ms=end, speaker=i)
+               for i, (start, end) in enumerate(map(interval, captions)) if start < end)
+    matches = defaultdict(Counter)
+    silence = Counter()
+    total = 0
+    for dt, ref, out in _speaker_intervals(reference, indexed, duration):
+        if len(out) > 1:
+            return None
+        total += dt * len(ref)
+        if out:
+            caption = out[0]
+            if not ref:
+                silence[caption] += dt
+            for speaker in ref:
+                matches[caption][speaker] += dt
+    # With no labels every speaker is missed. Naming one saves their overlap
+    # but adds false alarms during silence. Leave the caption blank if cheaper.
+    return total - sum(max(0, max(times.values()) - silence[caption])
+                       for caption, times in matches.items())
+
+
+def diarize(reference, captions, duration):
+    refs, outputs = set(), set()
+    weights = Counter()
+    total = missed = false_alarm = overlap = 0
+    for dt, ref, out in _speaker_intervals(reference, captions, duration):
+        refs.update(ref)
+        outputs.update(out)
         total += dt * len(ref)
         overlap += dt * (len(ref) > 1)
         missed += dt * max(0, len(ref) - len(out))
@@ -71,11 +113,6 @@ def diarize(reference, captions, duration):
         for a in ref:
             for b in out:
                 weights[a, b] += dt
-        for side, label, delta in changes:
-            active[side][label] += delta
-            if not active[side][label]:
-                del active[side][label]
-        previous = time
     if not total:
         raise ValueError("Empty speaker reference")
     correct, mapping = best_match(weights, refs, outputs)
@@ -172,8 +209,10 @@ def score_clip(folder, run, clip):
     captions = [row for row in rows if row["source"] == "system" and row["final_input"]]
     if not any(row["english"].strip() for row in captions):
         raise ValueError(f"{name} no final system captions")
+    reference = read_reference("ref", "ref_sha256")
     return dict(split=clip["split"],
-                **diarize(read_reference("ref", "ref_sha256"), captions, duration),
+                **diarize(reference, captions, duration),
+                fixed_caption_min_errors_ms=fixed_caption_min_errors_ms(reference, captions, duration),
                 **word_error(read_reference("asr.jsonl", "asr_sha256"), captions, duration))
 
 
@@ -193,6 +232,8 @@ def evaluate(folder, run, baseline=None):
             before = score_clip(folder, baseline, clip)
             if errors(current) > errors(before):
                 regressions.append(f"{name} DER")
+            if current["confusion_ms"] > before["confusion_ms"]:
+                regressions.append(f"{name} confusion_ms")
             if current["false_alarm_ms"] > before["false_alarm_ms"]:
                 regressions.append(f"{name} false_alarm_ms")
             if current["edits"] > before["edits"]:
