@@ -610,7 +610,7 @@ mod tests {
             pipeline.handle(
                 Event::Asr {
                     session: 1,
-                    event: AsrEvent::Warm,
+                    event: AsrEvent::Warm { whisper: false },
                 },
                 now,
                 |_, _| unreachable!(),

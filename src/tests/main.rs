@@ -632,7 +632,7 @@ fn recognizer_first_starts_capture_now_and_warms_translation_once_even_on_stop()
         }
         let warm = |session| Event::Asr {
             session,
-            event: AsrEvent::Warm,
+            event: AsrEvent::Warm { whisper: false },
         };
         pipeline.handle(warm(0), now, |_, _| {});
         let started = || {
@@ -711,7 +711,7 @@ fn microphone_status_and_english_do_not_wait_for_translation_warmup() {
     app.handle(
         Event::Asr {
             session: 1,
-            event: AsrEvent::Warm,
+            event: AsrEvent::Warm { whisper: false },
         },
         &events,
         now,
@@ -1266,7 +1266,7 @@ fn restarting_rejects_old_results_and_replaced_audio_epochs() {
     app.handle(
         Event::Asr {
             session,
-            event: AsrEvent::Warm,
+            event: AsrEvent::Warm { whisper: false },
         },
         &events,
         now,
@@ -1566,43 +1566,89 @@ fn save_failure_keeps_the_draft_and_success_returns_home() {
     assert!(!app.library.message.is_empty());
 }
 
+fn system_drafts(now: Instant) -> (Pipeline, impl Fn(&mut Pipeline, i64, &str)) {
+    let mut p = Pipeline::new(
+        Arc::default(),
+        mpsc::channel().0,
+        mpsc::channel().0,
+        mpsc::sync_channel(1).0,
+        Arc::new(capture::Silent),
+    );
+    p.phase = Phase::Live;
+    let source = InputSource::System;
+    p.inputs[source.index()] = InputLane {
+        state: InputPhase::Active,
+        epoch: 1,
+        ..InputLane::new(true)
+    };
+    let update = move |p: &mut Pipeline, end_ms, text: &str| {
+        let event = AsrEvent::Transcript {
+            source,
+            epoch: 1,
+            id: 7,
+            start_ms: 0,
+            end_ms,
+            text: text.into(),
+            is_final: false,
+        };
+        p.handle(
+            Event::Asr {
+                session: p.session,
+                event,
+            },
+            now + Duration::from_millis(end_ms as u64),
+            |_, _| {},
+        );
+    };
+    (p, update)
+}
+
+#[test]
+fn a_hidden_correction_redraws_a_visible_whisper_lead_once() {
+    let now = Instant::now();
+    let (mut p, update) = system_drafts(now);
+    p.target = crate::recognition::Language::En;
+    p.captions.english_target = true;
+    p.handle(
+        Event::Asr {
+            session: p.session,
+            event: AsrEvent::Warm { whisper: true },
+        },
+        now,
+        |_, _| {},
+    );
+    update(&mut p, 1000, "화면이 다시 켜지면서 설정이");
+    update(&mut p, 2000, "화면이 다시 켜지면서 설정이 모두");
+    let lead = p
+        .captions
+        .next_translation(now + Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(lead.text, "화면이 다시 켜지면서...");
+    assert!(
+        p.captions
+            .translated(&lead, Ok("As the screen turns back on...".into()))
+    );
+    p.changed = false;
+    update(&mut p, 2500, "화면이 다시 켜지면서 설정을");
+    assert!(!p.changed);
+    let views = serde_json::to_value(p.captions.views()).unwrap();
+    assert_eq!(views[0]["korean"], "As the screen turns back on...");
+    let hidden = "화면이 다시 꺼지면서 설정을";
+    update(&mut p, 3000, hidden);
+    let views = serde_json::to_value(p.captions.views()).unwrap();
+    assert_eq!(views[0]["clear_translation"], true);
+    assert!(p.changed);
+    p.changed = false;
+    update(&mut p, 4000, hidden);
+    assert!(!p.changed);
+}
+
 #[test]
 fn hidden_corrections_invalidate_queued_and_in_flight_previews_then_can_recover() {
     for in_flight in [false, true] {
-        let mut p = Pipeline::new(
-            Arc::default(),
-            mpsc::channel().0,
-            mpsc::channel().0,
-            mpsc::sync_channel(1).0,
-            Arc::new(capture::Silent),
-        );
-        p.phase = Phase::Live;
         let now = Instant::now();
         let source = InputSource::System;
-        p.inputs[source.index()] = InputLane {
-            state: InputPhase::Active,
-            epoch: 1,
-            ..InputLane::new(true)
-        };
-        let update = |p: &mut Pipeline, end_ms, text: &str| {
-            let event = AsrEvent::Transcript {
-                source,
-                epoch: 1,
-                id: 7,
-                start_ms: 0,
-                end_ms,
-                text: text.into(),
-                is_final: false,
-            };
-            p.handle(
-                Event::Asr {
-                    session: p.session,
-                    event,
-                },
-                now + Duration::from_millis(end_ms as u64),
-                |_, _| {},
-            );
-        };
+        let (mut p, update) = system_drafts(now);
         let time = |ms| now + Duration::from_millis(ms);
         update(&mut p, 1_000, "We can send the updated files.");
         let first = p.captions.next_translation(time(1_000)).unwrap();

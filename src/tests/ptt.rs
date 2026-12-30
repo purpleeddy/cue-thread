@@ -151,7 +151,7 @@ fn live(fast: bool, system: bool) -> (Pipeline, Arc<FakeCapture>, Receiver<AsrCo
         jobs.try_recv(),
         Ok(AsrCommand::Warm { session: 1, .. })
     ));
-    asr(&mut p, AsrEvent::Warm, start);
+    asr(&mut p, AsrEvent::Warm { whisper: false }, start);
     (p, capture, jobs, start)
 }
 

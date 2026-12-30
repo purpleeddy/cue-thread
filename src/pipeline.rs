@@ -262,7 +262,10 @@ impl Pipeline {
                 if session == self.session && self.phase.session_active() =>
             {
                 match event {
-                    AsrEvent::Warm => {
+                    AsrEvent::Warm { whisper } => {
+                        self.captions.whisper_leads = whisper
+                            && self.target == crate::recognition::Language::En
+                            && self.phase != Phase::Finishing;
                         // The user can stop while the recognizer is still loading.
                         // Pending audio still needs a translator in Finishing.
                         if std::mem::take(&mut self.defer_translation_warmup) {
@@ -303,6 +306,8 @@ impl Pipeline {
                         text,
                     } if self.phase.processes_audio() => {
                         let english_target = self.target == crate::recognition::Language::En;
+                        let check_lead = english_target
+                            && (self.captions.whisper_leads || self.phase == Phase::Finishing);
                         let Some(lane) = self.transcript_lane(source, epoch) else {
                             return;
                         };
@@ -317,7 +322,12 @@ impl Pipeline {
                         let pieces = lane.sentences.push(piece, now);
                         if pieces.is_empty() {
                             if let Some(id) = lane.sentences.invalidated_preview() {
-                                self.captions.invalidate_preview(source, id);
+                                let correction = check_lead.then(|| lane.sentences.pending_text());
+                                self.changed |= self.captions.invalidate_preview(
+                                    source,
+                                    id,
+                                    correction.as_deref().unwrap_or_default(),
+                                );
                             }
                             return;
                         }
@@ -1020,6 +1030,7 @@ impl Pipeline {
             return;
         }
         self.phase = Phase::Finishing;
+        self.captions.finish_leads();
         self.status = "입력을 멈추고 마지막 문장을 정리하고 있어요…".into();
         self.elapsed_ms = self.elapsed(now);
         self.started_at = None;

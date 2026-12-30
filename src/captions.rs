@@ -13,7 +13,7 @@ use crate::{
     live::InputSource,
     sentences::{
         Finality, Piece, Withdrawal, complete_clause, has_question_ending, korean_ending,
-        retracted_predicate, with_question_mark,
+        retains_korean_clause, retracted_predicate, with_question_mark,
     },
     speakers::{Profile, Stage},
     translation::{
@@ -344,6 +344,8 @@ struct Caption {
     rejected_context: Vec<String>,
     preview_text: String,
     preview_invalidated: bool,
+    // Only the generated request has an ellipsis. Keep it out of the transcript.
+    introductory_preview: Option<Box<str>>,
     first_candidate: Option<Instant>,
     candidate_since: Instant,
     next_preview: Instant,
@@ -407,6 +409,7 @@ impl Caption {
             rejected_context: Vec::new(),
             preview_text: String::new(),
             preview_invalidated: false,
+            introductory_preview: None,
             first_candidate: None,
             candidate_since: now,
             next_preview: now + Duration::from_millis(160),
@@ -556,11 +559,41 @@ impl Caption {
         self.discard_cached_translation = true;
     }
 
+    fn is_lead(&self, source: &str) -> bool {
+        self.introductory_preview.as_deref() == Some(source)
+    }
+
+    fn provisional_korean(&self, source: &str) -> bool {
+        is_topic_preview(source) || self.is_lead(source)
+    }
+
+    fn retract_lead(&mut self, text: &str) {
+        let Some(request) = self.introductory_preview.as_deref() else {
+            return;
+        };
+        let lead = request.trim_end_matches('.');
+        let visible = self.translated_source == request;
+        if retains_lead(lead, text, visible) {
+            return;
+        }
+        let active = self.in_flight_source == request;
+        if self.preview_text == request {
+            self.preview_text.clear();
+        }
+        self.introductory_preview = None;
+        if active {
+            self.cancel_superseded();
+        }
+        if visible {
+            self.retract_translation();
+        }
+    }
+
     fn coalesce_preview(&self, now: Instant) -> bool {
         if self.finality.is_final()
             || self.korean.is_empty()
             || self.pause_after_preview
-            || (self.english_target && is_topic_preview(&self.translated_source))
+            || (self.english_target && self.provisional_korean(&self.translated_source))
             || (!self.english_target && direction_preview(&self.translated_source))
             || now >= self.next_preview + UPDATE_INTERVAL
             || !source_prefix(&self.translated_source, &self.preview_text)
@@ -765,6 +798,7 @@ impl Caption {
 #[derive(Default)]
 pub struct Captions {
     pub(crate) english_target: bool,
+    pub(crate) whisper_leads: bool,
     entries: Vec<Caption>,
     history_order: OnceCell<Vec<usize>>,
     // Lower bound for local work. A correction or retry can move this back.
@@ -1268,6 +1302,7 @@ impl Captions {
                 caption.risk_changed = previous.iter().any(|word| !current.contains(word));
             }
         }
+        caption.retract_lead(text);
         // A verbatim Latin draft or provisional topic must not stay on
         // screen beside a different subject when a replacement fails.
         let provisional = if self.english_target {
@@ -1319,21 +1354,38 @@ impl Captions {
             {
                 preview = complete_clause(body).to_owned();
             }
-            if !preview.ends_with(['.', '!', '?']) || lost_korean_boundary(&preview, text) {
+            if !preview.ends_with(['.', '!', '?'])
+                || (lost_korean_boundary(&preview, text) && !caption.provisional_korean(&preview))
+            {
                 preview.clear();
-                // A longer stable fragment or a later comma can hide a complete
-                // sentence while the worker is busy. Only recover a first draft.
-                if caption.korean.is_empty()
+                // A lead-in must never delay a complete sentence.
+                if (caption.korean.is_empty() || caption.is_lead(&caption.translated_source))
                     && !caption.risk_changed
-                    && let Some(sentence) = korean_sentence_before_tail(text).or_else(|| {
-                        (!caption.preview_invalidated
-                            && end_ms > caption.end_ms
-                            && !caption.translating)
-                            .then(|| agreed_korean_predicate(&caption.english, text))
-                            .flatten()
-                    })
                 {
-                    preview.push_str(sentence);
+                    if let Some(sentence) = korean_sentence_before_tail(text) {
+                        preview.push_str(sentence);
+                    } else if !caption.preview_invalidated
+                        && end_ms > caption.end_ms
+                        && (!caption.translating || caption.is_lead(&caption.in_flight_source))
+                    {
+                        if let Some(sentence) = agreed_korean_predicate(&caption.english, text) {
+                            preview.push_str(sentence);
+                        } else if self.whisper_leads
+                            && caption.first_candidate.is_none()
+                            && let Some(lead) = agreed_korean_lead(&caption.english, text)
+                        {
+                            preview = format!("{lead}...");
+                            caption.introductory_preview = Some(preview.as_str().into());
+                        }
+                    }
+                    // A busy worker may not have picked up the first lead yet.
+                    if preview.is_empty()
+                        && caption.korean.is_empty()
+                        && !caption.translating
+                        && caption.is_lead(&caption.preview_text)
+                    {
+                        preview.push_str(&caption.preview_text);
+                    }
                 }
             }
         }
@@ -1404,14 +1456,15 @@ impl Captions {
         let pending_topic = is_final
             && caption.translating
             && if self.english_target {
-                is_topic_preview(&caption.in_flight_source)
+                caption.provisional_korean(&caption.in_flight_source)
             } else {
                 direction_preview(&caption.in_flight_source)
             };
         let retracted = self.english_target
             && caption.translating
             && !caption.finality.is_final()
-            && (lost_korean_boundary(&caption.in_flight_source, text)
+            && ((lost_korean_boundary(&caption.in_flight_source, text)
+                && !caption.provisional_korean(&caption.in_flight_source))
                 || retracted_predicate(&caption.in_flight_source, text));
         // A queued draft may have grown past the prefix actually being
         // translated. A change in that suffix alone cannot supersede the work.
@@ -1501,6 +1554,9 @@ impl Captions {
         caption.end_ms = end_ms;
         caption.qwen_available = qwen_available;
         if is_final {
+            if !caption.is_lead(&caption.translated_source) {
+                caption.introductory_preview = None;
+            }
             caption.alternatives = alternatives;
             caption.joined_fragment = joined_fragment;
         }
@@ -1542,27 +1598,67 @@ impl Captions {
 
     /// A recognizer correction can be incomplete and therefore have no
     /// replacement row yet. Ignore any late response for the old wording.
-    pub(crate) fn invalidate_preview(&mut self, source: InputSource, id: u64) {
+    pub(crate) fn invalidate_preview(
+        &mut self,
+        source: InputSource,
+        id: u64,
+        correction: &str,
+    ) -> bool {
         if let Some(caption) = self
             .entries
             .iter_mut()
             .rev()
             .find(|c| c.source == source && c.source_ids.contains(&id))
             && !caption.finality.is_final()
-            && !caption.preview_invalidated
+            && (!caption.preview_invalidated || caption.introductory_preview.is_some())
             && (caption.english_target || !caption.preview_text.is_empty())
         {
-            // A longer partial can have no queued candidate while an earlier
-            // predicate is still on screen or in flight. The retained display
-            // text also cannot serve as the next decode's first observation.
+            // A hidden edit invalidates the last observation. Keep an
+            // unchanged lead visible, but recheck it on later edits.
+            let visible_lead = caption.is_lead(&caption.translated_source);
+            let keep_lead = visible_lead
+                && retains_lead(
+                    caption.translated_source.trim_end_matches('.'),
+                    correction,
+                    true,
+                );
+            if caption.preview_invalidated && keep_lead {
+                return false;
+            }
             caption.preview_invalidated = true;
             caption.pause_after_preview = false;
-            if caption.english_target && korean_ending(&caption.translated_source) {
+            let retract = caption.english_target
+                && (korean_ending(&caption.translated_source) || (visible_lead && !keep_lead));
+            if retract {
                 caption.retract_translation();
             }
             caption.discard_stale_review("");
+            if !keep_lead {
+                caption.introductory_preview = None;
+            }
             caption.cancel_superseded();
             caption.preview_text.clear();
+            return retract && (visible_lead || self.whisper_leads);
+        }
+        false
+    }
+
+    // Once capture stops, the final decode is imminent. Keep any visible
+    // lead but don't flash a new one while the last words are draining.
+    pub(crate) fn finish_leads(&mut self) {
+        if !std::mem::take(&mut self.whisper_leads) {
+            return;
+        }
+        for caption in &mut self.entries {
+            if caption.finality.is_final() || caption.introductory_preview.is_none() {
+                continue;
+            }
+            if caption.is_lead(&caption.preview_text) {
+                caption.preview_text.clear();
+            }
+            if caption.is_lead(&caption.in_flight_source) {
+                caption.cancel_superseded();
+            }
         }
     }
 
@@ -2089,6 +2185,9 @@ impl Captions {
                 }
                 caption.korean = text;
                 caption.discard_cached_translation = false;
+                if !caption.is_lead(&work.text) {
+                    caption.introductory_preview = None;
+                }
                 caption.translated_source = work.text.clone();
                 caption.translated_as_final = work.is_final;
                 if caption.finality.is_final() && caption.english == work.text {
@@ -2334,20 +2433,76 @@ fn is_topic_preview(source: &str) -> bool {
     source.strip_suffix("...").is_some_and(korean_subject)
 }
 
-// Two successive decodes must agree verbatim through the predicate.
-// Keep the original punctuation and leave any continuation out of the request.
-fn agreed_korean_predicate<'a>(previous: &str, text: &'a str) -> Option<&'a str> {
+// Whisper can expand a demonstrative on one pass and contract it on the
+// next. Preserve an already visible lead only if every other word agrees.
+fn retains_lead(lead: &str, text: &str, visible: bool) -> bool {
+    if retains_korean_clause(lead, text) {
+        return true;
+    }
+    if !visible {
+        return false;
+    }
+    fn form(word: &str) -> &str {
+        match word {
+            "이러한" => "이런",
+            "그러한" => "그런",
+            "저러한" => "저런",
+            _ => word,
+        }
+    }
+    let end = text
+        .match_indices(' ')
+        .nth(lead.matches(' ').count())
+        .map_or(text.len(), |(end, _)| end);
+    let current = &text[..end];
+    lead.split(' ').map(form).eq(current.split(' ').map(form))
+        && retains_korean_clause(current, text)
+}
+
+fn sensitive_korean_clause(text: &str) -> bool {
     // Spelled-out counters can be ambiguous even when the display formatter
     // leaves them unchanged. Hold these and explicit name, condition, negative
     // and correction cues for a sentence boundary.
     static RISK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
-            r"[^가-힣 ]|님|씨\b|이름|면\b|기 전|경우|만약|",
+            r"[^가-힣 ]|님|씨\b|이름|면\b|기 전|만약|",
             r"\b안(?:\b|되|돼|됩|하|합|했)|못|않|없|아니|아닙|아닌|정정|취소|말아|마세요|",
             r"\b(?:[영공일이삼사오육칠팔구십백천만억조점]+|열?[한두세네]|다섯|여섯|일곱|여덟|아홉|열) *",
             r"(?:원|달러|퍼센트|시간|개월|[시분초년월일명개번대건회])",
         )).unwrap()
     });
+    RISK.is_match(text) || crate::translation::display_source(text).is_some()
+}
+
+// A connective is only a lead-in if speech continues past it. Do not infer
+// the main verb, translate bare noun phrases, or reuse a corrected prefix.
+fn agreed_korean_lead<'a>(previous: &str, text: &'a str) -> Option<&'a str> {
+    let lead = text
+        .match_indices(char::is_whitespace)
+        .skip(2)
+        .map(|(end, _)| &text[..end])
+        .find(|body| {
+            ["면서", "보니까", "처럼", "는데", "위해서", " 경우에도"]
+                .iter()
+                .any(|ending| body.ends_with(ending))
+        })?;
+    // Only the lead goes to the translator. A name or date later in the
+    // sentence need not delay it, but an immediate correction must block it.
+    let next = text[lead.len()..].split_whitespace().next()?;
+    (retains_korean_clause(lead, previous)
+        && retains_korean_clause(lead, text)
+        && previous[lead.len()..].split_whitespace().next() == Some(next)
+        && next.chars().nth(1).is_some()
+        && !sensitive_korean_clause(lead)
+        && !sensitive_korean_clause(next)
+        && !text.contains("다시 말")
+        && !lead.trim_end_matches(" 경우에도").contains("경우"))
+    .then_some(lead)
+}
+
+// Two successive decodes must agree verbatim through the predicate.
+// Keep the original punctuation and leave any continuation out of the request.
+fn agreed_korean_predicate<'a>(previous: &str, text: &'a str) -> Option<&'a str> {
     let body = text
         .match_indices(char::is_whitespace)
         .map(|(end, _)| &text[..end])
@@ -2359,8 +2514,8 @@ fn agreed_korean_predicate<'a>(previous: &str, text: &'a str) -> Option<&'a str>
             .is_some_and(|tail| tail.is_empty() || tail.starts_with(char::is_whitespace))
         && !retracted_predicate(body, previous)
         && !retracted_predicate(body, text)
-        && !RISK.is_match(body)
-        && crate::translation::display_source(body).is_none())
+        && !body.contains("경우")
+        && !sensitive_korean_clause(body))
     .then_some(body)
 }
 

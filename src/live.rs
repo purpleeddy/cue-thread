@@ -177,7 +177,9 @@ pub enum AsrCommand {
 }
 
 pub enum AsrEvent {
-    Warm,
+    Warm {
+        whisper: bool,
+    },
     Drained {
         source: InputSource,
         epoch: u64,
@@ -498,7 +500,12 @@ impl<M: StreamingModel> AsrWorker<M> {
                 return;
             }
             self.warmed = true;
-            if !emit(session, AsrEvent::Warm) {
+            if !emit(
+                session,
+                AsrEvent::Warm {
+                    whisper: self.models.whisper(),
+                },
+            ) {
                 self.release();
                 return;
             }

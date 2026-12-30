@@ -1388,7 +1388,10 @@ fn stop_during_model_loading_and_stale_commands_cannot_revive_a_session() {
     worker.command(AsrCommand::Release { session: 7 }, &active, &emit);
     assert_eq!(worker.session, Some(8));
     assert_eq!(worker.models.starts, vec![InputSource::System]);
-    assert!(matches!(events.borrow().as_slice(), [(8, AsrEvent::Warm)]));
+    assert!(matches!(
+        events.borrow().as_slice(),
+        [(8, AsrEvent::Warm { whisper: false })]
+    ));
     worker.command(
         AsrCommand::Disable {
             session: 8,

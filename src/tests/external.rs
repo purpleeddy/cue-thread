@@ -788,7 +788,7 @@ fn automatic_consent_excludes_unreported_samples_only_on_their_input_epoch() {
             p.handle(
                 Event::Asr {
                     session: 1,
-                    event: AsrEvent::Warm,
+                    event: AsrEvent::Warm { whisper: false },
                 },
                 start,
                 |_, _| {},

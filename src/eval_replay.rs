@@ -959,7 +959,7 @@ pub fn run(mut args: Vec<String>) -> Result<(), String> {
                 record_event(&mut journal, &event, source_ms)?;
                 match &event {
                     Event::Asr {
-                        event: AsrEvent::Warm,
+                        event: AsrEvent::Warm { .. },
                         ..
                     } => warm_asr_ms = Some(origin.elapsed().as_millis()),
                     Event::Translation {
@@ -1382,7 +1382,7 @@ fn record_event(journal: &mut Journal, event: &Event, source_ms: u64) -> Result<
             })
         }
         Event::Asr {
-            event: AsrEvent::Warm,
+            event: AsrEvent::Warm { .. },
             ..
         } => json!({"event":"model_warm","model":"asr"}),
         Event::Asr {

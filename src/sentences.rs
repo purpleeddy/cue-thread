@@ -118,14 +118,18 @@ pub(crate) fn korean_ending(text: &str) -> bool {
 // be immediately withdrawn. Check even when the new tail stays hidden.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn retracted_predicate(prefix: &str, text: &str) -> bool {
-    korean_ending(prefix)
-        && !text.strip_prefix(prefix).is_some_and(|tail| {
-            let next = tail.trim_start_matches([' ', '.', '?', '!']);
-            (tail.is_empty() || next.len() < tail.len())
-                && !["아니", "아뇨", "정정", "취소", "다시 말"]
-                    .iter()
-                    .any(|marker| next.starts_with(marker))
-        })
+    korean_ending(prefix) && !retains_korean_clause(prefix, text)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn retains_korean_clause(prefix: &str, text: &str) -> bool {
+    text.strip_prefix(prefix).is_some_and(|tail| {
+        let next = tail.trim_start_matches([' ', '.', '?', '!']);
+        (tail.is_empty() || next.len() < tail.len())
+            && !["아니", "아뇨", "정정", "취소", "다시 말"]
+                .iter()
+                .any(|marker| next.starts_with(marker))
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -450,6 +454,14 @@ impl SentenceAssembler {
             .as_ref()
             .filter(|s| s.preview_invalidated)
             .map(|s| s.id)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pending_text(&self) -> String {
+        self.pending
+            .as_ref()
+            .map(Sentence::text)
+            .unwrap_or_default()
     }
 
     /// A joined draft keeps the first piece's ID. A pause in the last piece

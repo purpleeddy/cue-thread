@@ -1568,7 +1568,7 @@ fn hidden_edit_cannot_certify_a_rejected_preview_on_reversion() {
     let work = captions.next_translation(ready).unwrap();
     assert!(captions.translated(&work, Ok("50이었습니다.".into())));
     // A correction ending in "if" is withheld by the sentence assembler.
-    captions.invalidate_preview(InputSource::System, 1);
+    captions.invalidate_preview(InputSource::System, 1, "");
     assert!(captions.next_translation(ready).is_none());
     captions.ingest(1, 0, 2200, true, source, vec![], false, ready);
     assert!(captions.views()[0].status == CaptionStatus::Translating);
@@ -2570,6 +2570,308 @@ fn confirmed_polite_korean_replies_do_not_wait_for_a_fragment() {
     }
 }
 
+fn whisper_captions() -> Captions {
+    Captions {
+        english_target: true,
+        whisper_leads: true,
+        ..Default::default()
+    }
+}
+
+fn draft(captions: &mut Captions, now: Instant, end: i64, text: &str) {
+    captions.ingest(1, 0, end, false, text, vec![], false, now);
+}
+
+#[test]
+fn whisper_translates_only_an_agreed_korean_lead_before_the_main_predicate() {
+    let now = Instant::now();
+    let later = now + UPDATE_INTERVAL;
+    for lead in [
+        "시스템이 크게 바뀌면서",
+        "지난번에 직접 써보니까",
+        "앞서 설명한 것처럼",
+        "다른 인증 방식의 경우에도",
+    ] {
+        let draft = format!("{lead} 작업이");
+        for whisper in [false, true] {
+            let mut c = whisper_captions();
+            c.whisper_leads = whisper;
+            c.ingest(1, 0, 1000, false, lead, vec![], false, now);
+            c.ingest(1, 0, 1000, false, &draft, vec![], false, later);
+            assert!(c.next_translation(later).is_none());
+            c.ingest(1, 0, 2000, false, &draft, vec![], false, later);
+            if !whisper {
+                assert!(c.next_translation(later).is_none());
+                continue;
+            }
+            assert!(
+                c.next_translation_with_previews(later, false, true)
+                    .is_none()
+            );
+            let work = c.next_translation(later).unwrap();
+            assert_eq!(work.text, format!("{lead}..."));
+            assert!(!work.is_final);
+            assert_eq!(c.views()[0].english, draft);
+            assert!(c.translated(&work, Ok("As before...".into())));
+            let longer = format!("{draft} 훨씬");
+            c.ingest(1, 0, 3000, false, &longer, vec![], false, later);
+            assert!(c.next_translation(later + UPDATE_INTERVAL).is_none());
+            assert_eq!(c.views()[0].korean, "As before...");
+            assert!(c.archive()[0].korean.is_empty());
+            let final_text = format!("{longer} 쉬워졌습니다.");
+            c.ingest(1, 0, 4000, true, &final_text, vec![], false, later);
+            let done = c.next_translation(later + UPDATE_INTERVAL).unwrap();
+            assert!(done.is_final);
+            assert_eq!(done.text, final_text);
+            assert!(c.translated(&done, Ok("The work got easier.".into())));
+            assert_eq!(c.archive()[0].korean, "The work got easier.");
+        }
+    }
+}
+
+#[test]
+fn korean_lead_requires_continuation_and_excludes_sensitive_drafts() {
+    for text in [
+        "설정이 바뀌면서 작업이",
+        "기본 설정이 바뀌면서",
+        "기본 설정이 바뀌면서 한",
+        "기본 설정이 바뀌면서 아니 잠시",
+        "기본 설정이 바뀌면서 아뇨 다시",
+        "기본 설정이 바뀌면서 정정 다음",
+        "오늘 한 가지만 말씀드리면",
+        "지금 이 메시지만 골라서",
+        "문을 열지 않으면서 자동으로",
+        "저장하면 바로 바뀌는데 작업이",
+        "사람이 두 명인데 설정을",
+        "최대 10분이 걸리는데 지금은",
+        "Alex 팀이 변경하면서 다음은",
+        "앞서 말한 것처럼 취소하는",
+        "지금 무엇을 보십니까 다음",
+    ] {
+        assert_eq!(agreed_korean_lead(text, text), None, "{text}");
+    }
+    assert_eq!(
+        agreed_korean_lead("기본 설정이 바뀌면서도", "기본 설정이 바뀌면서 작업이"),
+        None
+    );
+    assert_eq!(
+        agreed_korean_lead("기본 설정이 바뀌면서 아뇨", "기본 설정이 바뀌면서 작업이"),
+        None
+    );
+    assert_eq!(
+        agreed_korean_lead("기본 설정이 바뀌면서", "기본 속도가 바뀌면서 작업이"),
+        None
+    );
+    assert_eq!(
+        agreed_korean_lead("기본 설정이 바뀌면서 설정을", "기본 설정이 바뀌면서 작업이"),
+        None
+    );
+}
+
+#[test]
+fn a_correction_retracts_an_unchanged_lead_at_every_stage() {
+    let now = Instant::now();
+    let later = now + UPDATE_INTERVAL;
+    let lead = "화면이 다시 켜지면서";
+    let draft_text = format!("{lead} 설정이");
+    for (started, visible) in [(false, false), (true, false), (true, true)] {
+        for change in [
+            "아니 잠시만",
+            "정정 다음",
+            "취소",
+            "다시 말할게요",
+            "아뇨",
+            "꺼짐",
+            "",
+        ] {
+            let mut c = whisper_captions();
+            draft(&mut c, now, 1000, &draft_text);
+            draft(&mut c, later, 2000, &draft_text);
+            let work = started.then(|| c.next_translation(later).unwrap());
+            let reply = "As the screen turns back on...";
+            if visible {
+                assert!(c.translated(work.as_ref().unwrap(), Ok(reply.into())));
+            }
+            match change {
+                "" => {
+                    c.invalidate_preview(InputSource::System, 1, "");
+                }
+                "꺼짐" => draft(&mut c, later, 3000, "화면이 다시 꺼지면서 설정이"),
+                suffix => draft(&mut c, later, 3000, &format!("{lead} {suffix}")),
+            }
+            if !visible && let Some(work) = work {
+                assert!(!c.translated(&work, Ok(reply.into())));
+            }
+            assert!(c.views()[0].korean.is_empty());
+            assert!(c.next_translation(later + UPDATE_INTERVAL).is_none());
+            let final_text = "화면이 다시 꺼지면서 설정이 사라졌어요.";
+            c.ingest(1, 0, 4000, true, final_text, vec![], false, later);
+            assert_eq!(
+                c.next_translation(later + UPDATE_INTERVAL).unwrap().text,
+                final_text
+            );
+        }
+    }
+}
+
+#[test]
+fn only_a_matching_demonstrative_can_contract_in_a_visible_lead() {
+    let now = Instant::now();
+    let later = now + UPDATE_INTERVAL;
+    let mut c = whisper_captions();
+    draft(&mut c, now, 1000, "저희가 그러한 자료를 보면서 이전에");
+    draft(
+        &mut c,
+        later,
+        2000,
+        "저희가 그러한 자료를 보면서 이전에 김 선생님이",
+    );
+    let lead = c.next_translation(later).unwrap();
+    assert_eq!(lead.text, "저희가 그러한 자료를 보면서...");
+    let result = "As we look at those materials...";
+    assert!(c.translated(&lead, Ok(result.into())));
+    draft(
+        &mut c,
+        later,
+        3000,
+        "저희가 그런 자료를 보면서 이전에 김 선생님이 작업한",
+    );
+    assert_eq!(c.views()[0].korean, result);
+    assert!(c.next_translation(later + UPDATE_INTERVAL).is_none());
+    draft(
+        &mut c,
+        later,
+        4000,
+        "저희가 이런 자료를 보면서 이전에 김 선생님이 작업한",
+    );
+    assert!(c.views()[0].korean.is_empty());
+    for (long, short) in [("이러한", "이런"), ("그러한", "그런"), ("저러한", "저런")]
+    {
+        let prefix = format!("{long} 말을 들으면서");
+        let revised = format!("{short} 말을 들으면서");
+        assert!(retains_lead(&prefix, &revised, true));
+        assert!(retains_lead(&revised, &prefix, true));
+        assert!(!retains_lead(&prefix, &revised, false));
+        assert!(!retains_lead(
+            &prefix,
+            &format!("{revised} 아니 잠깐"),
+            true
+        ));
+        assert!(!retains_lead(&prefix, &format!("{revised}도"), true));
+        assert!(!retains_lead(&prefix, short, true));
+    }
+}
+
+#[test]
+fn stopping_skips_new_queued_and_in_flight_leads_but_keeps_final_work() {
+    let now = Instant::now();
+    let later = now + UPDATE_INTERVAL;
+    let base = "설정이 다시 바뀌면서 자료가";
+    let full = format!("{base} 사라졌습니다.");
+    for stage in 0..4 {
+        let mut c = whisper_captions();
+        draft(&mut c, now, 1000, base);
+        if stage == 0 {
+            c.finish_leads();
+        }
+        draft(&mut c, later, 2000, &format!("{base} 모두"));
+        let work = (stage >= 2).then(|| c.next_translation(later).unwrap());
+        let reply = "As the settings change...";
+        if stage == 3 {
+            assert!(c.translated(work.as_ref().unwrap(), Ok(reply.into())));
+        }
+        c.finish_leads();
+        assert!(c.next_translation(later).is_none());
+        if stage == 2 {
+            assert!(!c.translated(work.as_ref().unwrap(), Ok(reply.into())));
+        }
+        assert_eq!(c.views()[0].korean, if stage == 3 { reply } else { "" });
+        c.ingest(1, 0, 3000, true, &full, vec![], false, later);
+        assert_eq!(
+            c.next_translation(later + UPDATE_INTERVAL).unwrap().text,
+            full
+        );
+    }
+}
+
+#[test]
+fn an_in_flight_lead_does_not_discard_the_first_full_sentence() {
+    let now = Instant::now();
+    let later = now + UPDATE_INTERVAL;
+    let mut c = whisper_captions();
+    draft(&mut c, now, 1000, "설정이 다시 바뀌면서 자료가");
+    draft(&mut c, later, 2000, "설정이 다시 바뀌면서 자료가 모두");
+    let lead = c.next_translation(later).unwrap();
+    let full = "설정이 다시 바뀌면서 자료가 모두 사라집니다";
+    draft(&mut c, later, 3000, full);
+    draft(&mut c, later, 4000, full);
+    assert!(c.translated(&lead, Ok("As the settings change...".into())));
+    assert_eq!(
+        c.next_translation(later + UPDATE_INTERVAL).unwrap().text,
+        full
+    );
+}
+
+#[test]
+fn a_queued_lead_survives_growth_but_not_a_corrected_final() {
+    let now = Instant::now();
+    let later = now + UPDATE_INTERVAL;
+    let mut c = whisper_captions();
+    draft(&mut c, now, 1000, "화면이 다시 켜지면서 설정이");
+    draft(&mut c, later, 2000, "화면이 다시 켜지면서 설정이 모두");
+    assert!(
+        c.next_translation_with_previews(later, false, true)
+            .is_none()
+    );
+    draft(&mut c, later, 3000, "화면이 다시 켜지면서 설정이 모두 다시");
+    let lead = c.next_translation(later).unwrap();
+    assert_eq!(lead.text, "화면이 다시 켜지면서...");
+    assert!(c.translated(&lead, Ok("As the screen turns back on...".into())));
+    let first = "화면이 다시 켜지면서 설정이 모두 초기화됐어요.";
+    c.ingest(1, 0, 4000, true, first, vec![], false, later);
+    assert!(!c.views()[0].korean.is_empty());
+    let pending = c.next_translation(later + UPDATE_INTERVAL).unwrap();
+    let corrected = "화면이 다시 꺼지면서 설정이 모두 초기화됐어요.";
+    c.ingest(1, 0, 4000, true, corrected, vec![], false, later);
+    assert!(c.views()[0].clear_translation);
+    assert!(c.views()[0].korean.is_empty());
+    assert!(!c.translated(&pending, Ok("Obsolete.".into())));
+    let current = c.next_translation(later + UPDATE_INTERVAL).unwrap();
+    assert_eq!(current.text, corrected);
+    c.translated(&current, Err("No translation".into()));
+    assert!(c.views()[0].korean.is_empty());
+    assert!(c.archive()[0].korean.is_empty());
+}
+
+#[test]
+fn whisper_lead_yields_to_the_first_agreed_predicate() {
+    let now = Instant::now();
+    let mut c = whisper_captions();
+    let mut assembler = crate::sentences::SentenceAssembler::default();
+    assembler.english_target = true;
+    let mut push = |c: &mut Captions, ms, text: &str| {
+        let when = now + Duration::from_millis(ms);
+        let piece = Piece {
+            id: 1,
+            start_ms: 0,
+            end_ms: ms as i64,
+            finality: Finality::Draft,
+            text: text.to_string(),
+        };
+        for row in assembler.push(piece, when) {
+            c.ingest_piece(InputSource::System, &row, vec![], false, when);
+        }
+        c.next_translation(when)
+    };
+    assert!(push(&mut c, 1000, "설정이 다시 바뀌면서 자료가").is_none());
+    let lead = push(&mut c, 2000, "설정이 다시 바뀌면서 자료가 모두").unwrap();
+    assert_eq!(lead.text, "설정이 다시 바뀌면서...");
+    assert!(c.translated(&lead, Ok("As the settings change...".into())));
+    let full = "설정이 다시 바뀌면서 자료가 모두 사라집니다";
+    assert!(push(&mut c, 3000, full).is_none());
+    assert_eq!(push(&mut c, 4000, full).unwrap().text, full);
+}
+
 #[test]
 fn agreed_korean_predicate_previews_once_without_altering_the_transcript() {
     let now = Instant::now();
@@ -2700,7 +3002,7 @@ fn hidden_korean_correction_cancels_work_and_requires_fresh_agreement() {
                 captions.ingest_piece(source, &piece, vec![], false, now);
             }
             if let Some(id) = a.invalidated_preview() {
-                captions.invalidate_preview(source, id);
+                captions.invalidate_preview(source, id, &a.pending_text());
             }
         };
         let later = now + UPDATE_INTERVAL;
