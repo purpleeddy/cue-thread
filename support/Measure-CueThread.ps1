@@ -212,7 +212,9 @@ function Get-CueSample($Job, $Id) {
         throw 'bad measurement'
     }
     $sample.asr_ratio = $m.asr_ratio
-    if ($m.content_issue -is [string] -and $m.content_issue -cin @('recognition','translation','both')) {
+    if ($null -ne $m.content_issue) {
+        if (!$m.content_warning -or $m.content_issue -isnot [string] -or
+            $m.content_issue -cnotin @('recognition','translation','both')) { throw 'bad content issue' }
         $sample.content_issue = $m.content_issue
     }
     return $sample

@@ -16,15 +16,30 @@ if ($useRoute) {
     $Recognition = $Recognition.ToLowerInvariant()
     if ($Recognition -eq $Target) { throw 'Choose auto or a source language different from the target.' }
 }
-if ([string]::IsNullOrWhiteSpace($Exe)) {
-    $Exe = Join-Path $env:LOCALAPPDATA 'Programs/CueThread/CueThread.exe'
+$report = [ordered]@{
+    stage='exe_unavailable'
+    os=[Environment]::OSVersion.Version.ToString()
+    is64BitOS=[Environment]::Is64BitOperatingSystem
+    appVersion=$null
+    hasResources=$null
+    window=@{status='skipped'}
+    models=@{status='skipped'}
 }
-if (!(Test-Path -LiteralPath $Exe -PathType Leaf)) {
-    throw 'CueThread.exe not found. For portable or custom installs, supply -Exe with its full path.'
+try {
+    if ([string]::IsNullOrWhiteSpace($Exe)) {
+        $Exe = Join-Path $env:LOCALAPPDATA 'Programs/CueThread/CueThread.exe'
+    }
+    $app = Get-Item -LiteralPath $Exe
+    if ($app -isnot [IO.FileInfo] -or $app.Name -ine 'CueThread.exe' -or
+        ($app.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'wrong app' }
+    $report.appVersion = $app.VersionInfo.ProductVersion
+    $report.hasResources = Test-Path -LiteralPath (Join-Path $app.DirectoryName 'resources') -PathType Container
+    if (Get-Process -Name CueThread -ErrorAction SilentlyContinue) { $report.stage = 'app_running'; throw 'busy' }
+} catch {
+    # File errors can include the user's home directory. Neither probe ran.
+    $report | ConvertTo-Json -Depth 5
+    return
 }
-$app = Get-Item -LiteralPath $Exe
-if ($app.Name -ne 'CueThread.exe' -or $app.PSIsContainer) { throw 'Expected CueThread.exe' }
-if (Get-Process -Name CueThread -ErrorAction SilentlyContinue) { throw 'Close CueThread first.' }
 
 # These fields must never carry engine output, paths or exception text, even
 # when reading a report from a different app version.
@@ -149,15 +164,9 @@ $stage = if ($window.webview2Error) { 'check_webview2' }
         else { 'check_live_input_and_latency' }
     }
 
-$report = [ordered]@{
-    stage=$stage
-    os=[Environment]::OSVersion.Version.ToString()
-    is64BitOS=[Environment]::Is64BitOperatingSystem
-    appVersion=$app.VersionInfo.ProductVersion
-    hasResources=(Test-Path -LiteralPath (Join-Path $app.DirectoryName 'resources') -PathType Container)
-    window=$window
-    models=$models
-}
+$report.stage = $stage
+$report.window = $window
+$report.models = $models
 # Keep the existing stage and exit statuses for earlier consumers. Only
 # promote a model diagnosis for the assessed, current installation.
 if ($window.status -ne 0 -or $models.status -ne 0) {

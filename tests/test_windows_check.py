@@ -15,9 +15,10 @@ SCRIPT = Path(__file__).resolve().parents[1] / "support" / "Check-CueThread.ps1"
 class DiagnosticTests(unittest.TestCase):
     def probe(self, stage, *, active="light", window=0, model=0, error="", trial="",
               folder=True, malformed=False, tiers=None, recommended="", available=None, alternative="",
-              memory_saver="", options="", arguments="", context=None, report=None, **profile):
+              memory_saver="", options="", arguments="", context=None, report=None,
+              running=False, exe_name="CueThread.exe", linked=False, **profile):
         with tempfile.TemporaryDirectory() as root:
-            exe = Path(root) / "Programs/CueThread/CueThread.exe"
+            exe = Path(root) / "Programs/CueThread" / exe_name
             exe.parent.mkdir(parents=True)
             exe.write_text("""#!/bin/sh
 echo "$*" >> called
@@ -28,6 +29,8 @@ case "$1" in
 esac
 """)
             exe.chmod(0o700)
+            if linked:
+                exe.symlink_to(exe.rename(exe.with_name("Other.exe")))
             row = dict(id="light", installed=True, slow=False, first_ms=1200, final_ms=400,
                        asr_ratio=0.23, suitability="measured_good", detail="private",
                        error="private", failure_message="private", transcript="private", path=root)
@@ -44,7 +47,8 @@ esac
             scan.update(report or {})
             result = subprocess.run(
                 ["pwsh", "-NoProfile", "-NonInteractive", "-Command",
-                 "function Get-Process { }; & $env:CHECK_SCRIPT " + options],
+                 ("function Get-Process { 1 }; " if running else "function Get-Process { }; ")
+                 + "& $env:CHECK_SCRIPT " + options],
                 env={**os.environ, "CHECK_SCRIPT": str(SCRIPT), "LOCALAPPDATA": root, "POWERSHELL_TELEMETRY_OPTOUT": "1",
                      "POWERSHELL_UPDATECHECK": "Off", "WINDOW": str(window), "MODEL": str(model),
                      "REPORT": "broken" if malformed else json.dumps(scan), "MESSAGE": error},
@@ -55,9 +59,29 @@ esac
             self.assertEqual(json.loads(result.stdout)["stage"], stage)
             for key in ("private", "secret", root):
                 self.assertNotIn(key, result.stdout)
-            self.assertEqual((exe.parent / "called").read_text().splitlines(),
-                             ["--check-window"] + ([] if window else ["--model-report" + arguments]))
+            called = exe.parent / "called"
+            if stage in ("exe_unavailable", "app_running"):
+                self.assertFalse(called.exists())
+                self.assertEqual(result.stderr, "")
+            else:
+                self.assertEqual(called.read_text().splitlines(),
+                                 ["--check-window"] + ([] if window else ["--model-report" + arguments]))
             return json.loads(result.stdout)
+
+    def test_preflight_redacts_paths_and_skips_both_probes(self):
+        for stage, settings in [
+            ("exe_unavailable", dict(exe_name="Other.exe")),
+            ("exe_unavailable", dict(exe_name="Other.exe",
+                                     options='-Exe "$env:LOCALAPPDATA/Programs/CueThread/Other.exe"')),
+            ("exe_unavailable", dict(options='-Exe "$env:LOCALAPPDATA/private [missing]/CueThread.exe"')),
+            ("exe_unavailable", dict(linked=True)),
+            ("app_running", dict(running=True)),
+        ]:
+            with self.subTest(stage=stage, settings=settings):
+                data = self.probe(stage, **settings)
+                self.assertEqual(data["window"], {"status": "skipped"})
+                self.assertEqual(data["models"], {"status": "skipped"})
+                self.assertNotIn("failure_stage", data)
 
     def test_route_requires_the_requested_record_in_the_model_report(self):
         for options, target, mode in (("-Target EN", "en", "auto"), ("-Recognition Auto", "ko", "auto"),

@@ -23,8 +23,8 @@
 .\Check-CueThread.ps1 -Target ko -Recognition en -Inputs 2
 ~~~
 
-신뢰할 수 있는 CueThread 실행 파일만 지정하세요.
-이 도구는 창 표시 검사(`--check-window`)와 설치된 모델 상태 조회(`--model-report`)를 순서대로 실행합니다. 창 검사에 실패하면 모델 조회는 건너뜁니다.
+신뢰할 수 있는 CueThread 실행 파일만 지정하세요. 실행 파일을 확인할 수 없거나 앱이 이미 실행 중이면 `window.status`와 `models.status`가 모두 `skipped`로 표시됩니다. 이때는 두 검사를 진행하지 않습니다.
+준비가 끝나면 창 표시 검사(`--check-window`)와 설치된 모델 상태 조회(`--model-report`)를 순서대로 실행합니다. 창 검사에 실패하면 모델 조회는 건너뜁니다.
 모델을 받거나 선택을 바꾸지 않습니다. 음성을 녹음하거나 새로 번역 속도를 측정하지도 않습니다.
 출력은 로컬 창에서만 보입니다. 외부에 자동으로 전송하지 않습니다.
 앱 버전, 운영체제, 컴퓨터 사양과 모델 상태가 포함되므로 공유 전 확인하세요.
@@ -39,6 +39,8 @@
 
 | stage | 다음 단계 |
 |---|---|
+| `exe_unavailable` | 실행 파일을 확인하지 못했습니다. 설치 위치와 읽기 권한을 확인하세요. 포터블은 ZIP 전체를 풀고 `-Exe`에 바로 가기나 링크 대신 실제 `CueThread.exe`의 전체 경로를 지정하세요. |
+| `app_running` | CueThread가 실행 중입니다. 작업을 저장하고 앱을 완전히 종료한 뒤 다시 검사하세요. |
 | `check_webview2` | WebView2 관련 오류입니다. Windows의 설치된 앱에서 Microsoft Edge WebView2 Runtime을 확인하세요. |
 | `window_failed` | 앱 창 검사에 실패했습니다. 포터블 ZIP 전체를 풀었는지, resources 폴더가 있는지 확인하세요. |
 | `language_options_unavailable` | 요청한 언어 조건을 확인할 수 없습니다. 언어 옵션을 빼고 실행한 뒤 앱에서 해당 번역 방향의 검사 결과를 확인하세요. |
@@ -155,6 +157,7 @@ Windows 실기와 이전 앱 버전에서는 아직 확인하지 않았습니다
 - `not_installed`는 필요한 파일이 없거나 유효한 설치를 확인할 수 없다는 뜻입니다. `profile_unavailable`이면 앱 버전과 전체 모델 목록을 확인하세요.
 - `-Compare` 결과에는 항상 네 행이 있습니다. 준비 단계에서 멈추면 기준 행에 `not_run`이 표시됩니다. 기준 구성의 측정 결과가 없으면 나머지 행은 `baseline_required`입니다. 비교 도중 중단하면 이후 행은 `skipped_after_abort`로 표시됩니다.
 - `test_blocked`는 전체 메모리가 부족한 경우입니다. `test_deferred`이면 다른 작업을 줄이고 여유 메모리와 CPU 부하가 확인될 때 다시 실행하세요. `insufficient_disk`이면 임시 복사 공간을 확인하세요.
-- `verification_failed`, `benchmark_failed`이면 위의 `failure_stage`와 `failure_code` 표를 참고하세요. `invalid_sample`이나 `model_scan_failed`이면 앱 버전과 실행 환경을 확인하세요. `timeout`은 측정 명령의 대기 한도(기본 900초)를 넘은 경우입니다. 이전 측정값을 이번 결과로 표시하지 않습니다.
+- `verification_failed`, `benchmark_failed`이면 위의 `failure_stage`와 `failure_code` 표를 참고하세요. `timeout`은 측정 명령의 대기 한도(기본 900초)를 넘은 경우입니다. 이전 측정값을 이번 결과로 표시하지 않습니다.
+- `invalid_sample`은 측정 결과를 검증할 수 없다는 뜻입니다. 예를 들어 `content_warning`이 `false`인데 `content_issue`에 인식이나 번역 문제가 기록돼 있으면 이 결과를 제외합니다. `invalid_sample`이나 `model_scan_failed`가 나오면 앱 버전과 실행 환경을 확인하세요.
 
 측정 결과에는 실행 파일의 SHA-256과 점검 수치가 포함됩니다. 모델 경로, 원문, 번역문, 원시 오류 문구는 제외합니다. 외부로 전송하지 않습니다. 실제 입력과 긴 회의의 자막 지연은 별도로 확인하세요. 스크립트의 분기와 파일 정리는 PowerShell 7과 모의 앱으로 검사했습니다. Windows 실기에서의 측정은 아직 필요합니다.

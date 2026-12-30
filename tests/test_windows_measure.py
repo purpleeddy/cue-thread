@@ -294,10 +294,23 @@ class MeasurementTests(unittest.TestCase):
                             (dict(job=dict(reused_measurement=True)), "invalid_sample"),
                             (dict(sample=dict(first_ms="PRIVATE")), "invalid_sample"),
                             (dict(sample=dict(final_asr_ms=800)), "invalid_sample"),
-                            (dict(sample=dict(slow=True, limited=True, content_issue="PRIVATE")), "sample_warning")]:
+                            (dict(sample=dict(slow=True, limited=True)), "sample_warning")]:
             data = self.run_kit(**case)
             self.assertEqual(data["profiles"][0]["stage"], stage, data)
             self.assertNotEqual(data["stage"], "sample_ok")
+
+    def test_content_issue_requires_a_warning_and_a_known_category(self):
+        self.weights(self.tester)
+        for warning, issue in [(False, "recognition"), (True, "PRIVATE"), (True, ["translation"])]:
+            data = self.run_kit("-Compare", sample=dict(content_warning=warning, content_issue=issue))
+            self.assertEqual(data["stage"], "incomplete")
+            self.assertEqual(data["profiles"][0]["stage"], "invalid_sample")
+            self.assertNotIn("sample", data["profiles"][0])
+            self.assertEqual(self.runs, ["wsmall_hy18q4"])
+        for issue in (None, "recognition", "translation", "both"):
+            data = self.run_kit(sample=dict(content_warning=True, content_issue=issue))
+            self.assertEqual(data["stage"], "sample_warning")
+            self.assertEqual(data["profiles"][0]["sample"].get("content_issue"), issue)
 
     def test_active_app_foreign_store_and_symlinks_are_not_written(self):
         self.assertEqual(self.run_kit(running=True)["stage"], "app_running")
