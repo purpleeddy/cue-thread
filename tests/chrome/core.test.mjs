@@ -558,6 +558,20 @@ test('only a rejected final amount gets a retry, checked against the original', 
   }
 });
 
+test('foreign-only drafts cannot flash or confirm a stale English or Korean line', () => {
+  for (const target of ['en', 'ko']) {
+    const session = core(target);
+    const draft = { id: 1, start: 0, end: 1200, mode: 0 };
+    assert.deepEqual(session.assemble({ ...draft, text: '我啊. .' }), []);
+    const valid = { ...draft, text: 'API v2.1로 배포합니다.' };
+    const expected = core(target).assemble(valid);
+    assert.ok(expected[0].source_text.startsWith('API'));
+    assert.deepEqual(session.assemble(valid), expected);
+    assert.deepEqual(session.assemble({ ...draft, mode: 1, text: '嗯。' }), [{ type: 'remove', id: '1' }]);
+    assert.deepEqual(session.assemble({ mode: 3, end: 1800 }), []);
+  }
+});
+
 test('isolated sessions, withdrawn drafts and repeated decoding loops', () => {
   const a = core('en'), b = core('en');
   const phrase = '사용할 수 있는 기기 중에서 가장 빠른 기기를 생각해보니 ';

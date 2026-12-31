@@ -76,6 +76,46 @@ impl Run {
 }
 
 impl History {
+    // A short Korean reply may turn into a similar-sounding English name
+    // after the pause. Recheck at a different boundary without a language
+    // prompt. A confident final also needs an agreeing earlier draft.
+    pub(in crate::recognizer::streaming) fn short_reply<M: Model>(
+        &self,
+        model: &mut M,
+        audio: &[f32],
+        text: &str,
+        uncertain: bool,
+        decodes: &mut usize,
+    ) -> Option<String> {
+        if !(RATE / 5..=3 * FIRST).contains(&audio.len())
+            || (!uncertain && self.0.is_empty())
+            || !text.contains(|c: char| c.is_ascii_alphabetic())
+            || !crate::translation::latin_only(text)
+        {
+            return None;
+        }
+        let margin = 8 * FRAME; // 160 ms
+        let end = audio.iter().rposition(|s| s.abs() > 0.001)? + 1;
+        let mut padded;
+        let clip = if end + 2 * margin <= audio.len() {
+            &audio[..end + margin]
+        } else if uncertain {
+            padded = Vec::with_capacity(margin + audio.len());
+            padded.resize(margin, 0.);
+            padded.extend_from_slice(audio);
+            &padded
+        } else {
+            return None;
+        };
+        *decodes += 1;
+        let mut state = M::State::default();
+        let reply = model.decode(&mut state, clip, "", None, 32).ok()?;
+        if M::uncertain_language(&state) || short_korean(&reply, 1)? == 0 {
+            return None;
+        }
+        (uncertain || self.0.iter().any(|r| korean(&reply).eq(r.spoken.chars()))).then_some(reply)
+    }
+
     pub(in crate::recognizer::streaming) fn observe(&mut self, text: &str, end: usize) {
         if !(FIRST..=MAX_SAMPLES).contains(&end) {
             return;

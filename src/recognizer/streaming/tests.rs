@@ -124,7 +124,12 @@ fn backlog_and_experimental_cadence_are_per_turn_and_preserve_all_samples() {
 fn wrong_script_replays_early_automatic_speech_only_once() {
     let guard = Guard::new("", false, true).unwrap();
     for s in [
-        "嗯。",
+        "응.",
+        "네, API는 v2.1이에요.",
+        "É.",
+        "ㄴ",
+        "C++",
+        "1.2.3",
         "오늘 大韓民國",
         "Example 中文測試",
         "삼성 สวัสดี",
@@ -133,8 +138,17 @@ fn wrong_script_replays_early_automatic_speech_only_once() {
     ] {
         assert!(!guard.wrong_script(s, 8000));
     }
-    for s in ["สวัสดี", "Пример", "こんにちは", "مرحبا", "你好世界"]
-    {
+    for s in [
+        "我啊. .",
+        "嗯。",
+        "え。",
+        "係係。",
+        "สวัสดี",
+        "Пример",
+        "こんにちは",
+        "مرحبا",
+        "你好世界",
+    ] {
         assert!(guard.wrong_script(s, 8000));
         assert!(!guard.wrong_script(s, 48_001));
     }
@@ -165,6 +179,47 @@ fn wrong_script_replays_early_automatic_speech_only_once() {
     assert!(e.lanes[1].as_ref().unwrap().language.is_none());
     e.discard(1);
     assert!(e.lanes[1].is_none());
+}
+
+#[test]
+fn short_foreign_drafts_wait_for_more_audio_or_one_final_recheck() {
+    for finish in [false, true] {
+        let mut e = Streaming::new(
+            Fake {
+                plain: Some("我啊. ."),
+                ..Default::default()
+            },
+            true,
+        );
+        e.start(1, "", false).unwrap();
+        let draft = e.append(1, &[0.; FIRST], false, false).unwrap();
+        assert!(draft.text.is_empty() && draft.stable.is_empty() && !draft.rejected);
+        assert_eq!(draft.chunks, 1);
+        e.model.plain = Some(if finish { "나야." } else { "I am here." });
+        let tail = if finish { &[][..] } else { &[0.; FIRST][..] };
+        let result = e.append(1, tail, true, false).unwrap();
+        assert!(!result.rejected);
+        assert_eq!(result.text, e.model.plain.unwrap());
+        assert_eq!(result.chunks, 1);
+        let last = e.model.calls.last().unwrap();
+        assert_eq!(last.0, FIRST + tail.len());
+        assert_eq!(last.2.as_deref(), finish.then_some("Korean"));
+    }
+}
+
+#[test]
+fn unconfirmed_one_character_retry_cannot_become_a_caption() {
+    let mut e = Streaming::new(
+        Fake {
+            plain: Some("嗯。"),
+            ..Default::default()
+        },
+        true,
+    );
+    e.start(0, "", false).unwrap();
+    let end = e.append(0, &[0.; 5100], true, false).unwrap();
+    assert!(end.rejected && end.text.is_empty() && end.stable.is_empty());
+    assert_eq!(end.chunks, 2);
 }
 
 #[test]
@@ -483,4 +538,63 @@ fn unstable_language_header_hides_only_early_automatic_drafts() {
         fixed.append(0, &[0.; FIRST], false, false).unwrap().text,
         "A short utterance."
     );
+}
+
+#[test]
+fn weak_language_choice_allows_one_unprompted_check_when_caught_up() {
+    struct Reply {
+        confirmed: bool,
+        checks: usize,
+    }
+    impl Model for Reply {
+        type State = bool;
+        fn uncertain_language(state: &bool) -> bool {
+            *state
+        }
+        fn decode(
+            &mut self,
+            weak: &mut bool,
+            pcm: &[f32],
+            context: &str,
+            language: Option<&str>,
+            limit: usize,
+        ) -> Result<String> {
+            if limit == 256 {
+                *weak = true;
+                return Ok("Last.".into());
+            }
+            assert_eq!((limit, context, language, *weak), (32, "", None, false));
+            assert_eq!(pcm.len(), FIRST + 2560);
+            assert!(pcm[..2560].iter().all(|s| *s == 0.));
+            assert!(pcm[2560..].iter().all(|s| *s == 0.2));
+            self.checks += 1;
+            *weak = !self.confirmed;
+            Ok("마지막입니다.".into())
+        }
+    }
+    for (confirmed, behind, context, rechecks) in [
+        (true, false, "", 1),
+        (false, false, "", 1),
+        (true, true, "", 0),
+        (true, false, "API", 0),
+    ] {
+        let mut e = Streaming::new(
+            Reply {
+                confirmed,
+                checks: 0,
+            },
+            true,
+        );
+        e.start(0, context, false).unwrap();
+        let final_ = e.append(0, &[0.2; FIRST], true, behind).unwrap();
+        assert_eq!(e.model.checks, rechecks);
+        assert_eq!(final_.chunks, 1 + rechecks);
+        if rechecks == 1 && confirmed {
+            assert_eq!(final_.text, "마지막입니다.");
+            assert!(!final_.uncertain_language);
+        } else {
+            assert_eq!(final_.text, "Last.");
+            assert!(final_.uncertain_language);
+        }
+    }
 }

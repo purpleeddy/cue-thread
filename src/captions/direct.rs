@@ -1,4 +1,5 @@
 use super::{Caption, Captions, Finality, InputSource, Instant};
+use crate::translation::foreign_script;
 
 // These are emergency bounds, not the ordinary caption cadence.
 const BLOCK_CHARS: usize = 320;
@@ -51,6 +52,17 @@ fn split_streamed_word(draft: &str, value: &str, times: &[i64]) -> bool {
 }
 
 impl Stream {
+    // Keep provisional deltas for corrections without pairing a spurious
+    // interjection (or its timestamps) with the other stream.
+    fn visible(&self) -> (&str, &[i64]) {
+        if foreign_script(&self.text[self.final_bytes..]) {
+            let text = &self.text[..self.final_bytes];
+            (text, &self.times[..width(text)])
+        } else {
+            (&self.text, &self.times)
+        }
+    }
+
     fn update(&mut self, done: bool, text: &str, original: bool, ms: i64) -> bool {
         if !done {
             self.text.push_str(text);
@@ -79,6 +91,7 @@ impl Stream {
         } else {
             value
         };
+        let word = if foreign_script(word) { "" } else { word };
         let glue = !self.text[..self.final_bytes].is_empty()
             && !word.is_empty()
             && !word.starts_with(['.', ',', '!', '?', '。', '，'])
@@ -286,12 +299,14 @@ impl DirectRows {
         let mut start = *self.start.get_or_insert(self.last);
         loop {
             let (s, t) = (&self.original, &self.translation);
-            let (left, right) = (&s.text[si..], &t.text[ti..]);
+            let (original, times) = s.visible();
+            let (translation, translated_times) = t.visible();
+            let (left, right) = (&original[si..], &translation[ti..]);
             if left.trim().is_empty() && right.trim().is_empty() {
                 break;
             }
-            let st = &s.times[width(&s.text[..si])..];
-            let tt = &t.times[width(&t.text[..ti])..];
+            let st = &times[width(&original[..si])..];
+            let tt = &translated_times[width(&translation[..ti])..];
             let switch = language_break(left, st, right, tt, c.english_target);
             let split = paired_cut(left, st, right, tt, &self.lag).filter(|(x, y)| {
                 switch.as_ref().is_none_or(|boundary| {
@@ -321,7 +336,7 @@ impl DirectRows {
                     && left.trim().ends_with(['?', '？']) == right.trim().ends_with(['?', '？'])
                     && compatible(left.trim(), right.trim())
                     && st.last().unwrap().abs_diff(*tt.last().unwrap()) <= 4500);
-            let (mut a, mut b) = (s.text.len(), t.text.len());
+            let (mut a, mut b) = (original.len(), translation.len());
             if let Some((x, y)) = split {
                 a = si + x.byte;
                 b = ti + y.byte;
@@ -406,8 +421,8 @@ impl DirectRows {
 
     pub(crate) fn finish(&mut self, c: &mut Captions) {
         if self.provisional > 0 {
-            self.original.final_bytes = self.original.text.len();
-            self.translation.final_bytes = self.translation.text.len();
+            self.original.final_bytes = self.original.visible().0.len();
+            self.translation.final_bytes = self.translation.visible().0.len();
             self.render(c, c.entries.last().unwrap().source, true, true);
         }
         *self = Self::default();
@@ -419,6 +434,42 @@ mod tests {
     use super::*;
     use crate::captions::CaptionStatus;
     use InputSource::System;
+
+    #[test]
+    fn foreign_deltas_wait_for_correction_without_hiding_the_other_stream() {
+        let mut c = Captions::default();
+        let mut rows = DirectRows::default();
+        for part in ["我", "啊", ". ."] {
+            rows.push(&mut c, System, 100, false, false, part);
+            assert!(c.entries.is_empty());
+        }
+        rows.push(&mut c, System, 200, true, true, "나야.");
+        assert_eq!(c.entries[0].english, "");
+        assert_eq!(c.entries[0].korean, "나야.");
+        rows.push(&mut c, System, 300, false, true, "It's me.");
+        rows.finish(&mut c);
+        let saved = c.archive();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].english, "It's me.");
+        assert_eq!(saved[0].korean, "나야.");
+    }
+
+    #[test]
+    fn foreign_tail_cannot_return_on_stop_or_join_the_next_turn() {
+        for done in [false, true] {
+            let mut c = Captions::default();
+            let mut rows = DirectRows::default();
+            rows.push(&mut c, System, 100, false, true, "Hello.");
+            rows.push(&mut c, System, 200, false, done, "我啊. .");
+            rows.push(&mut c, System, 300, true, true, "안녕하세요.");
+            rows.push(&mut c, System, 400, true, done, "嗯。");
+            rows.finish(&mut c);
+            let saved = c.archive();
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0].english, "Hello.");
+            assert_eq!(saved[0].korean, "안녕하세요.");
+        }
+    }
 
     #[test]
     fn overlapping_fragments_replace_only_their_own_drafts() {

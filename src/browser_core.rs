@@ -341,7 +341,11 @@ pub extern "C" fn assemble(
             let Some(text) = b.get(..len).and_then(|buf| std::str::from_utf8(buf).ok()) else {
                 return 0;
             };
-            let mut text = text.to_owned();
+            let mut text = if translation::foreign_script(text) {
+                String::new()
+            } else {
+                text.to_owned()
+            };
             let mut withheld = None;
             if mode < 2 && !text.is_empty() {
                 INPUT.with_borrow_mut(|input| {

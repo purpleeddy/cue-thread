@@ -144,6 +144,23 @@ fn edited_audio_unrelated_drafts_and_stops_follow_current_greedy_predictions() {
                 .is_err()
         );
     }
-    assert_eq!(greedy(&[-2., 1., 1.]).unwrap(), 1);
-    assert!(greedy(&[0., f32::NAN]).is_err());
+    assert_eq!(greedy(&[-2., 1., 1.], false).unwrap(), 1);
+    assert!(greedy(&[0., f32::NAN], false).is_err());
+}
+
+#[test]
+fn only_the_auto_language_name_uses_the_two_language_scores() {
+    let [en, ko] = BILINGUAL;
+    let mut logits = vec![-10.; VOCAB];
+    logits[8453] = 5.;
+    for (i, preferred) in [ko, en].into_iter().enumerate() {
+        logits[preferred] = i as f32;
+        assert_eq!(greedy(&logits, true).unwrap(), preferred);
+        assert_eq!(greedy(&logits, false).unwrap(), 8453);
+    }
+    logits[2240] = 6.;
+    assert_eq!(greedy(&logits, true).unwrap(), 2240);
+    let short = [LANGUAGE, 2240, IM_END];
+    assert!(transcript(&short, true).is_empty());
+    assert_eq!(transcript(&short, false), short);
 }

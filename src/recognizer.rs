@@ -74,6 +74,7 @@ enum Operation {
 struct Transcript {
     text: String,
     rejected: bool,
+    uncertain_language: bool,
     stable: String,
     chunks: usize,
     pending: usize,
@@ -124,7 +125,7 @@ fn invoke(engine: &mut dyn Recognizer, operation: Operation) -> Result<Value> {
     let result = match operation {
         Operation::Recognize { pcm_s16le } => {
             let text = engine.recognize(&pcm(&pcm_s16le, MAX_SAMPLES, false)?)?;
-            if text.trim().is_empty() {
+            if text.trim().is_empty() || crate::translation::foreign_script(&text) {
                 return Err(DECODE_ERROR);
             }
             json!({"text":text.trim()})
@@ -153,19 +154,28 @@ fn invoke(engine: &mut dyn Recognizer, operation: Operation) -> Result<Value> {
             behind,
         } if channel < 2 => {
             let samples = pcm(&pcm_s16le, RATE, finish)?;
-            let t = engine.append(channel, &samples, finish, behind)?;
+            let mut t = engine.append(channel, &samples, finish, behind)?;
             let limit = if t.windowed { MAX_WINDOW_PENDING } else { RATE };
             if t.pending >= limit || (finish && t.pending > 0) {
                 return Err(DECODE_ERROR);
             }
+            // An unsupported final must withdraw any previous draft. Never
+            // let a cached stable prefix reintroduce it in the live pipeline.
+            if crate::translation::foreign_script(&t.text) {
+                t.text.clear();
+                t.rejected = finish;
+            }
             let stable = if finish {
                 &t.text
-            } else if t.text.starts_with(&t.stable) {
+            } else if t.text.starts_with(&t.stable)
+                && !crate::translation::foreign_script(&t.stable)
+            {
                 &t.stable
             } else {
                 ""
             };
             json!({"text":t.text,"stable_text":stable,"is_final":finish,"windowed":t.windowed,
+                "uncertain_language":t.uncertain_language,
                 "decoded_chunks":t.chunks,"pending_samples":t.pending,"rejected":t.rejected})
         }
         _ => return Err(INPUT_ERROR),

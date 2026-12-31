@@ -9,7 +9,7 @@
 
      std::vector<whisper_segment> result_all;
 
-@@ -6808,16 +6809,55 @@
+@@ -6808,16 +6809,50 @@
          }
      }
 
@@ -51,12 +51,7 @@
 +            const int en = whisper_lang_id("en");
 +            const int ko = whisper_lang_id("ko");
 +            if (lang_id != en && lang_id != ko) {
-+                const int preferred = probs[ko] > probs[en] ? ko : en;
-+                const int other = preferred == ko ? en : ko;
-+                // Avoid forcing a language when both scores are weak or close.
-+                if (probs[preferred] >= 0.10f && probs[preferred] >= 4 * probs[other]) {
-+                    lang_id = preferred;
-+                }
++                lang_id = probs[ko] > probs[en] ? ko : en;
 +            }
 +        }
          state->lang_id = lang_id;
@@ -67,7 +62,7 @@
          params.language = whisper_lang_str(lang_id);
 
          WHISPER_LOG_INFO("%s: auto-detected language: %s (p = %f)\n", __func__, params.language, probs[whisper_lang_id(params.language)]);
-@@ -6943,13 +6983,6 @@
+@@ -6943,13 +6978,6 @@
          }
      }
 
@@ -81,7 +76,7 @@
      // these tokens determine the task that will be performed
      std::vector<whisper_token> prompt_init = { whisper_token_sot(ctx), };
 
-@@ -7016,8 +7049,10 @@
+@@ -7016,8 +7044,10 @@
              }
          }
 

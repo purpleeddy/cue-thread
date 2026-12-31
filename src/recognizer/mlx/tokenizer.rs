@@ -229,16 +229,8 @@ impl Tokenizer {
     }
 }
 
-// In auto mode EOS can arrive inside the generated language header, before
-// ASR_TEXT. Match the entire raw sequence so actual speech after the marker
-// (even the same words) is preserved. Forced prompts already carry the header.
 fn incomplete_auto_header(raw: &[usize], language: Option<&str>) -> bool {
-    language.is_none()
-        && !raw.is_empty()
-        && ["English", "Korean"].into_iter().any(|name| {
-            language_tokens(Some(name))
-                .is_ok_and(|header| raw.len() < header.len() && header.starts_with(raw))
-        })
+    language.is_none() && cue_qwen_core::incomplete_header(raw)
 }
 
 #[cfg(test)]

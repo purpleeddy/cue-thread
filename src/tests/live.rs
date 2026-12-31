@@ -538,6 +538,7 @@ impl StreamingModel for MockModel {
                 format!("{source:?}")
             },
             rejected,
+            uncertain_language: false,
             windowed: self.windowed[source.index()],
             stable_text: String::new(),
             is_final: finish,

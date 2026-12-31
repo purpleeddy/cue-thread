@@ -556,6 +556,9 @@ def observe(events, target, counts, timing, quiet, backlog, latest):
                 if removed:
                     visible.pop(index, None)
                 elif text != previous:
+                    # A later correction can hide a wrong-script flash in the saved row.
+                    if any(c.isalpha() for c in text) and not (has_script(text, "ko") or has_script(text, "en")):
+                        counts[field + "_other_script_displays"] += 1
                     repeating = not event["final_input"] and it.runaway_repetition(event, field + "_text")
                     if repeating:
                         counts[field + "_draft_repetitions"] += 1

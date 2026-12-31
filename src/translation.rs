@@ -89,6 +89,14 @@ pub(crate) enum TranslationPass {
     Script,
 }
 
+// A single interjection can be a whole turn. Keep names, mixed Korean
+// and English, and numbers intact instead of editing individual characters.
+pub(crate) fn foreign_script(text: &str) -> bool {
+    static SUPPORTED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{Latin}\p{Hangul}]").unwrap());
+    !text.is_ascii() && !SUPPORTED.is_match(text) && text.contains(char::is_alphabetic)
+}
+
 fn with_english_input<T>(source: &str, translate: impl FnOnce(&str) -> T) -> T {
     let phrases = amount::korean_in_sentence(source);
     let normalized = english::spoken_won(&phrases);

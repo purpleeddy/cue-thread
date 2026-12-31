@@ -108,6 +108,8 @@ def trial_alerts(counts):
         "target_repetition_rows",
         "source_draft_repetitions",
         "target_draft_repetitions",
+        "source_other_script_displays",
+        "target_other_script_displays",
         "source_han_only_rows",
         "target_han_only_rows",
     )

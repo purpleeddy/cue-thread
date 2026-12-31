@@ -253,11 +253,6 @@ pub(super) fn translate_excluding(
     };
     let result = (|| {
         let original = run(&english_context, TranslationPass::Standard)?;
-        let script = unexpected_kana(source, &original, terms);
-        diagnostics.script_detected = script;
-        if script && !verify_final {
-            return Err(SCRIPT_REVIEW.into());
-        }
         let expects_korean = source
             .split_whitespace()
             .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic()))
@@ -267,6 +262,23 @@ pub(super) fn translate_excluding(
             literal_term(source, text, terms, &english_context)
                 || (terms.is_empty() && literal_initialism(source, text))
         };
+        let script_error = |text: &str| {
+            if unexpected_kana(source, text, terms) {
+                Some(SCRIPT_REVIEW)
+            } else if super::foreign_script(text) && !literal(text) {
+                Some(super::INVALID_KOREAN)
+            } else {
+                None
+            }
+        };
+        let error = script_error(&original);
+        let script = error.is_some();
+        diagnostics.script_detected = script;
+        if let Some(reason) = error
+            && !verify_final
+        {
+            return Err(reason.into());
+        }
         let context = if suppress {
             &diagnostics.withheld_context
         } else {
@@ -331,7 +343,7 @@ pub(super) fn translate_excluding(
         );
         if let Ok(candidate) = candidate
             && !candidate.trim().is_empty()
-            && !unexpected_kana(source, &candidate, terms)
+            && script_error(&candidate).is_none()
             && ((!expects_korean && !script)
                 || candidate.chars().any(|c| ('가'..='힣').contains(&c))
                 || literal(&candidate))
@@ -343,8 +355,8 @@ pub(super) fn translate_excluding(
             return Ok(translation_punctuation(source, candidate, verify_final));
         }
         diagnostics.unresolved_duration = omitted;
-        if script {
-            Err(SCRIPT_REVIEW.into())
+        if let Some(reason) = error {
+            Err(reason.into())
         } else if echoed {
             diagnostics.unresolved_echo = true;
             Err(CONTEXT_ECHO_REVIEW.into())

@@ -38,8 +38,8 @@ fn rewind(language: Option<&str>, korean: bool, english_captions: bool) -> usize
 pub(super) trait Model {
     type State: Default;
 
-    // A backend may identify an unstable language declaration separately
-    // from its words. Never discard the audio or suppress a final result.
+    // Keep a weak language choice separate from the words themselves.
+    // A later packet or an independent read may resolve it.
     fn uncertain_language(_state: &Self::State) -> bool {
         false
     }
@@ -253,6 +253,7 @@ impl<M: Model> Recognizer for Streaming<M> {
         }
         let mut chunks = lane.update(&mut self.model, finish)?;
         let mut withhold = false;
+        let mut uncertain = lane.language.is_none() && M::uncertain_language(&lane.state);
         if finish
             && let Some(compound) = lane.compound.take()
             && let Some(recovered) =
@@ -263,7 +264,11 @@ impl<M: Model> Recognizer for Streaming<M> {
         if let Some(guard) = &mut lane.guard {
             let korean = guard.wrong_script(&lane.text, lane.decoded);
             let (copied, isolated) = guard.hint_match(&lane.text);
-            if korean || copied || (finish && isolated) {
+            if korean && !finish && lane.text.matches(char::is_alphabetic).take(3).count() < 3 {
+                // Let the next packet resolve a short sound before forcing
+                // Korean. An empty final flush must still check this audio.
+                withhold = true;
+            } else if korean || copied || (finish && isolated) {
                 // Recompute the decoded prefix in one pass. Replaying every
                 // earlier half-second would stall the other audio input.
                 let language = if korean {
@@ -282,10 +287,22 @@ impl<M: Model> Recognizer for Streaming<M> {
                 fresh.state = M::for_recheck(lane.state);
                 fresh.decode_to(&mut self.model, lane.decoded)?;
                 lane = fresh;
+                uncertain = false;
                 chunks += 1;
             } else if finish {
                 drop(std::mem::take(&mut lane.state));
-                if let Some(recovered) = guard
+                if let Some(recovered) = guard.switch_history.as_ref().and_then(|h| {
+                    h.short_reply(
+                        &mut self.model,
+                        &lane.audio,
+                        &lane.text,
+                        uncertain,
+                        &mut chunks,
+                    )
+                }) {
+                    lane.text = recovered;
+                    uncertain = false;
+                } else if let Some(recovered) = guard
                     .quantity
                     .as_ref()
                     .and_then(|q| q.recover(&mut self.model, &lane.audio, &lane.text, &mut chunks))
@@ -301,7 +318,7 @@ impl<M: Model> Recognizer for Streaming<M> {
             }
         }
         if lane.validate_script
-            && (Guard::foreign_script(&lane.text)
+            && (crate::translation::foreign_script(&lane.text)
                 || (lane.language.is_some() && lane.text.trim().is_empty()))
         {
             // A forced retry can also fail. Do not publish it or keep
@@ -320,11 +337,7 @@ impl<M: Model> Recognizer for Streaming<M> {
         {
             lane.interval = lane.interval.max(interval);
         }
-        if !finish
-            && lane.language.is_none()
-            && lane.decoded < RATE * 3 / 2
-            && M::uncertain_language(&lane.state)
-        {
+        if !finish && lane.decoded < 3 * FIRST && uncertain {
             withhold = true;
             lane.stable.clear();
         }
@@ -332,6 +345,7 @@ impl<M: Model> Recognizer for Streaming<M> {
             // An empty flush already returns the cached hypothesis. If
             // the last actual prediction was blank, withdraw older drafts.
             rejected: finish && lane.text.trim().is_empty(),
+            uncertain_language: finish && uncertain && lane.decoded <= 3 * FIRST,
             text: if withhold {
                 String::new()
             } else {

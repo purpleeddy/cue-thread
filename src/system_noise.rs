@@ -497,6 +497,22 @@ mod late_onset_tests {
     }
 
     #[test]
+    fn uncertain_language_checks_the_full_short_onset_even_on_empty_flush() {
+        for speech in [None, Some(true), Some(false)] {
+            let mut onset = LateOnset::default();
+            assert!(onset.allows(&[1; 8000], "", |_| panic!()));
+            assert!(onset.allows(&[2; 8000], "", |_| panic!()));
+            onset.require_voice();
+            let allowed = onset.allows(&[], "Thank you.", |pcm| {
+                assert_eq!(pcm.len(), 16000);
+                assert_eq!((pcm[0], pcm[15999]), (1, 2));
+                speech
+            });
+            assert_eq!(allowed, speech != Some(false));
+        }
+    }
+
+    #[test]
     fn withhold_music_until_new_speech_without_forgetting_onset() {
         let mut late = LateOnset::default();
         for _ in 0..4 {

@@ -52,6 +52,8 @@ pub struct StreamTranscript {
     pub is_final: bool,
     /// A guard explicitly ruled out this draft. Ordinary empty flushes keep it.
     pub rejected: bool,
+    /// A short automatic final still depends on a language fallback.
+    pub uncertain_language: bool,
     pub decoded_chunks: u64,
     pub windowed: bool,
     pub pending_samples: usize,
@@ -958,6 +960,7 @@ fn parse_stream_result(result: &Value, finish: bool) -> Result<StreamTranscript,
         text,
         is_final,
         rejected,
+        uncertain_language: result["uncertain_language"] == true,
         decoded_chunks,
         windowed,
         pending_samples: pending_samples as usize,

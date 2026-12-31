@@ -7,7 +7,10 @@ mod mel;
 mod vocabulary;
 pub use checkpoint::{Architecture, Dtype, Shard};
 pub use mel::{BINS, Mel, MelCache};
-pub use vocabulary::{ASR_TEXT, END_OF_TEXT, IM_END, PREFIX, SUFFIX, Vocabulary, language_tokens};
+pub use vocabulary::{
+    ASR_TEXT, BILINGUAL, END_OF_TEXT, IM_END, LANGUAGE, PREFIX, SUFFIX, Vocabulary,
+    incomplete_header, language_tokens, other_language,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 

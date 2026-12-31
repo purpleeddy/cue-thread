@@ -53,26 +53,9 @@ impl Guard {
         })
     }
     pub(super) fn wrong_script(&self, text: &str, samples: usize) -> bool {
-        self.bilingual && samples <= RATE * 3 && Self::foreign_script(text)
+        self.bilingual && samples <= RATE * 3 && crate::translation::foreign_script(text)
     }
 
-    pub(super) fn foreign_script(text: &str) -> bool {
-        !text.chars().any(|c| c.is_ascii_alphabetic() || hangul(c))
-            && text
-                .chars()
-                // In English/Korean mode a long run in a third script can
-                // lock the streaming decoder into that script for the turn.
-                .filter(|&c| {
-                    matches!(c,
-                   '\u{3041}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}'
-                   | '\u{0e01}'..='\u{0e5b}' | '\u{0400}'..='\u{04ff}' | '\u{0900}'..='\u{097f}'
-                   | '\u{0600}'..='\u{06ff}')
-                        && c.is_alphabetic()
-                })
-                .take(3)
-                .count()
-                == 3
-    }
     /// Adjacent glossary entries in insertion order are suspicious immediately.
     /// A single isolated term is withheld until the end of the utterance.
     pub(super) fn hint_match(&self, text: &str) -> (bool, bool) {

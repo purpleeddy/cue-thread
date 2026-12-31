@@ -10,11 +10,40 @@ pub const PREFIX: &[usize] = &[151644, 8948, 198, IM_END, 198, 151644, 872, 198,
 // <|audio_end|><|im_end|>\n<|im_start|>assistant\n
 pub const SUFFIX: &[usize] = &[151670, IM_END, 198, 151644, 77091, 198];
 
+pub const LANGUAGE: usize = 11528;
+const ENGLISH: usize = 6364;
+const KOREAN: usize = 16134;
+const NONE: usize = 2240;
+const LOWER_NONE: usize = 6857;
+pub const BILINGUAL: [usize; 2] = [ENGLISH, KOREAN];
+
+// Only the name after the opening "language" token is a choice. Keep
+// " None", " none", empty transcripts and stop predictions intact.
+pub fn other_language(token: usize) -> bool {
+    !matches!(
+        token,
+        ENGLISH | KOREAN | NONE | LOWER_NONE | ASR_TEXT | END_OF_TEXT | IM_END
+    )
+}
+
+// CPU includes the end marker, MLX stops just before it. Never hide the
+// same words when spoken after ASR_TEXT or in a forced-language session.
+pub fn incomplete_header(raw: &[usize]) -> bool {
+    let raw = match raw {
+        [prefix @ .., END_OF_TEXT | IM_END] => prefix,
+        _ => raw,
+    };
+    matches!(
+        raw,
+        [LANGUAGE] | [LANGUAGE, ENGLISH | KOREAN | NONE | LOWER_NONE]
+    )
+}
+
 pub fn language_tokens(language: Option<&str>) -> Result<&'static [usize]> {
     match language {
         None => Ok(&[]),
-        Some("English") => Ok(&[11528, 6364, ASR_TEXT]),
-        Some("Korean") => Ok(&[11528, 16134, ASR_TEXT]),
+        Some("English") => Ok(&[LANGUAGE, ENGLISH, ASR_TEXT]),
+        Some("Korean") => Ok(&[LANGUAGE, KOREAN, ASR_TEXT]),
         _ => Err("Unsupported forced Qwen language".into()),
     }
 }
@@ -95,6 +124,26 @@ impl Vocabulary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bilingual_choices_match_fixed_prompts_and_preserve_silence() {
+        for (name, id) in ["English", "Korean"].into_iter().zip(BILINGUAL) {
+            assert_eq!(
+                language_tokens(Some(name)).unwrap(),
+                [LANGUAGE, id, ASR_TEXT]
+            );
+            assert!(!other_language(id));
+        }
+        for token in [2240, 6857, ASR_TEXT, END_OF_TEXT, IM_END] {
+            assert!(!other_language(token));
+        }
+        assert!(other_language(8453)); // " Chinese"
+        for token in [ENGLISH, KOREAN, NONE, LOWER_NONE] {
+            assert!(incomplete_header(&[LANGUAGE, token, IM_END]));
+            assert!(incomplete_header(&[LANGUAGE, token]));
+            assert!(!incomplete_header(&[ASR_TEXT, LANGUAGE, token]));
+        }
+    }
 
     #[test]
     fn joins_utf8_bytes_before_decoding() {

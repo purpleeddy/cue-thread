@@ -41,6 +41,7 @@ pub(super) struct State {
     prompt: Option<(Vec<i32>, Vec<i32>)>,
     ids: Vec<usize>,
     korean: bool,
+    uncertain: bool,
     updates: usize,
     recheck: Option<Acoustics>,
 }
@@ -120,7 +121,7 @@ impl streaming::Model for Model {
     type State = State;
 
     fn uncertain_language(state: &State) -> bool {
-        streaming::english_captions() && tokenizer::third_language(&state.ids)
+        state.uncertain
     }
 
     fn for_recheck(previous: State) -> State {
@@ -153,9 +154,7 @@ impl streaming::Model for Model {
         let reconsider = language.is_none()
             && limit == 256
             && ((self.compact_17 && context.is_empty() && s.long_early_draft(samples.len()))
-                || (streaming::english_captions()
-                    && samples.len() <= 3 * super::RATE
-                    && tokenizer::third_language(&s.ids)));
+                || (samples.len() <= 3 * super::RATE && s.uncertain));
         let draft = if s.updates >= 2 && !reconsider {
             self.tokenizer
                 .rollback(&mut s.ids, streaming::revision(language, s.korean))
@@ -166,7 +165,7 @@ impl streaming::Model for Model {
             s.prompt = Some(self.tokenizer.prompt(context, language)?);
         }
         let (head, tail) = s.prompt.as_ref().ok_or(INPUT_ERROR)?;
-        self.decoder.generate(
+        let redirected = self.decoder.generate(
             Input {
                 head,
                 audio: &input.audio,
@@ -174,11 +173,13 @@ impl streaming::Model for Model {
                 tail,
                 freeze,
                 draft: &draft,
+                automatic: language.is_none(),
                 limit,
             },
             &mut s.prefix,
             &mut s.ids,
         )?;
+        s.uncertain = language.is_none() && (redirected || tokenizer::third_language(&s.ids));
         // Keep no extra reference for ordinary English.
         if freeze == 0 && limit == 256 && (language.is_none() || !context.is_empty()) {
             s.recheck = Some(input);

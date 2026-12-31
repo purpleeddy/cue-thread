@@ -1088,14 +1088,18 @@ impl Decoder {
         // The energy gate may immediately reopen on the same steady sound.
         // Wait for voice before showing a Latin draft. Keep every sample in
         // the decoder so the first real syllable retains its acoustic context.
-        let after_noise = matches!(self.boundary, Boundary::Noise)
-            && !finish
-            && end_ms - self.gate.start_ms <= 1500;
-        if after_noise && !candidate.trim().is_empty() {
+        let short = end_ms - self.gate.start_ms <= 1500;
+        let after_noise = matches!(self.boundary, Boundary::Noise) && !finish && short;
+        // A forced language can turn a cough into a plausible English phrase.
+        // Reuse the onset detector for an unresolved short final on either target.
+        let uncertain = finish && short && speech.uncertain_language;
+        if (after_noise || uncertain) && !candidate.trim().is_empty() {
             self.late_onset.require_voice();
         }
         let withheld = self.source == InputSource::System
-            && models.english_captions()
+            && (models.english_captions()
+                || uncertain
+                || (short && !speech.windowed && candidate.is_empty()))
             && !self.gate.settings.allow_noise
             && self.draft.hypothesis.is_empty()
             && !self.behind

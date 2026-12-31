@@ -40,6 +40,27 @@ def replay(events, rows, target="en"):
 
 
 class MeetingTimingTest(unittest.TestCase):
+    def test_wrong_script_flash_is_visible_even_if_the_final_was_corrected(self):
+        for target in ("en", "ko"):
+            draft = caption(target, "我啊. .", "나야.", 250)
+            final = caption(target, "It's me.", "나야.", 1000, True)
+            measured = replay(
+                [
+                    draft,
+                    dict(draft, wall_ms=350),
+                    caption(target, "API v2.1", "え。", 550),
+                    caption(target, "네, API입니다.", "2.0", 750),
+                    final,
+                ],
+                [final],
+                target,
+            )
+            self.assertEqual(
+                replay_alerts((measured, {"counts": {}})),
+                {"baseline": {"source_other_script_displays": 1, "target_other_script_displays": 1}},
+            )
+            self.assertNotIn("我", json.dumps(measured, ensure_ascii=False))
+
     def test_corrected_repeating_draft_counts_once_and_skips_verbatim_target(self):
         loop = "비공개 반복 문구. " * 23
         draft = caption("ko", loop, loop, 300)

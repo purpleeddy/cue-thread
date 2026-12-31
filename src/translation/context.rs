@@ -242,6 +242,7 @@ pub(crate) fn is_standalone_acknowledgment(text: &str) -> bool {
     let acknowledgment =
         |word| matches!(word, "yes" | "yeah" | "okay" | "ok" | "perfect" | "thanks");
     match (words.next(), words.next(), words.next()) {
+        (Some("sure"), None, None) => true,
         (Some("thank"), Some("you"), None) => true,
         (Some("good" | "great" | "right"), Some("thank"), Some("you")) => words.next().is_none(),
         (Some(first), second, None) => acknowledgment(first) && second.is_none_or(acknowledgment),

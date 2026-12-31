@@ -12,7 +12,10 @@ const WIDTH: usize = 16 * HEAD;
 const KV: usize = 8 * HEAD;
 const VOCAB: usize = 151936;
 const BLOCK: usize = 4;
-use cue_qwen_core::{ASR_TEXT, END_OF_TEXT, IM_END, PREFIX, SUFFIX, language_tokens};
+use cue_qwen_core::{
+    ASR_TEXT, BILINGUAL, END_OF_TEXT, IM_END, LANGUAGE, PREFIX, SUFFIX, language_tokens,
+    other_language,
+};
 
 #[derive(Default)]
 struct Cache {
@@ -152,13 +155,16 @@ impl Layer {
 // Vocabulary::text skips all special IDs, including the terminal. In
 // automatic mode discard everything through the last language marker.
 pub(super) fn transcript(raw: &[usize], auto: bool) -> &[usize] {
+    if auto && cue_qwen_core::incomplete_header(raw) {
+        return &[];
+    }
     if auto && let Some(i) = raw.iter().rposition(|&t| t == ASR_TEXT) {
         return &raw[i + 1..];
     }
     raw
 }
 
-fn greedy(logits: &[f32]) -> Result<usize> {
+fn greedy(logits: &[f32], language_name: bool) -> Result<usize> {
     let mut token = 0;
     for (i, &score) in logits.iter().enumerate() {
         if !score.is_finite() {
@@ -167,6 +173,10 @@ fn greedy(logits: &[f32]) -> Result<usize> {
         if score > logits[token] {
             token = i;
         }
+    }
+    if language_name && other_language(token) {
+        let [en, ko] = BILINGUAL;
+        token = if logits[ko] > logits[en] { ko } else { en };
     }
     Ok(token)
 }
@@ -240,7 +250,7 @@ impl Decoder {
                 self.embed.batch(&last)?
             };
             for (i, scores) in logits.as_chunks::<VOCAB>().0.iter().enumerate() {
-                let token = greedy(scores)?;
+                let token = greedy(scores, language.is_none() && raw == [LANGUAGE])?;
                 raw.push(token);
                 if matches!(token, END_OF_TEXT | IM_END) {
                     return Ok(raw);

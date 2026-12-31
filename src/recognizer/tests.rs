@@ -55,6 +55,50 @@ impl Decoder for Counter {
 }
 
 #[test]
+fn windowed_foreign_results_never_publish_or_confirm_a_previous_draft() {
+    struct Changed;
+    impl Decoder for Changed {
+        type State = ();
+        fn decode(&mut self, audio: &[f32]) -> Result<String> {
+            Ok(if audio.len() == RATE {
+                "It is me."
+            } else {
+                "我啊. ."
+            }
+            .into())
+        }
+    }
+    let mut e = Windowed::new(Changed);
+    let call = |finish, count| Operation::StreamAppend {
+        channel: 1,
+        pcm_s16le: STANDARD.encode(vec![0; count * 2]),
+        finish,
+        behind: false,
+    };
+    e.start(1, "", false).unwrap();
+    assert_eq!(
+        invoke(&mut e, call(false, RATE)).unwrap()["text"],
+        "It is me."
+    );
+    let draft = invoke(&mut e, call(false, RATE)).unwrap();
+    assert_eq!(draft["text"], "");
+    assert_eq!(draft["rejected"], false);
+    let done = invoke(&mut e, call(true, 0)).unwrap();
+    assert_eq!(done["text"], "");
+    assert_eq!(done["stable_text"], "");
+    assert_eq!(done["rejected"], true);
+    assert!(
+        invoke(
+            &mut e,
+            Operation::Recognize {
+                pcm_s16le: STANDARD.encode([0; 32])
+            }
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn validate_context_and_pcm_before_decoding() {
     for s in ["", "Blue Vale, C++, O'Connor", "A & B / C!", "_.?#-"] {
         assert!(valid_context(s));

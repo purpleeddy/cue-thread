@@ -13,6 +13,38 @@ fn speech() -> Vec<f32> {
     pcm
 }
 
+#[test]
+fn short_reply_rechecks_a_language_flip_once_without_forcing_korean() {
+    for (early, late, retry, expected) in [
+        ("나야.", "Daiya.", "나야.", "나야."),
+        ("나야.", "Daiya.", "다른 말.", "Daiya."),
+        ("Hi.", "Daiya.", "나야.", "Daiya."),
+        ("나야.", "나야.", "Me.", "나야."),
+    ] {
+        let mut e = Streaming::new(
+            Script {
+                draft: early,
+                answers: [Ok(retry), Err("unexpected second retry")],
+                ..Default::default()
+            },
+            true,
+        );
+        e.start(1, "", false).unwrap();
+        e.append(1, &[0.2; FIRST], false, false).unwrap();
+        e.model.draft = late;
+        let out = e.append(1, &[0.; FIRST], true, false).unwrap();
+        assert_eq!(out.text, expected);
+        if early == "나야." && late == "Daiya." {
+            assert_eq!(out.chunks, 2);
+            assert_eq!(e.model.slices.len(), 1);
+            assert_eq!(e.model.slices[0].len(), FIRST + 8 * FRAME);
+            assert_eq!(e.model.slices[0][..FIRST], [0.2; FIRST]);
+        } else {
+            assert!(e.model.slices.is_empty());
+        }
+    }
+}
+
 struct Script {
     draft: &'static str,
     text: &'static str,

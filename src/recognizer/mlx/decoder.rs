@@ -6,7 +6,7 @@ use super::{
     weights::{Quantized, Weights},
 };
 use crate::recognizer::{DECODE_ERROR, Result};
-use cue_qwen_core::{END_OF_TEXT, IM_END};
+use cue_qwen_core::{BILINGUAL, END_OF_TEXT, IM_END, LANGUAGE, other_language};
 
 const WIDTH: i32 = 2048; // 16 query heads, dimension 128
 const KV: i32 = 1024; // 8 key/value heads
@@ -148,6 +148,7 @@ pub(super) struct Input<'a> {
     pub tail: &'a [i32],
     pub freeze: i32,
     pub draft: &'a [usize],
+    pub automatic: bool,
     pub limit: usize,
 }
 
@@ -197,7 +198,7 @@ impl Decoder {
         })
     }
 
-    fn step(
+    fn logits(
         &self,
         mut x: Array,
         n: i32,
@@ -213,25 +214,37 @@ impl Decoder {
         let last = x
             .slice([n - predict, 0], [n, self.dim])?
             .rms(&self.norm, 1e-6)?;
-        let logits = self.embed.project(&last)?;
-        if predict == 1 {
-            logits.argmax()
-        } else {
-            logits.argmax_rows()
-        }
+        self.embed.project(&last)
     }
 
+    fn language(&self, logits: &Array) -> Result<(usize, Array)> {
+        let [en, ko] = BILINGUAL.map(|i| i as i32);
+        let english = logits.slice([1, en], [2, en + 1])?;
+        let korean = logits.slice([1, ko], [2, ko + 1])?;
+        let best = Array::concat(&[&english, &korean], 1)?.argmax()?.token()?;
+        let id = BILINGUAL[best];
+        Ok((id, self.gpu.ids(&[id as i32])?))
+    }
+
+    /// Return whether a third language won before applying the bilingual constraint.
     pub fn generate(
         &self,
         input: Input<'_>,
         prefix: &mut Option<Prefix>,
         ids: &mut Vec<usize>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if input.limit == 0 {
             return Err(DECODE_ERROR);
         }
         let cached_audio = prefix.is_some();
-        let draft = bounded_draft(input.draft, input.limit);
+        let bilingual = input.automatic && ids.is_empty() && input.limit > 1;
+        // Verify the marker along with the prompt. Only if it matches
+        // does row 1 select a language. Never filter the spoken words.
+        let draft = if bilingual && input.draft.first() != Some(&LANGUAGE) {
+            &[LANGUAGE][..]
+        } else {
+            bounded_draft(input.draft, input.limit)
+        };
         let mut context = input.tail.to_vec();
         context.extend(ids.iter().chain(draft).map(|&id| id as i32));
         let tail = self.embed.rows(&self.gpu.ids(&context)?)?;
@@ -252,25 +265,33 @@ impl Decoder {
             )
         };
         let start = ids.len();
-        let mut token = self.step(x, n, offset, &mut cache, 1 + draft.len() as i32)?;
+        let logits = self.logits(x, n, offset, &mut cache, 1 + draft.len() as i32)?;
         if input.freeze > 0 && prefix.is_none() {
             *prefix = Some(Prefix::capture(
                 &cache,
                 input.head.len() as i32 + input.freeze,
             )?);
         }
+        let mut redirected = false;
         let mut known = None;
-        if !draft.is_empty() {
+        let mut token = if draft.is_empty() {
+            logits.argmax()?
+        } else {
+            let token = logits.argmax_rows()?;
             token.eval()?;
             let Some((id, row)) = verify(ids, draft, |i| {
                 let row = token.slice([i], [i + 1])?;
-                Ok((row.token()?, row))
+                let id = row.token()?;
+                if bilingual && i == 1 && other_language(id) {
+                    redirected = true;
+                    return self.language(&logits);
+                }
+                Ok((id, row))
             })?
             else {
-                return Ok(());
+                return Ok(redirected);
             };
             known = Some(id);
-            token = row;
             let accepted = ids.len() - start;
             let rejected = draft.len() - accepted;
             if rejected > 0 {
@@ -279,7 +300,9 @@ impl Decoder {
                     *kv = kv.through(offset + n)?;
                 }
             }
-        }
+            row
+        };
+        drop(logits);
         for used in (ids.len() - start)..input.limit {
             // Only unknown predictions need GPU submission. Overlap their
             // evaluation with building the lazy graph when another step fits.
@@ -289,23 +312,26 @@ impl Decoder {
                 }
                 offset += n;
                 n = 1;
-                Some(self.step(
-                    self.embed.rows(&token.reshape(&[1])?)?,
-                    1,
-                    offset,
-                    &mut cache,
-                    1,
-                )?)
+                Some(
+                    self.logits(
+                        self.embed.rows(&token.reshape(&[1])?)?,
+                        1,
+                        offset,
+                        &mut cache,
+                        1,
+                    )?
+                    .argmax()?,
+                )
             } else {
                 None
             };
             let id = known.take().map_or_else(|| token.token(), Ok)?;
             if matches!(id, END_OF_TEXT | IM_END) {
-                return Ok(());
+                return Ok(redirected);
             }
             ids.push(id);
             match stop_repetition(ids, start) {
-                Some(Repetition::Stop) => return Ok(()),
+                Some(Repetition::Stop) => return Ok(redirected),
                 Some(Repetition::RetryWithoutText) => {
                     // Reuse the same encoded audio. If this call just
                     // captured a window, the input still contains it.

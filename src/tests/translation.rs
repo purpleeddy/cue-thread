@@ -240,6 +240,35 @@ fn ambiguous_or_registered_identifiers_still_require_translation() {
 }
 
 #[test]
+fn short_foreign_outputs_have_the_same_retry_budget_as_long_sentences() {
+    for verify in [false, true] {
+        let mut passes = Vec::new();
+        let (result, trace) =
+            translate_checked_with("Me.", &[], verify, Experiment::Default, |_, _, pass| {
+                passes.push(pass);
+                Ok(if pass == TranslationPass::Script {
+                    "나야."
+                } else {
+                    "我啊. ."
+                }
+                .into())
+            });
+        assert!(trace.script_detected);
+        if verify {
+            assert_eq!(passes, [TranslationPass::Standard, TranslationPass::Script]);
+            assert_eq!(result.unwrap(), "나야.");
+        } else {
+            assert_eq!(passes, [TranslationPass::Standard]);
+            assert_eq!(result.unwrap_err(), INVALID_KOREAN);
+        }
+    }
+    let (result, _) = translate_checked_with("Me.", &[], true, Experiment::Default, |_, _, _| {
+        Ok("我".into())
+    });
+    assert_eq!(result.unwrap_err(), INVALID_KOREAN);
+}
+
+#[test]
 fn unexpected_kana_is_withheld_in_previews_and_corrected_once_on_final() {
     let history = turns(&["Check the server."]);
     for final_input in [false, true] {
@@ -367,6 +396,7 @@ fn standalone_acknowledgments_exclude_questions_and_clauses() {
     for source in [
         "Yeah.",
         "Okay. Perfect.",
+        "Sure.",
         "THANK YOU!",
         "Yes, okay.",
         "Good. Thank you.",
@@ -377,6 +407,9 @@ fn standalone_acknowledgments_exclude_questions_and_clauses() {
     for source in [
         "",
         "Okay?",
+        "Sure?",
+        "Not sure.",
+        "Sure, I can.",
         "Yeah？",
         "That is perfect.",
         "Yes, we did.",
@@ -759,7 +792,7 @@ fn context_skips_fillers_but_keeps_recent_meaning_in_order() {
         history[4..]
     );
     for final_input in [false, true] {
-        for reply in ["Thanks.", "Good. Thank you.", "Okay."] {
+        for reply in ["Thanks.", "Good. Thank you.", "Okay.", "Sure."] {
             assert!(
                 translation_context(reply, &history, final_input, Experiment::Default).is_empty()
             );

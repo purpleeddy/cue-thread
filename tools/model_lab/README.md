@@ -747,6 +747,11 @@ passthrough controls cannot qualify a translator.
   A metric without a reference on either side does not apply to that pair.
   A missing comparison or any increase in errors blocks review, even when
   improvements elsewhere keep the pooled rates unchanged.
+- `source_other_script_displays` and `target_other_script_displays` count
+  changes visible at a UI tick where the text has letters but none are
+  Hangul or Latin. A later correction or withdrawal leaves the count intact.
+  Repeated ticks with unchanged text count once. This check cannot tell
+  English from another language written in Latin letters.
 - `source_han_only_rows` and `target_han_only_rows` count retained rows
   whose letters are all Han ideographs, including a single interjection.
   The source count covers ASR output and the target count covers translated
